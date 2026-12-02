@@ -86,7 +86,7 @@ docker run --cap-add=NET_RAW -p 3000:3000 \
   netwatch
 ```
 
-The image is `node:22-bookworm-slim` plus `iputils-ping`; mount `network.json` and a directory for the journal so both survive a rebuild. Without a container, `netwatch.service` runs the same thing under systemd: copy the app to `/opt/netwatch` and the unit to `/etc/systemd/system/`, create a `netwatch` user, then `systemctl enable --now netwatch`. It grants only `CAP_NET_RAW`, keeps the rest of the filesystem read-only and restarts on failure.
+The image is `node:22-bookworm-slim` plus `iputils-ping`, and it runs as the unprivileged `node` user with `cap_net_raw` set on the `ping` binary rather than on the container — Docker's default capability set already includes `NET_RAW`, so `--cap-add=NET_RAW` is only needed on runtimes that drop it. Mount `network.json` writable and a directory for the journal so both survive a rebuild; the image runs as uid 1000, so the mounted config has to be writable by that id, and `data/` has to exist before the first run because Docker creates a missing bind-mount directory as root. Without a container, `netwatch.service` runs the same thing under systemd: copy the app to `/opt/netwatch` and the unit to `/etc/systemd/system/`, create a `netwatch` user, then `systemctl enable --now netwatch`. It grants only `CAP_NET_RAW`, keeps the rest of the filesystem read-only and restarts on failure.
 
 ## Demo vs live mode
 

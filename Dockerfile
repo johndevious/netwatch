@@ -1,9 +1,11 @@
 FROM node:22-bookworm-slim
 
-# The ping check shells out to the system ping, which node:slim does not ship.
+# The ping check shells out to the system ping, which node:slim does not ship. The server
+# runs unprivileged, so cap_net_raw goes on the ping binary instead of on the container root.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends iputils-ping \
-  && rm -rf /var/lib/apt/lists/*
+  && apt-get install -y --no-install-recommends iputils-ping libcap2-bin \
+  && rm -rf /var/lib/apt/lists/* \
+  && setcap cap_net_raw+ep "$(command -v ping)"
 
 WORKDIR /app
 
@@ -12,6 +14,12 @@ COPY server.js ./
 COPY lib ./lib
 COPY public ./public
 COPY network.json ./
+
+# The journal is written beside the config, so the app directory has to belong to the user
+# the server runs as.
+RUN chown -R node:node /app
+
+USER node
 
 EXPOSE 3000
 
