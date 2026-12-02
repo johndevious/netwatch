@@ -353,6 +353,24 @@ async function editNode(req, res, id) {
     changes.parent = parent;
   }
 
+  if ('name' in body) {
+    const name = String(body.name || '').trim();
+    if (name.length < 1 || name.length > 40) {
+      return send(res, 400, { error: 'Name must be between 1 and 40 characters' });
+    }
+    changes.name = name;
+  }
+
+  if ('detail' in body) changes.detail = String(body.detail || '').trim().slice(0, 80);
+
+  if (!node.check && 'kind' in body) {
+    const kind = String(body.kind || '').toLowerCase();
+    if (!INFRA_KINDS.includes(kind)) {
+      return send(res, 400, { error: 'Kind must be cloud, firewall or switch' });
+    }
+    changes.kind = kind;
+  }
+
   if (node.check && ('type' in body || 'address' in body)) {
     // Keep settings the editor does not show, so changing a port cannot reset them.
     const built = buildCheck({
@@ -367,6 +385,10 @@ async function editNode(req, res, id) {
   if (!Object.keys(changes).length) return send(res, 400, { error: 'Nothing to change' });
 
   const saved = snapshotNodes();
+  const before = { name: node.name, kind: node.kind, detail: node.detail, parent: node.parent || null };
+  if ('name' in changes) node.name = changes.name;
+  if ('detail' in changes) node.detail = changes.detail;
+  if ('kind' in changes) node.kind = changes.kind;
   if ('parent' in changes) {
     if (changes.parent) node.parent = changes.parent;
     else delete node.parent;
@@ -382,12 +404,22 @@ async function editNode(req, res, id) {
   }
 
   if ('check' in changes) monitor.updateNode(id, node.check);
+  // The editor always sends every field, so note only what actually differs.
   const notes = [];
-  if ('parent' in changes) notes.push(`moved under ${parentLabel(changes.parent)}`);
+  if (changes.name && changes.name !== before.name) notes.push(`renamed to ${node.name}`);
+  if (changes.kind && changes.kind !== before.kind) {
+    notes.push(node.kind === 'cloud' ? 'now the WAN cloud' : `now a ${node.kind}`);
+  }
+  if ('detail' in changes && changes.detail !== before.detail) {
+    notes.push(node.detail ? `note "${node.detail}"` : 'note cleared');
+  }
+  if ('parent' in changes && changes.parent !== before.parent) {
+    notes.push(`moved under ${parentLabel(changes.parent)}`);
+  }
   if ('check' in changes) {
     notes.push(`now checks ${node.check.host || node.check.url}${node.check.port ? `:${node.check.port}` : ''}`);
   }
-  monitor.describeChange(`${node.name} ${notes.join(', ')}`, id);
+  if (notes.length) monitor.describeChange(`${before.name} ${notes.join(', ')}`, id);
   return send(res, 200, monitor.snapshot());
 }
 

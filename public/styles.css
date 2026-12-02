@@ -731,6 +731,7 @@ dialog.confirm::backdrop {
 }
 
 .host-row:hover .host-remove,
+.infra-row:hover .host-remove,
 .host-remove:focus-visible {
   opacity: 1;
 }
@@ -788,6 +789,7 @@ dialog.confirm::backdrop {
 }
 
 .host-row:hover .host-edit,
+.infra-row:hover .host-edit,
 .host-edit:focus-visible {
   opacity: 1;
 }
@@ -799,7 +801,8 @@ dialog.confirm::backdrop {
 
 /* ---------- inline host editor ---------- */
 
-.host-row.editing {
+.host-row.editing,
+.infra-row.editing {
   display: block;
   padding: 8px 10px;
   background: #0b1a22;

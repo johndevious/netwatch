@@ -19,6 +19,7 @@ let structureSig = '';
 let lastMessageAt = 0;
 let state = null;
 let editing = null;
+let infraEditing = null;
 
 const ICONS = {
   cloud: ['M3.4 13.4a3.5 3.5 0 0 1 .7-6.9 4.7 4.7 0 0 1 9 .3 3.3 3.3 0 0 1-.5 6.6z'],
@@ -322,18 +323,68 @@ const CHECK_TYPES = [
   ['http', 'HTTP(S)'],
 ];
 
+const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
+
 const needsPort = (type) => type === 'tcp' || type === 'snmp';
 
-// Inline editor for one host: check type, address and port, saved with PATCH.
-function editorRow(host) {
-  const check = host.check || {};
+// Shared shell for the inline editors: fields, Save/Cancel, Escape and the PATCH call.
+function inlineEditor(node, options) {
   const row = document.createElement('div');
-  row.className = 'host-row editing';
-  row.dataset.id = host.id;
+  row.className = options.rowClass;
 
   const form = document.createElement('form');
   form.className = 'host-edit-form';
   form.autocomplete = 'off';
+
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.textContent = 'Save';
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+
+  const message = document.createElement('p');
+  message.className = 'host-edit-msg';
+
+  cancel.addEventListener('click', options.cancel);
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') options.cancel();
+  });
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    message.className = 'host-edit-msg';
+    message.textContent = 'Saving…';
+    save.disabled = true;
+    try {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(node.id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(options.body()),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || options.errorText);
+      options.saved(payload);
+    } catch (err) {
+      save.disabled = false;
+      message.className = 'host-edit-msg err';
+      message.textContent = err.message || options.errorText;
+    }
+  });
+
+  const label = document.createElement('span');
+  label.className = 'host-edit-name';
+  label.textContent = `Editing ${node.name}`;
+
+  form.append(...options.fields, save, cancel);
+  row.append(label, form, message);
+  return row;
+}
+
+// Inline editor for one host: check type, address and port.
+function editorRow(host) {
+  const check = host.check || {};
 
   const type = document.createElement('select');
   type.name = 'type';
@@ -366,69 +417,35 @@ function editorRow(host) {
   parent.setAttribute('aria-label', 'Attach to');
   fillParents(parent, state ? state.nodes : [], host);
 
-  const save = document.createElement('button');
-  save.type = 'submit';
-  save.textContent = 'Save';
-
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.textContent = 'Cancel';
-
-  const message = document.createElement('p');
-  message.className = 'host-edit-msg';
-
+  // SNMP falls back to 161 on the server, so only a TCP port is genuinely required.
   const sync = () => {
     port.hidden = !needsPort(type.value);
-    port.required = needsPort(type.value);
+    port.required = type.value === 'tcp';
+    port.placeholder = type.value === 'snmp' ? '161' : '22';
     address.placeholder = type.value === 'http' ? 'https://192.168.1.21/health' : '192.168.1.21';
   };
   sync();
   type.addEventListener('change', sync);
 
-  const close = () => {
-    editing = null;
-    renderHosts(state);
-  };
-
-  cancel.addEventListener('click', close);
-  form.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') close();
-  });
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    message.className = 'host-edit-msg';
-    message.textContent = 'Saving…';
-    save.disabled = true;
-    try {
-      const res = await fetch(`/api/nodes/${encodeURIComponent(host.id)}`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: type.value,
-          address: address.value.trim(),
-          port: needsPort(type.value) ? port.value : undefined,
-          parent: parent.value || null,
-        }),
-      });
-      const payload = await res.json();
-      if (!res.ok) throw new Error(payload.error || 'Could not update host');
+  return inlineEditor(host, {
+    rowClass: 'host-row editing',
+    fields: [type, address, port, parent],
+    body: () => ({
+      type: type.value,
+      address: address.value.trim(),
+      port: needsPort(type.value) ? port.value : undefined,
+      parent: parent.value || null,
+    }),
+    errorText: 'Could not update host',
+    cancel: () => {
+      editing = null;
+      renderHosts(state);
+    },
+    saved: (payload) => {
       editing = null;
       apply(payload);
-    } catch (err) {
-      save.disabled = false;
-      message.className = 'host-edit-msg err';
-      message.textContent = err.message || 'Could not update host';
-    }
+    },
   });
-
-  const label = document.createElement('span');
-  label.className = 'host-edit-name';
-  label.textContent = `Editing ${host.name}`;
-
-  form.append(type, address, port, parent, save, cancel);
-  row.append(label, form, message);
-  return row;
 }
 
 function descendantsOf(nodes, id) {
@@ -697,6 +714,13 @@ function infraRow(node, next) {
   parent.setAttribute('aria-label', `Parent of ${node.name}`);
   fillParents(parent, next.nodes, node);
 
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'host-edit';
+  edit.textContent = 'edit';
+  edit.title = `Change ${node.name}'s name, kind or note`;
+  edit.setAttribute('aria-label', edit.title);
+
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'host-remove';
@@ -704,19 +728,64 @@ function infraRow(node, next) {
   remove.title = `Remove ${node.name}`;
   remove.setAttribute('aria-label', remove.title);
 
-  row.append(kind, main, parent, remove);
+  row.append(kind, main, parent, edit, remove);
   return row;
+}
+
+// Name, kind and note for an infra node; the row's own dropdown already moves it.
+function infraEditorRow(node) {
+  const name = document.createElement('input');
+  name.name = 'name';
+  name.value = node.name;
+  name.required = true;
+  name.maxLength = 40;
+  name.setAttribute('aria-label', 'Name');
+
+  const kind = document.createElement('select');
+  kind.name = 'kind';
+  kind.setAttribute('aria-label', 'Kind');
+  for (const value of INFRA_KINDS) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = KIND_LABEL[value] || value;
+    kind.appendChild(option);
+  }
+  kind.value = node.kind || 'switch';
+
+  const detail = document.createElement('input');
+  detail.name = 'detail';
+  detail.value = node.detail || '';
+  detail.placeholder = 'Note';
+  detail.maxLength = 80;
+  detail.setAttribute('aria-label', 'Note');
+
+  return inlineEditor(node, {
+    rowClass: `infra-row editing kind-${node.kind || 'node'}`,
+    fields: [name, kind, detail],
+    body: () => ({ name: name.value.trim(), kind: kind.value, detail: detail.value.trim() }),
+    errorText: 'Could not update node',
+    cancel: () => {
+      infraEditing = null;
+      renderInfra(state);
+    },
+    saved: (payload) => {
+      infraEditing = null;
+      apply(payload);
+    },
+  });
 }
 
 // Switches, firewalls and the WAN cloud: no checks, just where they hang.
 function renderInfra(next) {
   const nodes = next.nodes.filter((node) => !node.monitored);
   nodes.sort((a, b) => tierOf(a) - tierOf(b) || a.name.localeCompare(b.name));
+  if (infraEditing && !nodes.some((node) => node.id === infraEditing)) infraEditing = null;
 
   renderList($('infra'), nodes, infraRows, {
-    signature: (node) => infraSig(node, next),
-    build: (node) => infraRow(node, next),
+    signature: (node) => (node.id === infraEditing ? 'editor' : infraSig(node, next)),
+    build: (node) => (node.id === infraEditing ? infraEditorRow(node) : infraRow(node, next)),
     empty: 'No switches or firewalls yet — add one below.',
+    reorder: !infraEditing,
   });
 
   $('infra-count').textContent = nodes.length ? `${nodes.length} node${nodes.length === 1 ? '' : 's'}` : 'none';
@@ -904,6 +973,16 @@ $('hosts').addEventListener('click', async (event) => {
 });
 
 $('infra').addEventListener('click', (event) => {
+  const editButton = event.target.closest('.host-edit');
+  if (editButton) {
+    const editRow = editButton.closest('.infra-row');
+    if (editRow) {
+      infraEditing = editRow.dataset.id;
+      renderInfra(state);
+    }
+    return;
+  }
+
   const button = event.target.closest('.host-remove');
   if (!button) return;
   const row = button.closest('.infra-row');
