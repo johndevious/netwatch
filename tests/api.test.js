@@ -107,7 +107,10 @@ async function startServer(nodes = baseNodes()) {
       if (child.exitCode === null) {
         const exited = new Promise((resolve) => child.once('exit', resolve));
         child.kill('SIGTERM');
+        const hard = setTimeout(() => child.kill('SIGKILL'), 5000);
+        hard.unref();
         await exited;
+        clearTimeout(hard);
       }
       fs.rmSync(dir, { recursive: true, force: true });
     },
@@ -142,6 +145,8 @@ function runCli(nodes, flag, settings = {}) {
     return spawnSync(process.execPath, [SERVER, flag], {
       env: { ...process.env, CONFIG: configPath },
       encoding: 'utf8',
+      // A CLI that lingers would block this process for good; cap it so it fails instead.
+      timeout: 15000,
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -658,12 +663,13 @@ describe('node API', () => {
     test('opens an event stream and pushes an edit to the open client', async () => {
       const controller = new AbortController();
       const res = await fetch(`${server.base}/api/stream`, { signal: controller.signal });
+      let reader;
       try {
         assert.equal(res.status, 200);
         assert.match(res.headers.get('content-type'), /text\/event-stream/);
         assert.match(res.headers.get('cache-control'), /no-cache/);
 
-        const reader = res.body.getReader();
+        reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
         const nextFrame = async (match) => {
@@ -695,6 +701,9 @@ describe('node API', () => {
         const updated = await nextFrame((frame) => frame.nodes.some((node) => node.name === 'stream-sw'));
         assert.equal(updated.nodes.length, 5);
       } finally {
+        // Cancel the stream before aborting: an aborted body can leave the socket open,
+        // and a straggling socket keeps the test process alive after the last test.
+        if (reader) await reader.cancel().catch(() => {});
         controller.abort();
       }
     });

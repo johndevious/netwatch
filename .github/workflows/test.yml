@@ -11,6 +11,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A wedged test process must fail the job instead of holding a runner for hours.
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
