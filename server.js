@@ -34,6 +34,7 @@ try {
   console.error(`Could not read config at ${CONFIG_PATH}: ${err.message}`);
   process.exit(1);
 }
+const fileMode = config.mode;
 if (process.env.MODE) config.mode = process.env.MODE;
 config.nodes = Array.isArray(config.nodes) ? config.nodes : [];
 
@@ -93,8 +94,9 @@ async function readJson(req) {
   }
 }
 
+// Keeps an env MODE override out of the file it was never written to.
 function saveConfig() {
-  fs.writeFileSync(CONFIG_PATH, `${JSON.stringify(config, null, 2)}\n`);
+  fs.writeFileSync(CONFIG_PATH, `${JSON.stringify({ ...config, mode: fileMode }, null, 2)}\n`);
 }
 
 function slugId(name, taken) {
@@ -122,7 +124,10 @@ function defaultParent(nodes) {
 function buildCheck(body) {
   const type = String(body.type || '').toLowerCase();
   const address = String(body.address || '').trim();
-  const slowMs = Number(body.slowMs) || 0;
+  const slowMs = body.slowMs == null || body.slowMs === '' ? 0 : Number(body.slowMs);
+  if (!Number.isFinite(slowMs) || slowMs < 0) {
+    return { error: 'Slow threshold must be a number of milliseconds' };
+  }
 
   if (!address) return { error: 'Address is required' };
   if (address.startsWith('-')) return { error: 'Address must not start with "-"' };
@@ -155,6 +160,9 @@ function buildCheck(body) {
   }
 
   if (type === 'http' || (!type && /^https?:\/\//i.test(address))) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(address) && !/^https?:\/\//i.test(address)) {
+      return { error: 'Only http and https URLs are supported' };
+    }
     const raw = /^https?:\/\//i.test(address) ? address : `http://${address}`;
     let url;
     try {
@@ -174,6 +182,12 @@ function buildCheck(body) {
     return { error: 'Port must be between 1 and 65535' };
   }
   return { check: { type: 'tcp', host: address, port, slowMs: slowMs || 120 } };
+}
+
+function muteMinutes(body) {
+  const minutes = Number(body && body.minutes);
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) return null;
+  return minutes;
 }
 
 async function addHost(req, res) {
@@ -222,14 +236,14 @@ function removeHost(res, id) {
   }
 
   const [node] = config.nodes.splice(index, 1);
-  for (const other of config.nodes) {
-    if (other.parent === id) other.parent = node.parent || undefined;
-  }
+  const children = config.nodes.filter((other) => other.parent === id);
+  for (const other of children) other.parent = node.parent || undefined;
 
   try {
     saveConfig();
   } catch (err) {
     config.nodes.splice(index, 0, node);
+    for (const other of children) other.parent = id;
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
 
@@ -286,6 +300,21 @@ const server = http.createServer(async (req, res) => {
 
     const deleteMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})$/);
     if (deleteMatch && req.method === 'DELETE') return removeHost(res, deleteMatch[1]);
+
+    const muteMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/mute$/);
+    if (muteMatch && req.method === 'POST') {
+      const minutes = muteMinutes(await readJson(req));
+      if (minutes == null) return send(res, 400, { error: 'Minutes must be between 0 and 1440' });
+      if (!monitor.muteNode(muteMatch[1], minutes)) return send(res, 404, { error: 'Host not found' });
+      return send(res, 200, monitor.snapshot());
+    }
+
+    if (url.pathname === '/api/mute' && req.method === 'POST') {
+      const minutes = muteMinutes(await readJson(req));
+      if (minutes == null) return send(res, 400, { error: 'Minutes must be between 0 and 1440' });
+      monitor.muteAll(minutes);
+      return send(res, 200, monitor.snapshot());
+    }
 
     if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
     if (req.method !== 'GET' && req.method !== 'HEAD') {

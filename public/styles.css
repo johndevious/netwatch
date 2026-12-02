@@ -225,6 +225,46 @@ main {
   opacity: 0.65;
 }
 
+.mute-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mute-box select {
+  padding: 3px 5px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #08111a;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+}
+
+.mute-btn {
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #0b1a22;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.mute-btn:hover {
+  border-color: #6b5320;
+  color: #fde68a;
+}
+
+.mute-btn.on {
+  color: #fde68a;
+  border-color: #6b5320;
+  background: #1b1709;
+}
+
 .legend {
   display: flex;
   gap: 12px;
@@ -288,6 +328,14 @@ main {
 .hosts-panel {
   flex: 1 1 50%;
   min-height: 240px;
+}
+
+/* The open add form is taller than the panel's half share (and than the narrow-screen
+   max-height), so give the panel its content height instead of letting overflow hide the
+   host list and the panel header. */
+.hosts-panel:has(.add-box[open]) {
+  flex: 1 0 auto;
+  max-height: none;
 }
 
 .events-panel {
@@ -560,6 +608,39 @@ main {
 .host-remove:hover {
   color: var(--bad);
   background: #1d1015;
+}
+
+.host-mute {
+  flex: 0 0 auto;
+  background: none;
+  border: 0;
+  color: var(--dim);
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.host-row:hover .host-mute,
+.host-mute:focus-visible,
+.host-mute.on {
+  opacity: 1;
+}
+
+.host-mute:hover {
+  color: #fbbf24;
+  background: #1b1709;
+}
+
+.host-mute.on {
+  color: #fbbf24;
+}
+
+.host-row.is-muted .host-name {
+  color: #e9d9b6;
 }
 
 .empty {

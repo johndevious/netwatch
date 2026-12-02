@@ -110,6 +110,15 @@ The body:
 
 `event` is `down` for an outage and `up` for the recovery, and `test` for a test alert; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
 
+## Muting alerts
+
+Planned work should not page you. Alerts can be silenced without stopping the checks: the dashboard keeps updating and every transition is still written to the event log.
+
+- **One host** — the `mute` button on a host row silences that host for 30 minutes. While muted the row shows `muted 28m` next to it, and clicking that again unmutes.
+- **Everything** — pick a period in the top bar and press **Mute all**. A `muted · 42m left` chip appears in the header while it is on, and the button becomes **Unmute all**.
+- A parent outage alert is silenced only when every host it covers is muted, so muting one host never hides a switch or firewall going down.
+- Mutes are stored in the journal, so a restart does not quietly un-mute you, and they expire on their own — no timer to clean up.
+
 ## Journal
 
 Per-host uptime counters, the last status and latency, and the event log are saved to `netwatch.journal.json` (next to the config, or wherever `JOURNAL` points) and restored on the next start.

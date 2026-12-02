@@ -17,6 +17,7 @@ const linkEls = new Map();
 
 let structureSig = '';
 let lastMessageAt = 0;
+let state = null;
 
 const ICONS = {
   cloud: ['M3.4 13.4a3.5 3.5 0 0 1 .7-6.9 4.7 4.7 0 0 1 9 .3 3.3 3.3 0 0 1-.5 6.6z'],
@@ -73,6 +74,14 @@ function fmtDuration(seconds) {
   if (days) return `${days}d ${hours}h`;
   if (hours) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
+}
+
+function fmtLeft(ms) {
+  const minutes = Math.max(1, Math.ceil(ms / 60000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
 
 const tierOf = (node) => (Number.isFinite(node.tier) ? node.tier : 3);
@@ -242,6 +251,14 @@ function updateCard(node) {
 function renderHeader(next) {
   $('title').textContent = next.title || 'Network';
 
+  const muted = next.mutedUntil && next.mutedUntil > next.now;
+  const muteButton = $('mute-all');
+  muteButton.textContent = muted ? 'Unmute all' : 'Mute all';
+  muteButton.classList.toggle('on', Boolean(muted));
+  muteButton.title = muted
+    ? `All alerts are silenced for another ${fmtLeft(next.mutedUntil - next.now)}`
+    : 'Silence all alerts for the selected period';
+
   const badge = $('mode-badge');
   badge.textContent = next.mode === 'demo' ? 'Demo data' : 'Live checks';
   badge.className = `mode ${next.mode}`;
@@ -269,6 +286,9 @@ function renderChips(next) {
   if (s.offline) add(`${s.offline} offline`, 'bad');
   if (s.degraded) add(`${s.degraded} degraded`, 'warn');
   add(`avg ${s.avgLatency != null ? `${Math.round(s.avgLatency)} ms` : '—'}`);
+  if (next.mutedUntil && next.mutedUntil > next.now) {
+    add(`muted · ${fmtLeft(next.mutedUntil - next.now)} left`, 'warn');
+  }
 }
 
 function renderParents(next) {
@@ -308,8 +328,9 @@ function renderHosts(next) {
   }
 
   for (const host of hosts) {
+    const muted = host.mutedUntil && host.mutedUntil > next.now;
     const row = document.createElement('div');
-    row.className = `host-row st-${host.status}`;
+    row.className = `host-row st-${host.status}${muted ? ' is-muted' : ''}`;
     row.dataset.id = host.id;
 
     const dot = document.createElement('span');
@@ -350,6 +371,15 @@ function renderHosts(next) {
         : 'No history yet';
     stats.append(latency, uptime);
 
+    const mute = document.createElement('button');
+    mute.type = 'button';
+    mute.className = `host-mute${muted ? ' on' : ''}`;
+    mute.textContent = muted ? `muted ${fmtLeft(host.mutedUntil - next.now)}` : 'mute';
+    mute.title = muted
+      ? `Alerts are silenced for this host — click to unmute`
+      : `Silence alerts for ${host.name} for 30 minutes`;
+    mute.setAttribute('aria-label', mute.title);
+
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'host-remove';
@@ -357,7 +387,7 @@ function renderHosts(next) {
     remove.title = `Stop monitoring ${host.name}`;
     remove.setAttribute('aria-label', `Stop monitoring ${host.name}`);
 
-    row.append(dot, main, stats, remove);
+    row.append(dot, main, stats, mute, remove);
     wrap.appendChild(row);
   }
 
@@ -392,6 +422,8 @@ function renderEvents(next) {
 }
 
 function apply(next) {
+  state = next;
+
   const sig = next.nodes
     .map(
       (node) =>
@@ -472,6 +504,65 @@ testButton.addEventListener('click', async () => {
   }
 });
 
+$('mute-all').addEventListener('click', async () => {
+  const button = $('mute-all');
+  const muted = state && state.mutedUntil && state.mutedUntil > state.now;
+  const minutes = muted ? 0 : Number($('mute-period').value) || 60;
+
+  button.disabled = true;
+  try {
+    const res = await fetch('/api/mute', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ minutes }),
+    });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not change mute');
+    apply(payload);
+  } catch (err) {
+    $('form-msg').className = 'form-msg err';
+    $('form-msg').textContent = err.message || 'Could not change mute';
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// Row actions: mute silences the host for 30 minutes, × stops monitoring it.
+$('hosts').addEventListener('click', async (event) => {
+  const muteButton = event.target.closest('.host-mute');
+  const removeButton = muteButton ? null : event.target.closest('.host-remove');
+  const button = muteButton || removeButton;
+  if (!button) return;
+
+  const row = button.closest('.host-row');
+  if (!row) return;
+  const id = encodeURIComponent(row.dataset.id);
+
+  button.disabled = true;
+  try {
+    const res = muteButton
+      ? await fetch(`/api/hosts/${id}/mute`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ minutes: button.classList.contains('on') ? 0 : 30 }),
+        })
+      : await fetch(`/api/hosts/${id}`, { method: 'DELETE' });
+    const payload = await res.json();
+    if (!res.ok) {
+      throw new Error(payload.error || (muteButton ? 'Could not change mute' : 'Could not remove host'));
+    }
+    apply(payload);
+    if (removeButton) {
+      $('form-msg').className = 'form-msg';
+      $('form-msg').textContent = 'Stopped monitoring that host.';
+    }
+  } catch (err) {
+    button.disabled = false;
+    $('form-msg').className = 'form-msg err';
+    $('form-msg').textContent = err.message || 'Request failed';
+  }
+});
+
 $('type-select').addEventListener('change', syncFormFields);
 syncFormFields();
 
@@ -515,26 +606,4 @@ $('add-form').addEventListener('submit', async (event) => {
     button.disabled = false;
   }
 });
-
-$('hosts').addEventListener('click', async (event) => {
-  const button = event.target.closest('.host-remove');
-  if (!button) return;
-  const row = button.closest('.host-row');
-  if (!row) return;
-
-  button.disabled = true;
-  try {
-    const res = await fetch(`/api/hosts/${encodeURIComponent(row.dataset.id)}`, { method: 'DELETE' });
-    const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Could not remove host');
-    apply(payload);
-    $('form-msg').className = 'form-msg';
-    $('form-msg').textContent = 'Stopped monitoring that host.';
-  } catch (err) {
-    $('form-msg').className = 'form-msg err';
-    $('form-msg').textContent = err.message || 'Could not remove host';
-    button.disabled = false;
-  }
-});
-
 boot();
