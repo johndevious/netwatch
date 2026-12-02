@@ -16,6 +16,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 const MAX_BODY = 16384;
 const HOST_PATTERN = /^[A-Za-z0-9._:%-]{1,253}$/;
+const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
+const KINDS = new Set([...INFRA_KINDS, 'server', 'storage', 'client']);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -37,6 +39,15 @@ try {
 const fileMode = config.mode;
 if (process.env.MODE) config.mode = process.env.MODE;
 config.nodes = Array.isArray(config.nodes) ? config.nodes : [];
+
+const configWarnings = configProblems();
+if (process.argv.includes('--check')) {
+  for (const problem of configWarnings) console.error(`${CONFIG_PATH}: ${problem}`);
+  if (configWarnings.length) process.exitCode = 1;
+  else console.log(`${CONFIG_PATH}: ok, ${config.nodes.length} node${config.nodes.length === 1 ? '' : 's'}`);
+  return;
+}
+for (const problem of configWarnings) console.error(`netwatch: config: ${problem}`);
 
 const journal = new Journal(JOURNAL_PATH);
 const monitor = new Monitor(config, journal);
@@ -94,9 +105,97 @@ async function readJson(req) {
   }
 }
 
-// Keeps an env MODE override out of the file it was never written to.
+// Keeps an env MODE override out of the file it was never written to, and swaps the file in
+// by rename so an interrupted save cannot leave a half-written topology behind.
 function saveConfig() {
-  fs.writeFileSync(CONFIG_PATH, `${JSON.stringify({ ...config, mode: fileMode }, null, 2)}\n`);
+  const body = `${JSON.stringify({ ...config, mode: fileMode }, null, 2)}\n`;
+  fs.writeFileSync(`${CONFIG_PATH}.tmp`, body);
+  fs.renameSync(`${CONFIG_PATH}.tmp`, CONFIG_PATH);
+}
+
+// Everything the file can get wrong, phrased so the fix is obvious. `--check` exits on these;
+// a normal start prints them and keeps running, because a monitor that refuses to start is
+// less useful than one that says what is wrong with the diagram.
+function configProblems() {
+  const problems = [];
+  if (config.mode && config.mode !== 'demo' && config.mode !== 'live') {
+    problems.push(`mode "${config.mode}" must be demo or live`);
+  }
+
+  const byId = new Map();
+  for (const node of config.nodes) {
+    if (!node || typeof node !== 'object') {
+      problems.push('a node entry is not an object');
+      continue;
+    }
+    const id = typeof node.id === 'string' ? node.id : '';
+    if (!id) {
+      problems.push(`node "${node.name || '?'}" has no id`);
+    } else if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+      problems.push(`node id "${id}" may only use letters, digits, - and _ (max 64 characters)`);
+    } else if (byId.has(id)) {
+      problems.push(`node id "${id}" is used twice`);
+    } else {
+      byId.set(id, node);
+    }
+    if (typeof node.name !== 'string' || node.name.trim().length < 1 || node.name.trim().length > 40) {
+      problems.push(`node "${id || '?'}" needs a name of 1 to 40 characters`);
+    }
+    if (node.kind && !KINDS.has(node.kind)) {
+      problems.push(`node "${id || '?'}" has kind "${node.kind}", which is not one of ${[...KINDS].join(', ')}`);
+    }
+    if (node.check) problems.push(...checkProblems(id, node.check));
+  }
+
+  for (const node of byId.values()) {
+    if (node.parent && !byId.has(node.parent)) {
+      problems.push(`node "${node.id}" hangs under "${node.parent}", which does not exist`);
+    }
+  }
+
+  const reported = new Set();
+  for (const node of byId.values()) {
+    const path = [];
+    const seen = new Set();
+    let cursor = node;
+    while (cursor) {
+      if (seen.has(cursor.id)) {
+        const loop = path.slice(path.indexOf(cursor.id)).sort();
+        const key = loop.join('>');
+        if (!reported.has(key)) {
+          reported.add(key);
+          problems.push(`nodes ${loop.map((id) => `"${id}"`).join(' and ')} form a parent cycle`);
+        }
+        break;
+      }
+      seen.add(cursor.id);
+      path.push(cursor.id);
+      cursor = byId.get(cursor.parent);
+    }
+  }
+  return problems;
+}
+
+function checkProblems(id, check) {
+  const type = String(check.type || '');
+  if (!['tcp', 'ping', 'snmp', 'http'].includes(type)) {
+    return [`node "${id}" has check type "${type}", which is not tcp, ping, snmp or http`];
+  }
+
+  const problems = [];
+  if (type === 'http') {
+    if (!/^https?:\/\//i.test(String(check.url || ''))) problems.push(`node "${id}" needs an http or https url to check`);
+  } else if (!HOST_PATTERN.test(String(check.host || ''))) {
+    problems.push(`node "${id}" needs a hostname or IP address to check`);
+  }
+  const port = check.port;
+  if (type === 'tcp' && !(Number.isInteger(port) && port > 0 && port <= 65535)) {
+    problems.push(`node "${id}" needs a TCP port between 1 and 65535`);
+  }
+  if (type === 'snmp' && port != null && !(Number.isInteger(port) && port > 0 && port <= 65535)) {
+    problems.push(`node "${id}" has an SNMP port outside 1 to 65535`);
+  }
+  return problems;
 }
 
 function slugId(name, taken) {
@@ -227,8 +326,6 @@ async function addHost(req, res) {
   monitor.addNode(node);
   return send(res, 201, monitor.snapshot());
 }
-
-const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
 
 // Diagram rows follow depth, so a moved node takes its children down with it.
 function retier() {

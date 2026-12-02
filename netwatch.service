@@ -1,0 +1,26 @@
+[Unit]
+Description=Netwatch network monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=netwatch
+Group=netwatch
+WorkingDirectory=/opt/netwatch
+ExecStart=/usr/bin/node server.js
+Environment=HOST=0.0.0.0 PORT=3000
+Restart=on-failure
+RestartSec=5
+
+# The ping check needs raw sockets; everything else runs unprivileged.
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/netwatch
+
+[Install]
+WantedBy=multi-user.target

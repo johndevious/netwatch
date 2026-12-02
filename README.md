@@ -12,6 +12,8 @@ node server.js
 
 Then open <http://localhost:3000>. The page receives state over SSE, so it updates without a reload.
 
+`node server.js --check` validates `network.json` — ids, names, kinds, parents, cycles and check targets — and exits non-zero with every problem it finds, without starting a server. A normal start prints the same problems on stderr and keeps running.
+
 Environment overrides:
 
 | Variable | Default | Purpose |
@@ -24,7 +26,7 @@ Environment overrides:
 
 ## Configuration
 
-`network.json` holds the title, mode, poll interval, timeout and the node list. The diagram lays itself out from `tier` and `parent`, so the config is the whole topology.
+`network.json` holds the title, mode, poll interval, timeout and the node list. The diagram lays itself out from `tier` and `parent`, so the config is the whole topology. Dashboard edits are written back through `network.json.tmp` and a rename, so an interrupted save swaps in the old file rather than a half-written one — the same way the journal is written.
 
 ```json
 {
@@ -61,11 +63,18 @@ Every check accepts `slowMs`, the latency above which the host is shown as degra
 
 A failed check is retried once after 300 ms before a host is reported offline, so a single dropped packet does not raise an alarm. The cost is that a real outage is reported about one timeout later.
 
-`ping` shells out to the system `ping`. Inside a container that needs `CAP_NET_RAW`:
+`ping` shells out to the system `ping`, which inside a container needs `CAP_NET_RAW`:
 
 ```bash
-docker run --cap-add=NET_RAW -p 3000:3000 netwatch
+docker build -t netwatch .
+docker run --cap-add=NET_RAW -p 3000:3000 \
+  -v "$PWD/network.json:/app/network.json" \
+  -v "$PWD/data:/app/data" \
+  -e JOURNAL=/app/data/netwatch.journal.json \
+  netwatch
 ```
+
+The image is `node:22-bookworm-slim` plus `iputils-ping`; mount `network.json` and a directory for the journal so both survive a rebuild. Without a container, `netwatch.service` runs the same thing under systemd: copy the app to `/opt/netwatch` and the unit to `/etc/systemd/system/`, create a `netwatch` user, then `systemctl enable --now netwatch`. It grants only `CAP_NET_RAW`, keeps the rest of the filesystem read-only and restarts on failure.
 
 ## Demo vs live mode
 
@@ -140,3 +149,14 @@ Per-host uptime counters, the last status and latency, and the event log are sav
 - An unreadable journal is reported on stderr and ignored, and the server starts with a clean slate. Delete the file for the same effect.
 
 The file is ignored by git.
+
+## Tests
+
+```bash
+npm test
+```
+
+`node:test` runs both suites, so there is nothing to install:
+
+- `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite.
+- `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, plus the timeout, the retry-once-before-offline rule and the slow threshold. All of it is loopback, so it needs no network access and no privileges.

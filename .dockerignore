@@ -1,0 +1,10 @@
+.git
+.github
+node_modules
+artifacts
+docs
+tests
+*.log
+*.pid
+netwatch.journal.json
+network.json.tmp

@@ -3,3 +3,4 @@ server.pid
 node_modules/
 netwatch.journal.json
 netwatch.journal.json.tmp
+network.json.tmp

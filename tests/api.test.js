@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -128,6 +128,21 @@ async function api(server, method, pathname, body) {
     json = null;
   }
   return { status: res.status, body: json, text };
+}
+
+// --check validates a file and exits, so it gets a synchronous spawn instead of a server.
+function checkConfig(nodes) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-check-'));
+  const configPath = path.join(dir, 'network.json');
+  fs.writeFileSync(configPath, `${JSON.stringify({ title: 'Scratch', mode: 'demo', nodes }, null, 2)}\n`);
+  try {
+    return spawnSync(process.execPath, [SERVER, '--check'], {
+      env: { ...process.env, CONFIG: configPath },
+      encoding: 'utf8',
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // A refusal must be the documented status *and* message, so a 400 cannot pass with the
@@ -482,6 +497,67 @@ describe('node API', () => {
     test('404 for an unknown node', async () => {
       refused(await api(server, 'DELETE', '/api/nodes/ghost'), 404, 'Node not found');
       refused(await api(server, 'DELETE', '/api/nodes/ghost?mode=keep'), 404, 'Node not found');
+    });
+  });
+
+  describe('failed saves', () => {
+    test('a refused write leaves the node unchanged in memory and on disk', async () => {
+      const before = server.readConfigText();
+      // Saves go through network.json.tmp, so the directory is what has to be unwritable.
+      fs.chmodSync(server.dir, 0o500);
+      try {
+        const added = await api(server, 'POST', '/api/nodes', { name: 'ghost-sw', kind: 'switch', parent: 'sw' });
+        assert.equal(added.status, 500, added.text);
+        assert.match(added.body.error, /^Could not save config: /);
+
+        const afterAdd = await api(server, 'GET', '/api/state');
+        assert.equal(find(afterAdd.body, 'ghost-sw'), undefined);
+        assert.equal(afterAdd.body.nodes.length, 5);
+        assert.equal(server.readConfigText(), before);
+
+        const renamed = await api(server, 'PATCH', '/api/nodes/sw', { name: 'renamed-sw' });
+        assert.equal(renamed.status, 500, renamed.text);
+        assert.match(renamed.body.error, /^Could not save config: /);
+
+        const afterRename = await api(server, 'GET', '/api/state');
+        assert.equal(find(afterRename.body, 'sw').name, 'sw');
+        assert.equal(find(afterRename.body, 'db-01').parent, 'sw');
+        assert.equal(server.readConfigText(), before);
+      } finally {
+        fs.chmodSync(server.dir, 0o700);
+      }
+    });
+  });
+
+  describe('config check', () => {
+    test('accepts a clean file and starts nothing', () => {
+      const result = checkConfig(baseNodes());
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /ok, 5 nodes/);
+      assert.doesNotMatch(result.stdout + result.stderr, /listening/);
+    });
+
+    test('names every problem in the file and exits one', () => {
+      const result = checkConfig([
+        { id: 'wan', name: 'wan', kind: 'cloud' },
+        { id: 'orphan', name: 'orphan', kind: 'switch', parent: 'ghost' },
+        { id: 'b', name: 'b', kind: 'switch', parent: 'c' },
+        { id: 'c', name: 'c', kind: 'switch', parent: 'b' },
+        { id: 'dup', name: 'dup', kind: 'switch' },
+        { id: 'dup', name: 'dup again', kind: 'switch' },
+        { id: 'router', name: 'router', kind: 'router' },
+        { id: 'noport', name: 'noport', check: { type: 'tcp', host: '127.0.0.1' } },
+        { id: 'badcheck', name: 'badcheck', check: { type: 'ftp', host: '127.0.0.1' } },
+        { id: 'no-name', kind: 'switch', name: '' },
+      ]);
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /"orphan" hangs under "ghost", which does not exist/);
+      assert.match(result.stderr, /nodes "b" and "c" form a parent cycle/);
+      assert.match(result.stderr, /node id "dup" is used twice/);
+      assert.match(result.stderr, /"router", which is not one of/);
+      assert.match(result.stderr, /needs a TCP port between 1 and 65535/);
+      assert.match(result.stderr, /check type "ftp"/);
+      assert.match(result.stderr, /needs a name of 1 to 40 characters/);
     });
   });
 
