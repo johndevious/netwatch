@@ -537,6 +537,16 @@ describe('node API', () => {
       assert.doesNotMatch(result.stdout + result.stderr, /listening/);
     });
 
+    test('refuses a node list that is not an array', () => {
+      // The loader replaces these with [] so the monitor can run; the check must still say so.
+      for (const nodes of [{}, 'nope', undefined]) {
+        const result = checkConfig(nodes);
+        assert.equal(result.status, 1, result.stdout);
+        assert.match(result.stderr, /"nodes" must be an array/);
+        assert.doesNotMatch(result.stderr, /ok, 0 nodes/);
+      }
+    });
+
     test('names every problem in the file and exits one', () => {
       const result = checkConfig([
         { id: 'wan', name: 'wan', kind: 'cloud' },

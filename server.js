@@ -38,7 +38,9 @@ try {
 }
 const fileMode = config.mode;
 if (process.env.MODE) config.mode = process.env.MODE;
-config.nodes = Array.isArray(config.nodes) ? config.nodes : [];
+// Validation sees what the file actually said; the monitor only ever gets an array.
+const fileNodes = config.nodes;
+config.nodes = Array.isArray(fileNodes) ? fileNodes : [];
 
 const configWarnings = configProblems();
 if (process.argv.includes('--check')) {
@@ -118,6 +120,8 @@ function saveConfig() {
 // less useful than one that says what is wrong with the diagram.
 function configProblems() {
   const problems = [];
+  // Read from the file, not config.nodes, which was replaced with [] when it was not one.
+  if (!Array.isArray(fileNodes)) problems.push('"nodes" must be an array');
   if (config.mode && config.mode !== 'demo' && config.mode !== 'live') {
     problems.push(`mode "${config.mode}" must be demo or live`);
   }
