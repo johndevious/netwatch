@@ -1,6 +1,6 @@
 # Netwatch
 
-Network monitor with a live server diagram. No dependencies and no build step — Node 18+ and `node server.js`.
+Network monitor with a live server diagram. No dependencies and no build step — Node 22+ and `node server.js`.
 
 ![The Netwatch dashboard: a live diagram above monitored hosts, infrastructure and the event log](docs/netwatch-dashboard.png)
 

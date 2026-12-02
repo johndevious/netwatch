@@ -9,6 +9,6 @@
     "test": "node --test tests/alerts.test.js tests/api.test.js tests/checks.test.js tests/rollup.test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   }
 }
