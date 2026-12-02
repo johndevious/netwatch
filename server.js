@@ -228,6 +228,35 @@ async function addHost(req, res) {
   return send(res, 201, monitor.snapshot());
 }
 
+async function editHost(req, res, id) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+
+  const node = config.nodes.find((entry) => entry.id === id);
+  if (!node) return send(res, 404, { error: 'Host not found' });
+  if (!node.check) return send(res, 400, { error: 'Only monitored hosts can be edited here' });
+
+  // Keep settings the editor does not touch, so changing a port cannot reset them.
+  const built = buildCheck({
+    ...body,
+    community: body.community || node.check.community,
+    version: body.version || node.check.version,
+  });
+  if (built.error) return send(res, 400, { error: built.error });
+
+  const previous = node.check;
+  node.check = built.check;
+  try {
+    saveConfig();
+  } catch (err) {
+    node.check = previous;
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+
+  monitor.updateNode(id, built.check);
+  return send(res, 200, monitor.snapshot());
+}
+
 function removeHost(res, id) {
   const index = config.nodes.findIndex((node) => node.id === id);
   if (index < 0) return send(res, 404, { error: 'Host not found' });
@@ -298,8 +327,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/hosts' && req.method === 'POST') return await addHost(req, res);
 
-    const deleteMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})$/);
-    if (deleteMatch && req.method === 'DELETE') return removeHost(res, deleteMatch[1]);
+    const hostMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})$/);
+    if (hostMatch && req.method === 'DELETE') return removeHost(res, hostMatch[1]);
+    if (hostMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
+      return await editHost(req, res, hostMatch[1]);
+    }
 
     const muteMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/mute$/);
     if (muteMatch && req.method === 'POST') {

@@ -643,6 +643,114 @@ main {
   color: #e9d9b6;
 }
 
+.host-edit {
+  flex: 0 0 auto;
+  background: none;
+  border: 0;
+  color: var(--dim);
+  font: inherit;
+  font-size: 10px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.host-row:hover .host-edit,
+.host-edit:focus-visible {
+  opacity: 1;
+}
+
+.host-edit:hover {
+  color: #7dd3fc;
+  background: #0b1a22;
+}
+
+/* ---------- inline host editor ---------- */
+
+.host-row.editing {
+  display: block;
+  padding: 8px 10px;
+  background: #0b1a22;
+}
+
+.host-edit-name {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.host-edit-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.host-edit-form select,
+.host-edit-form input {
+  min-width: 0;
+  padding: 4px 6px;
+  border-radius: 7px;
+  border: 1px solid #1e2c39;
+  background: #08111a;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.host-edit-form input[name="address"] {
+  flex: 1 1 150px;
+}
+
+.host-edit-form input[name="port"] {
+  width: 74px;
+}
+
+.host-edit-form input:focus,
+.host-edit-form select:focus {
+  outline: none;
+  border-color: #2f6d8a;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.12);
+}
+
+.host-edit-form button {
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #0d1a23;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.host-edit-form button[type="submit"] {
+  border-color: #1f9e9e;
+  background: linear-gradient(180deg, #1a8f8f, #147373);
+  color: #eafffa;
+  font-weight: 600;
+}
+
+.host-edit-form button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.host-edit-msg {
+  margin: 6px 0 0;
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
+.host-edit-msg.err {
+  color: var(--bad);
+}
+
 .empty {
   margin: 0;
   padding: 16px;

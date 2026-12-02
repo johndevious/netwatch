@@ -18,6 +18,7 @@ const linkEls = new Map();
 let structureSig = '';
 let lastMessageAt = 0;
 let state = null;
+let editing = null;
 
 const ICONS = {
   cloud: ['M3.4 13.4a3.5 3.5 0 0 1 .7-6.9 4.7 4.7 0 0 1 9 .3 3.3 3.3 0 0 1-.5 6.6z'],
@@ -314,22 +315,137 @@ function renderParents(next) {
         : '';
 }
 
-function renderHosts(next) {
-  const wrap = $('hosts');
-  const hosts = next.nodes.filter((node) => node.monitored);
-  hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
+const CHECK_TYPES = [
+  ['tcp', 'TCP port'],
+  ['ping', 'Ping'],
+  ['snmp', 'SNMP'],
+  ['http', 'HTTP(S)'],
+];
 
-  wrap.textContent = '';
-  if (!hosts.length) {
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = 'No hosts are being monitored yet. Add one below.';
-    wrap.appendChild(empty);
+const needsPort = (type) => type === 'tcp' || type === 'snmp';
+
+// Inline editor for one host: check type, address and port, saved with PATCH.
+function editorRow(host) {
+  const check = host.check || {};
+  const row = document.createElement('div');
+  row.className = 'host-row editing';
+  row.dataset.id = host.id;
+
+  const form = document.createElement('form');
+  form.className = 'host-edit-form';
+  form.autocomplete = 'off';
+
+  const type = document.createElement('select');
+  type.name = 'type';
+  type.setAttribute('aria-label', 'Check type');
+  for (const [value, label] of CHECK_TYPES) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    type.appendChild(option);
   }
+  type.value = check.type || 'tcp';
 
-  for (const host of hosts) {
-    const muted = host.mutedUntil && host.mutedUntil > next.now;
-    const row = document.createElement('div');
+  const address = document.createElement('input');
+  address.name = 'address';
+  address.value = check.address || '';
+  address.required = true;
+  address.setAttribute('aria-label', 'Address');
+
+  const port = document.createElement('input');
+  port.name = 'port';
+  port.type = 'number';
+  port.min = '1';
+  port.max = '65535';
+  port.placeholder = '22';
+  port.value = check.port || '';
+  port.setAttribute('aria-label', 'Port');
+
+  const save = document.createElement('button');
+  save.type = 'submit';
+  save.textContent = 'Save';
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+
+  const message = document.createElement('p');
+  message.className = 'host-edit-msg';
+
+  const sync = () => {
+    port.hidden = !needsPort(type.value);
+    port.required = needsPort(type.value);
+    address.placeholder = type.value === 'http' ? 'https://192.168.1.21/health' : '192.168.1.21';
+  };
+  sync();
+  type.addEventListener('change', sync);
+
+  const close = () => {
+    editing = null;
+    renderHosts(state);
+  };
+
+  cancel.addEventListener('click', close);
+  form.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') close();
+  });
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    message.className = 'host-edit-msg';
+    message.textContent = 'Saving…';
+    save.disabled = true;
+    try {
+      const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: type.value,
+          address: address.value.trim(),
+          port: needsPort(type.value) ? port.value : undefined,
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload.error || 'Could not update host');
+      editing = null;
+      apply(payload);
+    } catch (err) {
+      save.disabled = false;
+      message.className = 'host-edit-msg err';
+      message.textContent = err.message || 'Could not update host';
+    }
+  });
+
+  const label = document.createElement('span');
+  label.className = 'host-edit-name';
+  label.textContent = `Editing ${host.name}`;
+
+  form.append(type, address, port, save, cancel);
+  row.append(label, form, message);
+  return row;
+}
+
+const rows = new Map(); // host id -> { el, sig }
+
+function rowSig(host, now) {
+  const muted = host.mutedUntil && host.mutedUntil > now;
+  const sysUptime = host.metrics && host.metrics.sysUptime;
+  return [
+    host.name,
+    host.status,
+    host.latency,
+    host.uptime24,
+    host.address,
+    host.detail,
+    host.error,
+    sysUptime ? fmtDuration(sysUptime) : '',
+    muted ? fmtLeft(host.mutedUntil - now) : '',
+  ].join('|');
+}
+
+function hostRow(host, now) {
+  const muted = host.mutedUntil && host.mutedUntil > now;
+  const row = document.createElement('div');
     row.className = `host-row st-${host.status}${muted ? ' is-muted' : ''}`;
     row.dataset.id = host.id;
 
@@ -374,7 +490,7 @@ function renderHosts(next) {
     const mute = document.createElement('button');
     mute.type = 'button';
     mute.className = `host-mute${muted ? ' on' : ''}`;
-    mute.textContent = muted ? `muted ${fmtLeft(host.mutedUntil - next.now)}` : 'mute';
+    mute.textContent = muted ? `muted ${fmtLeft(host.mutedUntil - now)}` : 'mute';
     mute.title = muted
       ? `Alerts are silenced for this host — click to unmute`
       : `Silence alerts for ${host.name} for 30 minutes`;
@@ -387,8 +503,71 @@ function renderHosts(next) {
     remove.title = `Stop monitoring ${host.name}`;
     remove.setAttribute('aria-label', `Stop monitoring ${host.name}`);
 
-    row.append(dot, main, stats, mute, remove);
-    wrap.appendChild(row);
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'host-edit';
+    edit.textContent = 'edit';
+    edit.title = `Change what ${host.name} checks`;
+    edit.setAttribute('aria-label', edit.title);
+
+  row.append(dot, main, stats, edit, mute, remove);
+  return row;
+}
+
+// Rows are reused by id, so an open editor is never rebuilt: only its own row is held
+// still while every other row keeps tracking status, latency and mute countdowns.
+function renderHosts(next) {
+  const wrap = $('hosts');
+  const hosts = next.nodes.filter((node) => node.monitored);
+  hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
+
+  if (editing && !hosts.some((host) => host.id === editing.id)) editing = null;
+
+  if (!hosts.length) {
+    wrap.textContent = '';
+    rows.clear();
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'No hosts are being monitored yet. Add one below.';
+    wrap.appendChild(empty);
+    $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
+    return;
+  }
+
+  const empty = wrap.querySelector('.empty');
+  if (empty) empty.remove();
+
+  const seen = new Set();
+  for (const host of hosts) {
+    seen.add(host.id);
+    const entry = rows.get(host.id);
+    const isEditing = editing && editing.id === host.id;
+    const sig = isEditing ? 'editor' : rowSig(host, next.now);
+    if (entry && entry.sig === sig && entry.el.isConnected) continue;
+
+    const el = isEditing ? editorRow(host) : hostRow(host, next.now);
+    if (entry && entry.el.isConnected) entry.el.replaceWith(el);
+    else wrap.appendChild(el);
+    rows.set(host.id, { el, sig });
+  }
+
+  for (const [id, entry] of rows) {
+    if (seen.has(id)) continue;
+    if (entry.el.isConnected) entry.el.remove();
+    rows.delete(id);
+  }
+
+  // Reorder only when nothing is being edited: moving the editor would drop the caret.
+  if (!editing) {
+    let cursor = wrap.firstChild;
+    for (const host of hosts) {
+      const { el } = rows.get(host.id);
+      if (el === cursor) {
+        cursor = cursor.nextSibling;
+        continue;
+      }
+      wrap.insertBefore(el, cursor);
+    }
   }
 
   $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
@@ -527,8 +706,18 @@ $('mute-all').addEventListener('click', async () => {
   }
 });
 
-// Row actions: mute silences the host for 30 minutes, × stops monitoring it.
+// Row actions: edit opens the inline editor, mute silences for 30 minutes, × removes.
 $('hosts').addEventListener('click', async (event) => {
+  const editButton = event.target.closest('.host-edit');
+  if (editButton) {
+    const editRow = editButton.closest('.host-row');
+    if (editRow) {
+      editing = { id: editRow.dataset.id };
+      renderHosts(state);
+    }
+    return;
+  }
+
   const muteButton = event.target.closest('.host-mute');
   const removeButton = muteButton ? null : event.target.closest('.host-remove');
   const button = muteButton || removeButton;
@@ -537,6 +726,12 @@ $('hosts').addEventListener('click', async (event) => {
   const row = button.closest('.host-row');
   if (!row) return;
   const id = encodeURIComponent(row.dataset.id);
+
+  if (removeButton) {
+    const host = state && state.nodes.find((node) => node.id === row.dataset.id);
+    const name = host ? host.name : row.dataset.id;
+    if (!window.confirm(`Stop monitoring ${name}?\n\nIt is removed from network.json.`)) return;
+  }
 
   button.disabled = true;
   try {

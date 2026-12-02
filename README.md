@@ -70,7 +70,9 @@ docker run --cap-add=NET_RAW -p 3000:3000 netwatch
 - `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, and `sysName` fills in the SNMP name.
 - `"mode": "live"` runs the real TCP, HTTP, ping and SNMP checks against the configured addresses.
 
-`MODE=live node server.js` overrides the file for a one-off run. Hosts added or removed from the dashboard are written back to `network.json`, so the file stays the source of truth in both modes.
+`MODE=live node server.js` overrides the file for a one-off run. Hosts added, edited or removed from the dashboard are written back to `network.json`, so the file stays the source of truth in both modes.
+
+Each host row has three actions: **edit** changes its check type, address and port in place; **mute** silences it for 30 minutes; **×** stops monitoring it and asks for confirmation first. Editing re-points the host at a different target, so its counters, sparkline and 24-hour buckets start over, while an untouched SNMP community survives the edit.
 
 ## Alerts
 
