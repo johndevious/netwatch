@@ -227,9 +227,7 @@ function updateCard(node) {
 
   const line = group.querySelector('.spark-line');
   const samples =
-    node.history.length > 2
-      ? node.history
-      : (node.buckets || []).map(([, checks, fails, ms]) => ({ ok: ms != null && checks > fails, ms }));
+    node.history.length > 2 ? node.history : (node.buckets || []).map(([, ms]) => ({ ok: ms != null, ms }));
   const d = node.monitored ? sparkPath(samples, SPARK_W, SPARK_H) : '';
   line.setAttribute('d', d);
   line.style.opacity = node.status === 'offline' ? '0.35' : '0.8';
