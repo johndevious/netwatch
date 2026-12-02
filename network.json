@@ -1,0 +1,133 @@
+{
+  "title": "Home Lab",
+  "mode": "demo",
+  "pollMs": 5000,
+  "timeoutMs": 3000,
+  "nodes": [
+    {
+      "id": "wan",
+      "name": "Internet",
+      "kind": "cloud",
+      "tier": 0,
+      "detail": "ISP · 1 Gbit/s"
+    },
+    {
+      "id": "fw",
+      "name": "edge-fw",
+      "kind": "firewall",
+      "tier": 1,
+      "parent": "wan",
+      "detail": "OPNsense"
+    },
+    {
+      "id": "gateway",
+      "name": "gateway",
+      "kind": "firewall",
+      "tier": 2,
+      "parent": "fw",
+      "detail": "192.168.1.1",
+      "check": {
+        "type": "ping",
+        "host": "192.168.1.1",
+        "slowMs": 15,
+        "demo": {
+          "base": 2
+        }
+      }
+    },
+    {
+      "id": "sw",
+      "name": "core-sw",
+      "kind": "switch",
+      "tier": 2,
+      "parent": "fw",
+      "detail": "48-port L2"
+    },
+    {
+      "id": "proxmox-01",
+      "name": "proxmox-01",
+      "kind": "server",
+      "tier": 3,
+      "parent": "sw",
+      "detail": "Hypervisor",
+      "check": {
+        "type": "tcp",
+        "host": "192.168.1.10",
+        "port": 8006,
+        "slowMs": 40,
+        "demo": {
+          "base": 3
+        }
+      }
+    },
+    {
+      "id": "docker-01",
+      "name": "docker-01",
+      "kind": "server",
+      "tier": 3,
+      "parent": "sw",
+      "detail": "Containers",
+      "check": {
+        "type": "http",
+        "url": "http://192.168.1.11:8080/health",
+        "slowMs": 150,
+        "demo": {
+          "base": 9
+        }
+      }
+    },
+    {
+      "id": "nas-01",
+      "name": "nas-01",
+      "kind": "storage",
+      "tier": 3,
+      "parent": "sw",
+      "detail": "TrueNAS · 48 TB",
+      "check": {
+        "type": "snmp",
+        "host": "192.168.1.20",
+        "community": "public",
+        "slowMs": 60,
+        "demo": {
+          "base": 6,
+          "outage": 22,
+          "sysName": "nas-01.lab"
+        }
+      }
+    },
+    {
+      "id": "pi-hole",
+      "name": "pi-hole",
+      "kind": "server",
+      "tier": 3,
+      "parent": "sw",
+      "detail": "DNS · Pi 5",
+      "check": {
+        "type": "tcp",
+        "host": "192.168.1.5",
+        "port": 53,
+        "slowMs": 50,
+        "demo": {
+          "base": 4
+        }
+      }
+    },
+    {
+      "id": "ap-living",
+      "name": "ap-living",
+      "kind": "client",
+      "tier": 3,
+      "parent": "sw",
+      "detail": "Wi-Fi 6E",
+      "check": {
+        "type": "tcp",
+        "host": "192.168.1.60",
+        "port": 443,
+        "slowMs": 120,
+        "demo": {
+          "base": 21
+        }
+      }
+    }
+  ]
+}

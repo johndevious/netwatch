@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Netwatch — Network Monitor</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%232dd4bf' stroke-width='2'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%232dd4bf'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".3" />
+          <circle cx="12" cy="12" r="5.4" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".55" />
+          <circle cx="12" cy="12" r="2" fill="currentColor" />
+          <circle cx="19.2" cy="7.6" r="1.5" fill="currentColor" />
+        </svg>
+        <div class="brand-text">
+          <h1 id="title">Network</h1>
+          <p class="sub">Netwatch · live server diagram</p>
+        </div>
+      </div>
+      <div class="chips" id="chips"></div>
+      <div class="topbar-right">
+        <span class="mode" id="mode-badge">Demo data</span>
+        <span class="updated">updated <time id="updated">—</time></span>
+      </div>
+    </header>
+
+    <main>
+      <section class="panel diagram-panel">
+        <div class="panel-head">
+          <h2>Topology</h2>
+          <div class="legend">
+            <span><i class="dot ok"></i>Online</span>
+            <span><i class="dot warn"></i>Degraded</span>
+            <span><i class="dot bad"></i>Offline</span>
+            <span><i class="dot pending"></i>Pending</span>
+          </div>
+        </div>
+        <div class="diagram-wrap">
+          <svg id="diagram" role="img" aria-label="Server network diagram"></svg>
+        </div>
+      </section>
+
+      <aside class="side">
+        <section class="panel hosts-panel">
+          <div class="panel-head">
+            <h2>Monitored hosts</h2>
+            <span class="count" id="host-count">—</span>
+          </div>
+          <div class="hosts" id="hosts"></div>
+          <details class="add-box">
+            <summary>Add a host</summary>
+            <form class="add-form" id="add-form" autocomplete="off">
+              <label>Name <input name="name" placeholder="nas-02" maxlength="40" required /></label>
+              <label>
+                Address
+                <input name="address" id="address-input" placeholder="192.168.1.21" required />
+              </label>
+              <div class="row">
+                <label>
+                  Check
+                  <select name="type" id="type-select">
+                    <option value="tcp">TCP port</option>
+                    <option value="ping">Ping (ICMP)</option>
+                    <option value="snmp">SNMP</option>
+                    <option value="http">HTTP(S)</option>
+                  </select>
+                </label>
+                <label id="port-field">
+                  Port <input name="port" type="number" min="1" max="65535" placeholder="22" required />
+                </label>
+                <label id="community-field" hidden>
+                  Community <input name="community" value="public" maxlength="64" />
+                </label>
+              </div>
+              <label>Attach to <select name="parent" id="parent-select"></select></label>
+              <button type="submit">Add &amp; monitor</button>
+              <p class="form-msg" id="form-msg"></p>
+            </form>
+          </details>
+        </section>
+
+        <section class="panel events-panel">
+          <div class="panel-head">
+            <h2>Events</h2>
+            <span class="count" id="event-count">—</span>
+          </div>
+          <ul class="events" id="events"></ul>
+        </section>
+      </aside>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
