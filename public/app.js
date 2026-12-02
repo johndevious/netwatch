@@ -21,6 +21,11 @@ let state = null;
 let editing = null;
 let infraEditing = null;
 
+// Every change is JSON — the server refuses anything else; access is settled in front of it.
+function mutate(url, options = {}) {
+  return fetch(url, { ...options, headers: { 'content-type': 'application/json' } });
+}
+
 const ICONS = {
   cloud: ['M3.4 13.4a3.5 3.5 0 0 1 .7-6.9 4.7 4.7 0 0 1 9 .3 3.3 3.3 0 0 1-.5 6.6z'],
   firewall: ['M9 2.2 15 4.8v4.4c0 3.3-2.4 5.5-6 6.6-3.6-1.1-6-3.3-6-6.6V4.8z', 'M9 6.6v3.8'],
@@ -358,9 +363,8 @@ function inlineEditor(node, options) {
     message.textContent = 'Saving…';
     save.disabled = true;
     try {
-      const res = await fetch(`/api/nodes/${encodeURIComponent(node.id)}`, {
+      const res = await mutate(`/api/nodes/${encodeURIComponent(node.id)}`, {
         method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
         body: JSON.stringify(options.body()),
       });
       const payload = await res.json();
@@ -514,7 +518,9 @@ async function removeNodeFlow(id, button) {
 
   button.disabled = true;
   try {
-    const res = await fetch(`/api/nodes/${encodeURIComponent(id)}?mode=${choice}`, { method: 'DELETE' });
+    const res = await mutate(`/api/nodes/${encodeURIComponent(id)}?mode=${choice}`, {
+      method: 'DELETE',
+    });
     const payload = await res.json();
     if (!res.ok) throw new Error(payload.error || 'Could not remove node');
     apply(payload);
@@ -894,7 +900,9 @@ testButton.addEventListener('click', async () => {
   testButton.disabled = true;
   testButton.textContent = 'Sending…';
   try {
-    const res = await fetch('/api/alerts/test', { method: 'POST' });
+    const res = await mutate('/api/alerts/test', {
+      method: 'POST',
+    });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
     testButton.textContent = 'Alert sent ✓';
@@ -917,9 +925,8 @@ $('mute-all').addEventListener('click', async () => {
 
   button.disabled = true;
   try {
-    const res = await fetch('/api/mute', {
+    const res = await mutate('/api/mute', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ minutes }),
     });
     const payload = await res.json();
@@ -959,9 +966,8 @@ $('hosts').addEventListener('click', async (event) => {
 
   button.disabled = true;
   try {
-    const res = await fetch(`/api/hosts/${encodeURIComponent(row.dataset.id)}/mute`, {
+    const res = await mutate(`/api/hosts/${encodeURIComponent(row.dataset.id)}/mute`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ minutes: button.classList.contains('on') ? 0 : 30 }),
     });
     const payload = await res.json();
@@ -999,9 +1005,8 @@ $('infra').addEventListener('change', async (event) => {
 
   select.disabled = true;
   try {
-    const res = await fetch(`/api/nodes/${encodeURIComponent(row.dataset.id)}`, {
+    const res = await mutate(`/api/nodes/${encodeURIComponent(row.dataset.id)}`, {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ parent: select.value || null }),
     });
     const payload = await res.json();
@@ -1044,9 +1049,8 @@ $('add-form').addEventListener('submit', async (event) => {
   button.disabled = true;
 
   try {
-    const res = await fetch(kind === 'host' ? '/api/hosts' : '/api/nodes', {
+    const res = await mutate(kind === 'host' ? '/api/hosts' : '/api/nodes', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
     const payload = await res.json();

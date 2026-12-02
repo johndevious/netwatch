@@ -115,9 +115,10 @@ async function startServer(nodes = baseNodes()) {
 }
 
 async function api(server, method, pathname, body) {
+  const headers = method === 'GET' ? undefined : { 'content-type': 'application/json' };
   const res = await fetch(`${server.base}${pathname}`, {
     method,
-    headers: body === undefined || typeof body === 'string' ? undefined : { 'content-type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
   });
   const text = await res.text();
@@ -746,6 +747,33 @@ describe('node API', () => {
       await api(server, 'DELETE', '/api/nodes/temp-sw?mode=subtree');
       assert.equal(realConfigHash(), REAL_CONFIG_HASH);
       assert.ok(server.readConfigText().includes('temp-sw-2') === false);
+    });
+  });
+
+  describe('mutation guard', () => {
+    // Every guard test posts the same node change; only the headers differ.
+    const change = (headers) =>
+      fetch(`${server.base}/api/nodes`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ name: 'guard-sw', kind: 'switch' }),
+      });
+
+    test('refuses a change that is not JSON', async () => {
+      const res = await change({ 'content-type': 'text/plain' });
+      assert.equal(res.status, 415);
+      assert.equal((await res.json()).error, 'Mutations require content-type: application/json');
+    });
+
+    test('refuses a change carrying another origin', async () => {
+      const res = await change({ 'content-type': 'application/json', origin: 'http://evil.example' });
+      assert.equal(res.status, 403);
+      assert.equal((await res.json()).error, 'Cross-origin changes are not allowed');
+    });
+
+    test('accepts the dashboard posting to its own origin', async () => {
+      const res = await change({ 'content-type': 'application/json', origin: server.base });
+      assert.equal(res.status, 201, await res.text());
     });
   });
 });

@@ -28,6 +28,10 @@ Environment overrides:
 | `NETWATCH_WEBHOOK` | config `alerts.webhook` | Webhook override, so the URL can stay out of the file |
 | `NETWATCH_SNMP_COMMUNITY` | `public` | Default community for SNMP checks that do not set one |
 
+Every change — add, edit, move, remove, mute, test alert — has to send `content-type: application/json`, and a change whose `Origin` names another site is refused with 403. That stops a page on some other site from rewiring the monitor through a form post. Reads stay open: `GET /api/state`, the event stream and the dashboard files need nothing.
+
+That guard is about cross-site requests, not about who is allowed in. The server has no login of its own, so put it behind a Cloudflare Tunnel with Cloudflare Access (or an equivalent proxy that authenticates users) before exposing it beyond the LAN.
+
 ## Configuration
 
 `network.json` holds the title, mode, poll interval, timeout and the node list. The diagram lays itself out from `tier` and `parent`, so the config is the whole topology. Dashboard edits are written back through `network.json.tmp` and a rename, so an interrupted save swaps in the old file rather than a half-written one — the same way the journal is written.

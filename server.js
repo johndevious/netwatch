@@ -647,6 +647,28 @@ function stream(req, res) {
   req.on('close', () => clients.delete(res));
 }
 
+// A change has to look like the dashboard talking to itself: a JSON content-type (a form on
+// another site cannot send one without a preflight) and an Origin that matches this host.
+function mutationProblem(req) {
+  const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/json') {
+    return { status: 415, error: 'Mutations require content-type: application/json' };
+  }
+
+  const origin = req.headers.origin;
+  if (origin) {
+    let sameHost = false;
+    try {
+      sameHost = new URL(origin).host === req.headers.host;
+    } catch {
+      // A malformed Origin is not one of ours.
+    }
+    if (!sameHost) return { status: 403, error: 'Cross-origin changes are not allowed' };
+  }
+
+  return null;
+}
+
 function serveStatic(pathname, res, method) {
   const relative = pathname === '/' ? '/index.html' : pathname;
   const filePath = path.resolve(PUBLIC_DIR, `.${path.posix.normalize(relative)}`);
@@ -668,6 +690,12 @@ const server = http.createServer(async (req, res) => {
       url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     } catch {
       return send(res, 400, { error: 'Bad request' });
+    }
+
+    // GET and HEAD only read; anything under /api/ that changes state has to clear the guard.
+    if (url.pathname.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD') {
+      const problem = mutationProblem(req);
+      if (problem) return send(res, problem.status, { error: problem.error });
     }
 
     if (url.pathname === '/api/state') return send(res, 200, monitor.snapshot());
