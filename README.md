@@ -94,7 +94,7 @@ The image is `node:26-trixie-slim` plus `iputils-ping`, and it runs as the unpri
 
 ## Install as a service
 
-On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal.
+On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. If the config has `ping` checks but there is no `ping` on the system, it warns and carries on — those hosts report `ping command not found` in live mode, and demo mode does not run them. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal.
 
 ```bash
 sudo ./install.sh

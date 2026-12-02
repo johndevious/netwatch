@@ -73,6 +73,21 @@ else
   install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC/network.json" "$APP_DIR/"
 fi
 
+# ping checks shell out to `ping`, so a host with one is monitored as offline ("ping command not
+# found") without it. Demo mode never runs them, so this warns rather than fails and the rest of
+# the install still comes up.
+if ! command -v ping >/dev/null 2>&1; then
+  ping_hosts=$("$NODE" -e '
+    const config = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const hosts = (config.nodes || []).filter((node) => node.check && node.check.type === "ping");
+    if (hosts.length) process.stdout.write(hosts.map((node) => node.name || node.id).join(", "));
+  ' < "$APP_DIR/network.json") || ping_hosts=
+  if [ -n "$ping_hosts" ]; then
+    printf 'install: warning: no ping on PATH, and these hosts use a ping check:\n  %s\n' "$ping_hosts" >&2
+    printf 'install: they report "ping command not found" in live mode until iputils-ping is installed\n' >&2
+  fi
+fi
+
 install -m 0644 "$SRC/netwatch.service" "$UNIT_FILE"
 say "installed $UNIT_FILE"
 
