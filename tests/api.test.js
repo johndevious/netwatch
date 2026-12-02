@@ -1,0 +1,530 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { beforeEach, afterEach, describe, test } = require('node:test');
+
+const ROOT = path.join(__dirname, '..');
+const SERVER = path.join(ROOT, 'server.js');
+const REAL_CONFIG = path.join(ROOT, 'network.json');
+
+// A different process still owns the demo server and could rewrite network.json, so the
+// suite takes its own hash and proves at the end that nothing here touched the file.
+const realConfigHash = () =>
+  crypto.createHash('sha256').update(fs.readFileSync(REAL_CONFIG)).digest('hex');
+const REAL_CONFIG_HASH = realConfigHash();
+
+function baseNodes() {
+  return [
+    { id: 'wan', name: 'wan', kind: 'cloud', tier: 0 },
+    { id: 'fw', name: 'fw', kind: 'firewall', tier: 1, parent: 'wan' },
+    { id: 'sw', name: 'sw', kind: 'switch', tier: 2, parent: 'fw' },
+    { id: 'nas-01', name: 'nas-01', kind: 'server', tier: 3, parent: 'sw', check: { type: 'ping', host: '127.0.0.1' } },
+    { id: 'db-01', name: 'db-01', kind: 'server', tier: 3, parent: 'sw', check: { type: 'tcp', host: '127.0.0.1', port: 5432 } },
+  ];
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForReady(base, log) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`${base}/api/state`);
+      if (res.ok) return;
+    } catch {
+      // not listening yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`server did not start:\n${log()}`);
+}
+
+// Every test gets its own config and journal in a temp directory; network.json is never
+// read by the server under test and never written.
+async function startServer(nodes = baseNodes()) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-test-'));
+  const configPath = path.join(dir, 'network.json');
+  const journalPath = path.join(dir, 'journal.json');
+  fs.writeFileSync(
+    configPath,
+    `${JSON.stringify({ title: 'Scratch', mode: 'demo', pollMs: 250, timeoutMs: 100, nodes }, null, 2)}\n`,
+  );
+
+  const port = await freePort();
+  const child = spawn(process.execPath, [SERVER], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      CONFIG: configPath,
+      JOURNAL: journalPath,
+      MODE: 'demo',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let log = '';
+  child.stdout.on('data', (chunk) => {
+    log += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    log += chunk;
+  });
+
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    await waitForReady(base, () => log);
+  } catch (err) {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+
+  return {
+    base,
+    dir,
+    configPath,
+    journalPath,
+    readConfig: () => JSON.parse(fs.readFileSync(configPath, 'utf8')),
+    readConfigText: () => fs.readFileSync(configPath, 'utf8'),
+    async stop() {
+      if (child.exitCode === null) {
+        const exited = new Promise((resolve) => child.once('exit', resolve));
+        child.kill('SIGTERM');
+        await exited;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function api(server, method, pathname, body) {
+  const res = await fetch(`${server.base}${pathname}`, {
+    method,
+    headers: body === undefined || typeof body === 'string' ? undefined : { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, body: json, text };
+}
+
+// A refusal must be the documented status *and* message, so a 400 cannot pass with the
+// wrong reason attached to it.
+function refused(res, status, message) {
+  assert.equal(res.status, status, `expected ${status}, got ${res.status}: ${res.text}`);
+  assert.equal(res.body.error, message);
+}
+
+const find = (snapshot, id) => snapshot.nodes.find((node) => node.id === id);
+const fileNode = (server, id) => server.readConfig().nodes.find((node) => node.id === id);
+
+describe('node API', () => {
+  let server;
+  beforeEach(async () => {
+    server = await startServer();
+  });
+  afterEach(async () => {
+    await server.stop();
+  });
+
+  describe('add', () => {
+    test('adds a monitored host under a parent and tiers it below', async () => {
+      const res = await api(server, 'POST', '/api/hosts', {
+        name: 'cache-01',
+        address: '127.0.0.1',
+        type: 'tcp',
+        port: 6379,
+        parent: 'sw',
+      });
+      assert.equal(res.status, 201, res.text);
+      const added = find(res.body, 'cache-01');
+      assert.equal(added.monitored, true);
+      assert.equal(added.parent, 'sw');
+      assert.equal(added.tier, 3);
+      assert.deepEqual(added.check, { type: 'tcp', address: '127.0.0.1', port: 6379 });
+      assert.deepEqual(fileNode(server, 'cache-01').check, { type: 'tcp', host: '127.0.0.1', port: 6379, slowMs: 120 });
+      assert.equal(fileNode(server, 'cache-01').tier, 3);
+    });
+
+    test('attaches a host to the deepest infrastructure node when no parent is given', async () => {
+      const res = await api(server, 'POST', '/api/hosts', {
+        name: 'cache-02',
+        address: '127.0.0.1',
+        type: 'ping',
+      });
+      assert.equal(res.status, 201, res.text);
+      assert.equal(find(res.body, 'cache-02').parent, 'sw');
+      assert.equal(find(res.body, 'cache-02').tier, 3);
+    });
+
+    test('slugs the id and keeps a repeated name distinct', async () => {
+      const first = await api(server, 'POST', '/api/hosts', {
+        name: 'nas-01',
+        address: '127.0.0.1',
+        type: 'ping',
+        parent: 'sw',
+      });
+      assert.equal(first.status, 201, first.text);
+      const added = first.body.nodes.filter((node) => node.name === 'nas-01');
+      assert.equal(added.length, 2);
+      const fresh = added.find((node) => node.id !== 'nas-01');
+      assert.equal(fresh.id, 'nas-01-2');
+      assert.equal(fresh.tier, 3);
+    });
+
+    test('adds every infrastructure kind as an unchecked node', async () => {
+      for (const [name, kind] of [['edge-cloud', 'cloud'], ['edge-fw', 'firewall'], ['edge-sw', 'switch']]) {
+        const res = await api(server, 'POST', '/api/nodes', { name, kind, parent: 'fw', detail: ' test ' });
+        assert.equal(res.status, 201, res.text);
+        const added = find(res.body, name);
+        assert.equal(added.kind, kind);
+        assert.equal(added.monitored, false);
+        assert.equal(added.check, null);
+        assert.equal(added.detail, 'test');
+        assert.equal(added.tier, 2);
+      }
+    });
+
+    test('refuses a kind that is not infrastructure', async () => {
+      const res = await api(server, 'POST', '/api/nodes', { name: 'router-01', kind: 'router' });
+      refused(res, 400, 'Kind must be cloud, firewall or switch');
+    });
+
+    test('refuses names outside one to forty characters', async () => {
+      refused(await api(server, 'POST', '/api/hosts', { name: '   ', address: '127.0.0.1', type: 'ping' }), 400, 'Name must be between 1 and 40 characters');
+      refused(await api(server, 'POST', '/api/nodes', { name: 'y'.repeat(41), kind: 'switch' }), 400, 'Name must be between 1 and 40 characters');
+    });
+
+    test('refuses an unknown parent for a host and for an infra node', async () => {
+      refused(
+        await api(server, 'POST', '/api/hosts', { name: 'cache-03', address: '127.0.0.1', type: 'ping', parent: 'ghost' }),
+        400,
+        'Unknown parent node',
+      );
+      refused(await api(server, 'POST', '/api/nodes', { name: 'edge-02', kind: 'switch', parent: 'ghost' }), 400, 'Unknown parent node');
+    });
+
+    test('refuses an incomplete or invalid check', async () => {
+      refused(await api(server, 'POST', '/api/hosts', { name: 'cache-04', type: 'ping' }), 400, 'Address is required');
+      refused(
+        await api(server, 'POST', '/api/hosts', { name: 'cache-05', address: '127.0.0.1', type: 'tcp' }),
+        400,
+        'Port must be between 1 and 65535',
+      );
+      refused(
+        await api(server, 'POST', '/api/hosts', { name: 'cache-06', address: '-oops', type: 'ping' }),
+        400,
+        'Address must not start with "-"',
+      );
+    });
+
+    test('refuses a malformed JSON body', async () => {
+      const res = await api(server, 'POST', '/api/hosts', '{"name": "broken",');
+      refused(res, 400, 'Invalid JSON body');
+    });
+  });
+
+  describe('reparent', () => {
+    test('moves a node and re-tiers everything beneath it', async () => {
+      const before = await api(server, 'GET', '/api/state');
+      assert.equal(find(before.body, 'sw').tier, 2);
+      assert.equal(find(before.body, 'db-01').tier, 3);
+
+      const res = await api(server, 'PATCH', '/api/nodes/sw', { parent: 'wan' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'sw').parent, 'wan');
+      assert.equal(find(res.body, 'sw').tier, 1);
+      assert.equal(find(res.body, 'nas-01').tier, 2);
+      assert.equal(find(res.body, 'db-01').tier, 2);
+      assert.equal(fileNode(server, 'db-01').tier, 2);
+    });
+
+    test('detaches a node to the top level', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/nas-01', { parent: null });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'nas-01').parent, null);
+      assert.equal(find(res.body, 'nas-01').tier, 0);
+      assert.equal(fileNode(server, 'nas-01').parent, undefined);
+    });
+
+    test('treats PUT like PATCH', async () => {
+      const res = await api(server, 'PUT', '/api/nodes/nas-01', { parent: 'fw' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'nas-01').parent, 'fw');
+      assert.equal(find(res.body, 'nas-01').tier, 2);
+    });
+
+    test('refuses a loop in the topology', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/fw', { parent: 'db-01' });
+      refused(res, 400, 'That would put a loop in the topology');
+      assert.equal(fileNode(server, 'fw').parent, 'wan');
+    });
+
+    test('refuses hanging a node under itself', async () => {
+      refused(await api(server, 'PATCH', '/api/nodes/fw', { parent: 'fw' }), 400, 'A node cannot hang under itself');
+    });
+
+    test('refuses an unknown parent', async () => {
+      refused(await api(server, 'PATCH', '/api/nodes/fw', { parent: 'ghost' }), 400, 'Unknown parent node');
+    });
+
+    test('404 for an unknown node', async () => {
+      refused(await api(server, 'PATCH', '/api/nodes/ghost', { parent: 'wan' }), 404, 'Node not found');
+      refused(await api(server, 'PUT', '/api/nodes/ghost', { parent: 'wan' }), 404, 'Node not found');
+    });
+
+    test('refuses an edit that changes nothing', async () => {
+      refused(await api(server, 'PATCH', '/api/nodes/sw', {}), 400, 'Nothing to change');
+    });
+  });
+
+  describe('rename', () => {
+    test('renames without changing the id or disturbing the children', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/sw', { name: '  core-sw  ' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'sw').name, 'core-sw');
+      assert.equal(find(res.body, 'db-01').parent, 'sw');
+      assert.equal(find(res.body, 'nas-01').parent, 'sw');
+      assert.equal(fileNode(server, 'sw').name, 'core-sw');
+      assert.equal(fileNode(server, 'sw').tier, 2);
+    });
+
+    test('records the rename in the event log', async () => {
+      await api(server, 'PATCH', '/api/nodes/sw', { name: 'core-sw' });
+      const state = await api(server, 'GET', '/api/state');
+      const messages = state.body.events.map((event) => event.message);
+      assert.ok(messages.includes('sw renamed to core-sw'), messages.join(' | '));
+    });
+
+    test('logs nothing when a save changes nothing', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/sw', { name: 'sw', kind: 'switch' });
+      assert.equal(res.status, 200, res.text);
+      const messages = res.body.events.map((event) => event.message);
+      assert.ok(!messages.some((message) => message.includes('renamed')), messages.join(' | '));
+      assert.ok(!messages.some((message) => message.startsWith('sw ')), messages.join(' | '));
+    });
+
+    test('refuses a blank or oversized name', async () => {
+      refused(await api(server, 'PATCH', '/api/nodes/sw', { name: '   ' }), 400, 'Name must be between 1 and 40 characters');
+      refused(await api(server, 'PATCH', '/api/nodes/sw', { name: 'x'.repeat(41) }), 400, 'Name must be between 1 and 40 characters');
+    });
+
+    test('can rename and reparent in one request', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/sw', { name: 'core-sw', parent: 'wan' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'sw').name, 'core-sw');
+      assert.equal(find(res.body, 'sw').parent, 'wan');
+      assert.equal(find(res.body, 'sw').tier, 1);
+    });
+  });
+
+  describe('check edits', () => {
+    test('changes a TCP target', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/db-01', {
+        type: 'tcp',
+        address: '10.0.0.5',
+        port: 8443,
+      });
+      assert.equal(res.status, 200, res.text);
+      assert.deepEqual(find(res.body, 'db-01').check, { type: 'tcp', address: '10.0.0.5', port: 8443 });
+      assert.equal(find(res.body, 'db-01').monitored, true);
+      assert.deepEqual(fileNode(server, 'db-01').check, { type: 'tcp', host: '10.0.0.5', port: 8443, slowMs: 120 });
+    });
+
+    test('defaults an SNMP port to 161 and keeps the community the editor omits', async () => {
+      const added = await api(server, 'POST', '/api/hosts', {
+        name: 'snmp-01',
+        address: '10.0.0.9',
+        type: 'snmp',
+        community: 'secret',
+        parent: 'sw',
+      });
+      assert.equal(added.status, 201, added.text);
+
+      const res = await api(server, 'PATCH', '/api/nodes/snmp-01', { type: 'snmp', address: '10.0.0.10' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'snmp-01').check.port, 161);
+      const check = fileNode(server, 'snmp-01').check;
+      assert.equal(check.port, 161);
+      assert.equal(check.community, 'secret');
+      assert.equal(check.host, '10.0.0.10');
+    });
+
+    test('accepts an HTTP check and normalises the URL', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'http', address: 'example.lan/health' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'nas-01').check.type, 'http');
+      assert.equal(find(res.body, 'nas-01').check.address, 'http://example.lan/health');
+      assert.equal(fileNode(server, 'nas-01').check.url, 'http://example.lan/health');
+    });
+
+    test('refuses a check the server cannot build', async () => {
+      refused(
+        await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'http', address: 'ftp://example.lan/x' }),
+        400,
+        'Only http and https URLs are supported',
+      );
+      refused(
+        await api(server, 'PATCH', '/api/nodes/db-01', { type: 'tcp', address: '10.0.0.5', port: 0 }),
+        400,
+        'Port must be between 1 and 65535',
+      );
+      refused(
+        await api(server, 'PATCH', '/api/nodes/db-01', { type: 'ping', address: '-nope' }),
+        400,
+        'Address must not start with "-"',
+      );
+    });
+
+    test('leaves the check alone when a refused edit is rejected', async () => {
+      await api(server, 'PATCH', '/api/nodes/db-01', { type: 'tcp', address: '10.0.0.5', port: 0 });
+      const state = await api(server, 'GET', '/api/state');
+      assert.equal(find(state.body, 'db-01').check.port, 5432);
+      assert.deepEqual(fileNode(server, 'db-01').check, { type: 'tcp', host: '127.0.0.1', port: 5432 });
+    });
+
+    test('ignores fields the node cannot take', async () => {
+      // An infra node has no check, and a monitored host has no kind to change.
+      refused(await api(server, 'PATCH', '/api/nodes/sw', { type: 'tcp', address: '127.0.0.1', port: 22 }), 400, 'Nothing to change');
+      refused(await api(server, 'PATCH', '/api/nodes/nas-01', { kind: 'switch' }), 400, 'Nothing to change');
+    });
+
+    test('changes kind and note on an infrastructure node', async () => {
+      const res = await api(server, 'PATCH', '/api/nodes/sw', { kind: 'firewall', detail: 'lab 48-port L3' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'sw').kind, 'firewall');
+      assert.equal(find(res.body, 'sw').detail, 'lab 48-port L3');
+      assert.equal(fileNode(server, 'sw').kind, 'firewall');
+
+      const long = await api(server, 'PATCH', '/api/nodes/sw', { detail: 'x'.repeat(90) });
+      assert.equal(long.status, 200, long.text);
+      assert.equal(find(long.body, 'sw').detail.length, 80);
+    });
+
+    test('refuses an invalid infrastructure kind', async () => {
+      refused(await api(server, 'PATCH', '/api/nodes/sw', { kind: 'router' }), 400, 'Kind must be cloud, firewall or switch');
+    });
+  });
+
+  describe('removal', () => {
+    test('removes a leaf without a mode', async () => {
+      const res = await api(server, 'DELETE', '/api/nodes/db-01');
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'db-01'), undefined);
+      assert.equal(fileNode(server, 'db-01'), undefined);
+    });
+
+    test('409 when children would be orphaned, leaving the file untouched', async () => {
+      const before = server.readConfigText();
+      const res = await api(server, 'DELETE', '/api/nodes/sw');
+      refused(res, 409, 'sw still has 2 nodes attached');
+      assert.deepEqual([...res.body.children].sort(), ['db-01', 'nas-01']);
+      assert.equal(server.readConfigText(), before);
+      const state = await api(server, 'GET', '/api/state');
+      assert.ok(find(state.body, 'sw'));
+      assert.ok(find(state.body, 'nas-01'));
+    });
+
+    test('keep reattaches direct children to the removed node parent', async () => {
+      const res = await api(server, 'DELETE', '/api/nodes/sw?mode=keep');
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'sw'), undefined);
+      assert.equal(find(res.body, 'nas-01').parent, 'fw');
+      assert.equal(find(res.body, 'db-01').parent, 'fw');
+      assert.equal(find(res.body, 'db-01').tier, 2);
+    });
+
+    test('keep on the root lifts its children to the top level', async () => {
+      const res = await api(server, 'DELETE', '/api/nodes/wan?mode=keep');
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'wan'), undefined);
+      assert.equal(find(res.body, 'fw').parent, null);
+      assert.equal(find(res.body, 'fw').tier, 0);
+      assert.equal(find(res.body, 'sw').tier, 1);
+      assert.equal(fileNode(server, 'fw').parent, undefined);
+    });
+
+    test('subtree removes the node and every descendant', async () => {
+      const res = await api(server, 'DELETE', '/api/nodes/fw?mode=subtree');
+      assert.equal(res.status, 200, res.text);
+      assert.deepEqual(res.body.nodes.map((node) => node.id), ['wan']);
+      assert.equal(find(res.body, 'sw'), undefined);
+      assert.equal(fileNode(server, 'nas-01'), undefined);
+      assert.deepEqual(server.readConfig().nodes.map((node) => node.id), ['wan']);
+    });
+
+    test('refuses an unknown mode', async () => {
+      refused(await api(server, 'DELETE', '/api/nodes/nas-01?mode=nuke'), 400, 'mode must be keep or subtree');
+    });
+
+    test('404 for an unknown node', async () => {
+      refused(await api(server, 'DELETE', '/api/nodes/ghost'), 404, 'Node not found');
+      refused(await api(server, 'DELETE', '/api/nodes/ghost?mode=keep'), 404, 'Node not found');
+    });
+  });
+
+  describe('mutes and other refusals', () => {
+    test('mutes a host and refuses a bad duration', async () => {
+      const muted = await api(server, 'POST', '/api/hosts/nas-01/mute', { minutes: 30 });
+      assert.equal(muted.status, 200, muted.text);
+      assert.ok(find(muted.body, 'nas-01').mutedUntil > muted.body.now);
+
+      refused(await api(server, 'POST', '/api/hosts/nas-01/mute', { minutes: 9999 }), 400, 'Minutes must be between 0 and 1440');
+      refused(await api(server, 'POST', '/api/hosts/ghost/mute', { minutes: 30 }), 404, 'Host not found');
+    });
+
+    test('mutes everything and refuses a bad duration', async () => {
+      const muted = await api(server, 'POST', '/api/mute', { minutes: 15 });
+      assert.equal(muted.status, 200, muted.text);
+      assert.ok(muted.body.mutedUntil > muted.body.now);
+
+      refused(await api(server, 'POST', '/api/mute', { minutes: -1 }), 400, 'Minutes must be between 0 and 1440');
+    });
+
+    test('refuses a test alert with no webhook configured', async () => {
+      refused(await api(server, 'POST', '/api/alerts/test'), 400, 'Alerts are off — set alerts.webhook in network.json');
+    });
+
+    test('404 for an unknown API path', async () => {
+      refused(await api(server, 'GET', '/api/nope'), 404, 'Not found');
+    });
+
+    test('405 for a write to a static path', async () => {
+      refused(await api(server, 'DELETE', '/index.html'), 405, 'Method not allowed');
+    });
+
+    test('uses a scratch config and never writes the checked-in one', async () => {
+      assert.ok(server.configPath.startsWith(os.tmpdir()), server.configPath);
+      assert.notEqual(server.configPath, REAL_CONFIG);
+      assert.ok(server.readConfigText().includes('"title": "Scratch"'));
+      assert.equal(realConfigHash(), REAL_CONFIG_HASH);
+      await api(server, 'POST', '/api/nodes', { name: 'temp-sw', kind: 'switch', parent: 'sw' });
+      await api(server, 'PATCH', '/api/nodes/temp-sw', { name: 'temp-sw-2' });
+      await api(server, 'DELETE', '/api/nodes/temp-sw?mode=subtree');
+      assert.equal(realConfigHash(), REAL_CONFIG_HASH);
+      assert.ok(server.readConfigText().includes('temp-sw-2') === false);
+    });
+  });
+});
