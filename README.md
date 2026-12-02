@@ -74,6 +74,10 @@ docker run --cap-add=NET_RAW -p 3000:3000 netwatch
 
 Each host row has three actions: **edit** changes its check type, address and port in place; **mute** silences it for 30 minutes; **×** stops monitoring it and asks for confirmation first. Editing re-points the host at a different target, so its counters, sparkline and 24-hour buckets start over, while an untouched SNMP community survives the edit.
 
+The same form adds the rest of the tree: pick Switch, Firewall or Cloud/WAN and a name, and it appears in the **Infrastructure** panel with a parent dropdown. Rows in that panel (and the host editor) can be reparented at any time — the diagram re-tiers itself, and the alert grouping follows the new parents. The add form's Attach-to list and the parent dropdowns leave out the node itself and anything below it, so the tree cannot be made circular.
+
+Removing a node opens a dialog: with nothing attached it is a plain removal, and with children it asks whether to **keep children** (they move up to the removed node's parent) or **remove all** of them with it. The server answers a removal that would orphan children with a 409 rather than guessing.
+
 ## Alerts
 
 Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offline or comes back:

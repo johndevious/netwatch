@@ -210,13 +210,13 @@ async function addHost(req, res) {
     id: slugId(name, ids),
     name,
     kind: 'server',
-    tier: 3,
     parent: parent || defaultParent(config.nodes),
     detail: '',
     check: built.check,
   };
 
   config.nodes.push(node);
+  retier();
   try {
     saveConfig();
   } catch (err) {
@@ -224,59 +224,212 @@ async function addHost(req, res) {
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
 
-  monitor.addMonitoredNode(node);
+  monitor.addNode(node);
   return send(res, 201, monitor.snapshot());
 }
 
-async function editHost(req, res, id) {
+const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
+
+// Diagram rows follow depth, so a moved node takes its children down with it.
+function retier() {
+  const byId = new Map(config.nodes.map((node) => [node.id, node]));
+  for (const node of config.nodes) {
+    let depth = 0;
+    let cursor = node;
+    const seen = new Set();
+    while (cursor.parent && byId.has(cursor.parent) && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      cursor = byId.get(cursor.parent);
+      depth += 1;
+    }
+    node.tier = depth;
+  }
+}
+
+function childrenOf(id) {
+  const found = new Set();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const node of config.nodes) {
+      if (found.has(node.id)) continue;
+      if (node.parent === id || (node.parent && found.has(node.parent))) {
+        found.add(node.id);
+        grew = true;
+      }
+    }
+  }
+  return [...found];
+}
+
+// The monitor holds references to these node objects, so a failed config write has to
+// put the same objects back rather than reloading the file.
+function snapshotNodes() {
+  return {
+    order: config.nodes.slice(),
+    copies: config.nodes.map((node) => ({ node, copy: { ...node } })),
+  };
+}
+
+function restoreNodes(saved) {
+  config.nodes.length = 0;
+  config.nodes.push(...saved.order);
+  for (const { node, copy } of saved.copies) {
+    for (const key of Object.keys(node)) {
+      if (!(key in copy)) delete node[key];
+    }
+    Object.assign(node, copy);
+  }
+}
+
+function parentProblem(parentId, id) {
+  if (!parentId) return null;
+  if (parentId === id) return 'A node cannot hang under itself';
+  if (!config.nodes.some((node) => node.id === parentId)) return 'Unknown parent node';
+  if (childrenOf(id).includes(parentId)) return 'That would put a loop in the topology';
+  return null;
+}
+
+function parentLabel(parentId) {
+  const parent = config.nodes.find((node) => node.id === parentId);
+  return parent ? parent.name : 'the top level';
+}
+
+async function addNode(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+
+  const name = String(body.name || '').trim();
+  if (name.length < 1 || name.length > 40) {
+    return send(res, 400, { error: 'Name must be between 1 and 40 characters' });
+  }
+
+  const kind = String(body.kind || '').toLowerCase();
+  if (!INFRA_KINDS.includes(kind)) {
+    return send(res, 400, { error: 'Kind must be cloud, firewall or switch' });
+  }
+
+  const parent = body.parent ? String(body.parent) : null;
+  if (parent && !config.nodes.some((node) => node.id === parent)) {
+    return send(res, 400, { error: 'Unknown parent node' });
+  }
+
+  const saved = snapshotNodes();
+  const node = {
+    id: slugId(name, new Set(config.nodes.map((entry) => entry.id))),
+    name,
+    kind,
+    detail: String(body.detail || '').trim().slice(0, 80),
+  };
+  if (parent) node.parent = parent;
+
+  config.nodes.push(node);
+  retier();
+  try {
+    saveConfig();
+  } catch (err) {
+    restoreNodes(saved);
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+
+  monitor.addNode(node);
+  return send(res, 201, monitor.snapshot());
+}
+
+async function editNode(req, res, id) {
   const body = await readJson(req);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
 
   const node = config.nodes.find((entry) => entry.id === id);
-  if (!node) return send(res, 404, { error: 'Host not found' });
-  if (!node.check) return send(res, 400, { error: 'Only monitored hosts can be edited here' });
+  if (!node) return send(res, 404, { error: 'Node not found' });
 
-  // Keep settings the editor does not touch, so changing a port cannot reset them.
-  const built = buildCheck({
-    ...body,
-    community: body.community || node.check.community,
-    version: body.version || node.check.version,
-  });
-  if (built.error) return send(res, 400, { error: built.error });
+  // Validate everything before touching the node, so a rejected request changes nothing.
+  const changes = {};
 
-  const previous = node.check;
-  node.check = built.check;
+  if ('parent' in body) {
+    const parent = body.parent ? String(body.parent) : null;
+    const problem = parentProblem(parent, id);
+    if (problem) return send(res, 400, { error: problem });
+    changes.parent = parent;
+  }
+
+  if (node.check && ('type' in body || 'address' in body)) {
+    // Keep settings the editor does not show, so changing a port cannot reset them.
+    const built = buildCheck({
+      ...body,
+      community: body.community || node.check.community,
+      version: body.version || node.check.version,
+    });
+    if (built.error) return send(res, 400, { error: built.error });
+    changes.check = built.check;
+  }
+
+  if (!Object.keys(changes).length) return send(res, 400, { error: 'Nothing to change' });
+
+  const saved = snapshotNodes();
+  if ('parent' in changes) {
+    if (changes.parent) node.parent = changes.parent;
+    else delete node.parent;
+  }
+  if ('check' in changes) node.check = changes.check;
+
+  retier();
   try {
     saveConfig();
   } catch (err) {
-    node.check = previous;
+    restoreNodes(saved);
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
 
-  monitor.updateNode(id, built.check);
+  if ('check' in changes) monitor.updateNode(id, node.check);
+  const notes = [];
+  if ('parent' in changes) notes.push(`moved under ${parentLabel(changes.parent)}`);
+  if ('check' in changes) {
+    notes.push(`now checks ${node.check.host || node.check.url}${node.check.port ? `:${node.check.port}` : ''}`);
+  }
+  monitor.describeChange(`${node.name} ${notes.join(', ')}`, id);
   return send(res, 200, monitor.snapshot());
 }
 
-function removeHost(res, id) {
-  const index = config.nodes.findIndex((node) => node.id === id);
-  if (index < 0) return send(res, 404, { error: 'Host not found' });
-  if (!config.nodes[index].check) {
-    return send(res, 400, { error: 'Only monitored hosts can be removed here' });
+function removeNodeRoute(res, id, mode) {
+  const node = config.nodes.find((entry) => entry.id === id);
+  if (!node) return send(res, 404, { error: 'Node not found' });
+  if (mode && mode !== 'keep' && mode !== 'subtree') {
+    return send(res, 400, { error: 'mode must be keep or subtree' });
   }
 
-  const [node] = config.nodes.splice(index, 1);
-  const children = config.nodes.filter((other) => other.parent === id);
-  for (const other of children) other.parent = node.parent || undefined;
+  const children = childrenOf(id);
+  if (children.length && !mode) {
+    return send(res, 409, {
+      error: `${node.name} still has ${children.length} node${children.length === 1 ? '' : 's'} attached`,
+      children,
+    });
+  }
+
+  const saved = snapshotNodes();
+  const removing = mode === 'subtree' ? [id, ...children] : [id];
+
+  if (mode !== 'subtree') {
+    for (const child of config.nodes.filter((entry) => entry.parent === id)) {
+      if (node.parent) child.parent = node.parent;
+      else delete child.parent;
+    }
+  }
+
+  for (const entry of removing) {
+    const index = config.nodes.findIndex((item) => item.id === entry);
+    if (index >= 0) config.nodes.splice(index, 1);
+  }
+  retier();
 
   try {
     saveConfig();
   } catch (err) {
-    config.nodes.splice(index, 0, node);
-    for (const other of children) other.parent = id;
+    restoreNodes(saved);
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
 
-  monitor.removeNode(id);
+  for (const entry of removing) monitor.removeNode(entry);
   return send(res, 200, monitor.snapshot());
 }
 
@@ -326,11 +479,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/hosts' && req.method === 'POST') return await addHost(req, res);
+    if (url.pathname === '/api/nodes' && req.method === 'POST') return await addNode(req, res);
 
-    const hostMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})$/);
-    if (hostMatch && req.method === 'DELETE') return removeHost(res, hostMatch[1]);
-    if (hostMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
-      return await editHost(req, res, hostMatch[1]);
+    const nodeMatch = url.pathname.match(/^\/api\/nodes\/([A-Za-z0-9_-]{1,64})$/);
+    if (nodeMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
+      return await editNode(req, res, nodeMatch[1]);
+    }
+    if (nodeMatch && req.method === 'DELETE') {
+      return removeNodeRoute(res, nodeMatch[1], url.searchParams.get('mode'));
     }
 
     const muteMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/mute$/);

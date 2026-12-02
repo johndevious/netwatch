@@ -361,6 +361,11 @@ function editorRow(host) {
   port.value = check.port || '';
   port.setAttribute('aria-label', 'Port');
 
+  const parent = document.createElement('select');
+  parent.name = 'parent';
+  parent.setAttribute('aria-label', 'Attach to');
+  fillParents(parent, state ? state.nodes : [], host);
+
   const save = document.createElement('button');
   save.type = 'submit';
   save.textContent = 'Save';
@@ -396,13 +401,14 @@ function editorRow(host) {
     message.textContent = 'Saving…';
     save.disabled = true;
     try {
-      const res = await fetch(`/api/hosts/${encodeURIComponent(host.id)}`, {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(host.id)}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           type: type.value,
           address: address.value.trim(),
           port: needsPort(type.value) ? port.value : undefined,
+          parent: parent.value || null,
         }),
       });
       const payload = await res.json();
@@ -420,9 +426,86 @@ function editorRow(host) {
   label.className = 'host-edit-name';
   label.textContent = `Editing ${host.name}`;
 
-  form.append(type, address, port, save, cancel);
+  form.append(type, address, port, parent, save, cancel);
   row.append(label, form, message);
   return row;
+}
+
+function descendantsOf(nodes, id) {
+  const found = new Set();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const node of nodes) {
+      if (found.has(node.id)) continue;
+      if (node.parent === id || (node.parent && found.has(node.parent))) {
+        found.add(node.id);
+        grew = true;
+      }
+    }
+  }
+  return found;
+}
+
+// Valid parents for a node: everything except itself and anything below it.
+function fillParents(select, nodes, node) {
+  const blocked = descendantsOf(nodes, node.id);
+  blocked.add(node.id);
+
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = '— top level —';
+  select.appendChild(none);
+
+  const options = nodes
+    .filter((entry) => !blocked.has(entry.id))
+    .sort((a, b) => tierOf(a) - tierOf(b) || a.name.localeCompare(b.name));
+  for (const other of options) {
+    const option = document.createElement('option');
+    option.value = other.id;
+    option.textContent = `${'\u00a0\u00a0'.repeat(tierOf(other))}${other.name}`;
+    select.appendChild(option);
+  }
+
+  select.value = node.parent || '';
+}
+
+// Native dialog, so removing something with children is a deliberate choice.
+function askRemove(node, children) {
+  const dialog = $('remove-dialog');
+  const where = node.parent ? 'its parent' : 'the top level';
+  $('remove-title').textContent = `Remove ${node.name}?`;
+  $('remove-text').textContent = children.length
+    ? `${children.length} ${children.length === 1 ? 'node sits' : 'nodes sit'} under it. Keep children reattaches ${children.length === 1 ? 'it' : 'them'} to ${where}; remove all takes ${children.length === 1 ? 'it' : 'them'} along.`
+    : 'It is removed from network.json.';
+  $('remove-keep').hidden = !children.length;
+  $('remove-subtree').textContent = children.length ? `Remove all ${children.length + 1}` : 'Remove';
+  dialog.returnValue = 'cancel';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue || 'cancel'), { once: true });
+  });
+}
+
+async function removeNodeFlow(id, button) {
+  const node = state && state.nodes.find((item) => item.id === id);
+  if (!node) return;
+  const choice = await askRemove(node, [...descendantsOf(state.nodes, id)]);
+  if (choice === 'cancel') return;
+
+  button.disabled = true;
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(id)}?mode=${choice}`, { method: 'DELETE' });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not remove node');
+    apply(payload);
+    $('form-msg').className = 'form-msg';
+    $('form-msg').textContent = `Removed ${node.name}.`;
+  } catch (err) {
+    button.disabled = false;
+    $('form-msg').className = 'form-msg err';
+    $('form-msg').textContent = err.message || 'Could not remove node';
+  }
 }
 
 const rows = new Map(); // host id -> { el, sig }
@@ -446,131 +529,197 @@ function rowSig(host, now) {
 function hostRow(host, now) {
   const muted = host.mutedUntil && host.mutedUntil > now;
   const row = document.createElement('div');
-    row.className = `host-row st-${host.status}${muted ? ' is-muted' : ''}`;
-    row.dataset.id = host.id;
+  row.className = `host-row st-${host.status}${muted ? ' is-muted' : ''}`;
+  row.dataset.id = host.id;
 
-    const dot = document.createElement('span');
-    dot.className = 'dot';
-    dot.setAttribute('aria-hidden', 'true');
+  const dot = document.createElement('span');
+  dot.className = 'dot';
+  dot.setAttribute('aria-hidden', 'true');
 
-    const main = document.createElement('div');
-    main.className = 'host-main';
-    const name = document.createElement('span');
-    name.className = 'host-name';
-    name.textContent = host.name;
-    name.title = host.name;
-    const sub = document.createElement('span');
-    sub.className = 'host-sub';
-    const sysUptime = host.metrics && host.metrics.sysUptime;
-    sub.textContent = sysUptime
-      ? `${host.address} · up ${fmtDuration(sysUptime)}`
-      : host.address || host.detail || '';
-    sub.title = host.error ? `${host.address} — ${host.error}` : sub.textContent;
-    main.append(name, sub);
+  const main = document.createElement('div');
+  main.className = 'host-main';
+  const name = document.createElement('span');
+  name.className = 'host-name';
+  name.textContent = host.name;
+  name.title = host.name;
+  const sub = document.createElement('span');
+  sub.className = 'host-sub';
+  const sysUptime = host.metrics && host.metrics.sysUptime;
+  sub.textContent = sysUptime
+    ? `${host.address} · up ${fmtDuration(sysUptime)}`
+    : host.address || host.detail || '';
+  sub.title = host.error ? `${host.address} — ${host.error}` : sub.textContent;
+  main.append(name, sub);
 
-    const stats = document.createElement('div');
-    stats.className = 'host-stats';
-    const latency = document.createElement('span');
-    latency.className = 'host-lat';
-    latency.textContent =
-      host.status === 'offline'
-        ? 'offline'
-        : host.latency != null
-          ? `${Math.round(host.latency)} ms`
-          : '—';
-    const uptime = document.createElement('span');
-    uptime.className = 'host-up';
-    uptime.textContent = host.uptime24 != null ? `${host.uptime24.toFixed(1)}% 24h` : 'no data';
-    uptime.title =
-      host.uptime24 != null
-        ? `${host.uptime24.toFixed(1)}% over the last 24h · ${host.uptime != null ? host.uptime.toFixed(1) : '—'}% since start`
-        : 'No history yet';
-    stats.append(latency, uptime);
+  const stats = document.createElement('div');
+  stats.className = 'host-stats';
+  const latency = document.createElement('span');
+  latency.className = 'host-lat';
+  latency.textContent =
+    host.status === 'offline'
+      ? 'offline'
+      : host.latency != null
+        ? `${Math.round(host.latency)} ms`
+        : '—';
+  const uptime = document.createElement('span');
+  uptime.className = 'host-up';
+  uptime.textContent = host.uptime24 != null ? `${host.uptime24.toFixed(1)}% 24h` : 'no data';
+  uptime.title =
+    host.uptime24 != null
+      ? `${host.uptime24.toFixed(1)}% over the last 24h · ${host.uptime != null ? host.uptime.toFixed(1) : '—'}% since start`
+      : 'No history yet';
+  stats.append(latency, uptime);
 
-    const mute = document.createElement('button');
-    mute.type = 'button';
-    mute.className = `host-mute${muted ? ' on' : ''}`;
-    mute.textContent = muted ? `muted ${fmtLeft(host.mutedUntil - now)}` : 'mute';
-    mute.title = muted
-      ? `Alerts are silenced for this host — click to unmute`
-      : `Silence alerts for ${host.name} for 30 minutes`;
-    mute.setAttribute('aria-label', mute.title);
+  const mute = document.createElement('button');
+  mute.type = 'button';
+  mute.className = `host-mute${muted ? ' on' : ''}`;
+  mute.textContent = muted ? `muted ${fmtLeft(host.mutedUntil - now)}` : 'mute';
+  mute.title = muted
+    ? `Alerts are silenced for this host — click to unmute`
+    : `Silence alerts for ${host.name} for 30 minutes`;
+  mute.setAttribute('aria-label', mute.title);
 
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'host-remove';
-    remove.textContent = '×';
-    remove.title = `Stop monitoring ${host.name}`;
-    remove.setAttribute('aria-label', `Stop monitoring ${host.name}`);
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'host-remove';
+  remove.textContent = '×';
+  remove.title = `Stop monitoring ${host.name}`;
+  remove.setAttribute('aria-label', `Stop monitoring ${host.name}`);
 
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'host-edit';
-    edit.textContent = 'edit';
-    edit.title = `Change what ${host.name} checks`;
-    edit.setAttribute('aria-label', edit.title);
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'host-edit';
+  edit.textContent = 'edit';
+  edit.title = `Change what ${host.name} checks`;
+  edit.setAttribute('aria-label', edit.title);
 
   row.append(dot, main, stats, edit, mute, remove);
   return row;
 }
 
-// Rows are reused by id, so an open editor is never rebuilt: only its own row is held
-// still while every other row keeps tracking status, latency and mute countdowns.
-function renderHosts(next) {
-  const wrap = $('hosts');
-  const hosts = next.nodes.filter((node) => node.monitored);
-  hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
-
-  if (editing && !hosts.some((host) => host.id === editing.id)) editing = null;
-
-  if (!hosts.length) {
+// Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows
+// back into order unless the caller is holding one of them (an open editor).
+function renderList(wrap, items, store, { signature, build, empty, reorder = true }) {
+  if (!items.length) {
     wrap.textContent = '';
-    rows.clear();
-    const empty = document.createElement('p');
-    empty.className = 'empty';
-    empty.textContent = 'No hosts are being monitored yet. Add one below.';
-    wrap.appendChild(empty);
-    $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
+    store.clear();
+    const note = document.createElement('p');
+    note.className = 'empty';
+    note.textContent = empty;
+    wrap.appendChild(note);
     return;
   }
 
-  const empty = wrap.querySelector('.empty');
-  if (empty) empty.remove();
+  const placeholder = wrap.querySelector('.empty');
+  if (placeholder) placeholder.remove();
 
   const seen = new Set();
-  for (const host of hosts) {
-    seen.add(host.id);
-    const entry = rows.get(host.id);
-    const isEditing = editing && editing.id === host.id;
-    const sig = isEditing ? 'editor' : rowSig(host, next.now);
+  for (const item of items) {
+    seen.add(item.id);
+    const sig = signature(item);
+    const entry = store.get(item.id);
     if (entry && entry.sig === sig && entry.el.isConnected) continue;
 
-    const el = isEditing ? editorRow(host) : hostRow(host, next.now);
+    const el = build(item);
     if (entry && entry.el.isConnected) entry.el.replaceWith(el);
     else wrap.appendChild(el);
-    rows.set(host.id, { el, sig });
+    store.set(item.id, { el, sig });
   }
 
-  for (const [id, entry] of rows) {
+  for (const [id, entry] of store) {
     if (seen.has(id)) continue;
     if (entry.el.isConnected) entry.el.remove();
-    rows.delete(id);
+    store.delete(id);
   }
 
-  // Reorder only when nothing is being edited: moving the editor would drop the caret.
-  if (!editing) {
-    let cursor = wrap.firstChild;
-    for (const host of hosts) {
-      const { el } = rows.get(host.id);
-      if (el === cursor) {
-        cursor = cursor.nextSibling;
-        continue;
-      }
-      wrap.insertBefore(el, cursor);
+  if (!reorder) return;
+  let cursor = wrap.firstChild;
+  for (const item of items) {
+    const { el } = store.get(item.id);
+    if (el === cursor) {
+      cursor = cursor.nextSibling;
+      continue;
     }
+    wrap.insertBefore(el, cursor);
   }
+}
+
+function renderHosts(next) {
+  const hosts = next.nodes.filter((node) => node.monitored);
+  hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
+  if (editing && !hosts.some((host) => host.id === editing.id)) editing = null;
+
+  const editingId = editing ? editing.id : null;
+  renderList($('hosts'), hosts, rows, {
+    signature: (host) => (host.id === editingId ? 'editor' : rowSig(host, next.now)),
+    build: (host) => (host.id === editingId ? editorRow(host) : hostRow(host, next.now)),
+    empty: 'No hosts are being monitored yet. Add one below.',
+    // Moving the editor row would drop the caret, so order waits until it closes.
+    reorder: !editing,
+  });
 
   $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
+}
+
+const infraRows = new Map(); // node id -> { el, sig }
+
+function infraSig(node, next) {
+  const attached = next.nodes.filter((child) => child.parent === node.id).length;
+  return [node.name, node.kind, node.detail, node.parent || '', attached].join('|');
+}
+
+function infraRow(node, next) {
+  const row = document.createElement('div');
+  row.className = `infra-row kind-${node.kind || 'node'}`;
+  row.dataset.id = node.id;
+
+  const kind = document.createElement('span');
+  kind.className = 'infra-kind';
+  kind.textContent = KIND_LABEL[node.kind] || node.kind || 'Node';
+
+  const main = document.createElement('div');
+  main.className = 'host-main';
+  const name = document.createElement('span');
+  name.className = 'host-name';
+  name.textContent = node.name;
+  name.title = node.name;
+  const sub = document.createElement('span');
+  sub.className = 'host-sub';
+  const attached = next.nodes.filter((child) => child.parent === node.id).length;
+  sub.textContent = [node.detail, attached ? `${attached} attached` : 'nothing attached']
+    .filter(Boolean)
+    .join(' · ');
+  main.append(name, sub);
+
+  const parent = document.createElement('select');
+  parent.className = 'infra-parent';
+  parent.title = `Where ${node.name} hangs in the diagram`;
+  parent.setAttribute('aria-label', `Parent of ${node.name}`);
+  fillParents(parent, next.nodes, node);
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'host-remove';
+  remove.textContent = '×';
+  remove.title = `Remove ${node.name}`;
+  remove.setAttribute('aria-label', remove.title);
+
+  row.append(kind, main, parent, remove);
+  return row;
+}
+
+// Switches, firewalls and the WAN cloud: no checks, just where they hang.
+function renderInfra(next) {
+  const nodes = next.nodes.filter((node) => !node.monitored);
+  nodes.sort((a, b) => tierOf(a) - tierOf(b) || a.name.localeCompare(b.name));
+
+  renderList($('infra'), nodes, infraRows, {
+    signature: (node) => infraSig(node, next),
+    build: (node) => infraRow(node, next),
+    empty: 'No switches or firewalls yet — add one below.',
+  });
+
+  $('infra-count').textContent = nodes.length ? `${nodes.length} node${nodes.length === 1 ? '' : 's'}` : 'none';
 }
 
 function renderEvents(next) {
@@ -620,6 +769,7 @@ function apply(next) {
   renderHeader(next);
   renderChips(next);
   renderHosts(next);
+  renderInfra(next);
   renderEvents(next);
 }
 
@@ -653,11 +803,17 @@ async function boot() {
 }
 
 function syncFormFields() {
+  const host = $('kind-select').value === 'host';
   const type = $('type-select').value;
   const portField = $('port-field');
-  portField.hidden = type !== 'tcp';
-  portField.querySelector('input').required = type === 'tcp';
-  $('community-field').hidden = type !== 'snmp';
+
+  $('address-field').hidden = !host;
+  $('address-input').required = host;
+  $('check-field').hidden = !host;
+  $('detail-field').hidden = host;
+  portField.hidden = !host || type !== 'tcp';
+  portField.querySelector('input').required = host && type === 'tcp';
+  $('community-field').hidden = !host || type !== 'snmp';
   $('address-input').placeholder =
     type === 'http' ? 'https://192.168.1.21/health' : type === 'tcp' ? '192.168.1.21' : '192.168.1.1';
 }
@@ -718,61 +874,87 @@ $('hosts').addEventListener('click', async (event) => {
     return;
   }
 
-  const muteButton = event.target.closest('.host-mute');
-  const removeButton = muteButton ? null : event.target.closest('.host-remove');
-  const button = muteButton || removeButton;
-  if (!button) return;
+  const removeButton = event.target.closest('.host-remove');
+  if (removeButton) {
+    const row = removeButton.closest('.host-row');
+    if (row) await removeNodeFlow(row.dataset.id, removeButton);
+    return;
+  }
 
+  const button = event.target.closest('.host-mute');
+  if (!button) return;
   const row = button.closest('.host-row');
   if (!row) return;
-  const id = encodeURIComponent(row.dataset.id);
-
-  if (removeButton) {
-    const host = state && state.nodes.find((node) => node.id === row.dataset.id);
-    const name = host ? host.name : row.dataset.id;
-    if (!window.confirm(`Stop monitoring ${name}?\n\nIt is removed from network.json.`)) return;
-  }
 
   button.disabled = true;
   try {
-    const res = muteButton
-      ? await fetch(`/api/hosts/${id}/mute`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ minutes: button.classList.contains('on') ? 0 : 30 }),
-        })
-      : await fetch(`/api/hosts/${id}`, { method: 'DELETE' });
+    const res = await fetch(`/api/hosts/${encodeURIComponent(row.dataset.id)}/mute`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ minutes: button.classList.contains('on') ? 0 : 30 }),
+    });
     const payload = await res.json();
-    if (!res.ok) {
-      throw new Error(payload.error || (muteButton ? 'Could not change mute' : 'Could not remove host'));
-    }
+    if (!res.ok) throw new Error(payload.error || 'Could not change mute');
     apply(payload);
-    if (removeButton) {
-      $('form-msg').className = 'form-msg';
-      $('form-msg').textContent = 'Stopped monitoring that host.';
-    }
   } catch (err) {
     button.disabled = false;
     $('form-msg').className = 'form-msg err';
-    $('form-msg').textContent = err.message || 'Request failed';
+    $('form-msg').textContent = err.message || 'Could not change mute';
+  }
+});
+
+$('infra').addEventListener('click', (event) => {
+  const button = event.target.closest('.host-remove');
+  if (!button) return;
+  const row = button.closest('.infra-row');
+  if (row) removeNodeFlow(row.dataset.id, button);
+});
+
+$('infra').addEventListener('change', async (event) => {
+  const select = event.target.closest('.infra-parent');
+  if (!select) return;
+  const row = select.closest('.infra-row');
+  if (!row) return;
+
+  select.disabled = true;
+  try {
+    const res = await fetch(`/api/nodes/${encodeURIComponent(row.dataset.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ parent: select.value || null }),
+    });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not move node');
+    apply(payload);
+  } catch (err) {
+    select.disabled = false;
+    $('form-msg').className = 'form-msg err';
+    $('form-msg').textContent = err.message || 'Could not move node';
   }
 });
 
 $('type-select').addEventListener('change', syncFormFields);
+$('kind-select').addEventListener('change', syncFormFields);
 syncFormFields();
 
 $('add-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const data = new FormData(form);
-  const body = {
-    name: String(data.get('name') || '').trim(),
-    address: String(data.get('address') || '').trim(),
-    type: String(data.get('type') || 'tcp'),
-    port: data.get('port') || undefined,
-    community: data.get('community') || undefined,
-    parent: data.get('parent') || undefined,
-  };
+  const kind = String(data.get('kind') || 'host');
+  const name = String(data.get('name') || '').trim();
+  const parent = data.get('parent') || undefined;
+  const body =
+    kind === 'host'
+      ? {
+          name,
+          address: String(data.get('address') || '').trim(),
+          type: String(data.get('type') || 'tcp'),
+          port: data.get('port') || undefined,
+          community: data.get('community') || undefined,
+          parent,
+        }
+      : { name, kind, parent, detail: String(data.get('detail') || '').trim() };
 
   const message = $('form-msg');
   const button = form.querySelector('button');
@@ -781,22 +963,22 @@ $('add-form').addEventListener('submit', async (event) => {
   button.disabled = true;
 
   try {
-    const res = await fetch('/api/hosts', {
+    const res = await fetch(kind === 'host' ? '/api/hosts' : '/api/nodes', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
     const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Could not add host');
+    if (!res.ok) throw new Error(payload.error || 'Could not add node');
     apply(payload);
     form.reset();
     syncFormFields();
     renderParents(payload);
     message.className = 'form-msg ok';
-    message.textContent = `Monitoring ${body.name}`;
+    message.textContent = kind === 'host' ? `Monitoring ${name}` : `Added ${name}`;
   } catch (err) {
     message.className = 'form-msg err';
-    message.textContent = err.message || 'Could not add host';
+    message.textContent = err.message || 'Could not add node';
   } finally {
     button.disabled = false;
   }

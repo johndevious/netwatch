@@ -343,6 +343,136 @@ main {
   min-height: 190px;
 }
 
+.infra-panel {
+  flex: 0 1 auto;
+  min-height: 130px;
+  max-height: 260px;
+}
+
+.infra {
+  flex: 1;
+  min-height: 80px;
+  overflow: auto;
+  padding: 6px;
+}
+
+.infra-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+}
+
+.infra-row:hover {
+  background: #0c1720;
+}
+
+.infra-row .host-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.infra-kind {
+  flex: 0 0 auto;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #0e2130;
+  color: #7dd3fc;
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.infra-row.kind-firewall .infra-kind {
+  color: #fca5a5;
+  background: #22141a;
+}
+
+.infra-row.kind-cloud .infra-kind {
+  color: #a5b4fc;
+  background: #151a30;
+}
+
+.infra-parent {
+  flex: 0 0 auto;
+  max-width: 132px;
+  padding: 3px 5px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #08111a;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+}
+
+/* ---------- confirm dialog ---------- */
+
+dialog.confirm {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #0c1620;
+  color: var(--text);
+  box-shadow: 0 24px 60px -20px #000;
+}
+
+dialog.confirm::backdrop {
+  background: rgba(4, 8, 12, 0.66);
+}
+
+.confirm form {
+  display: grid;
+  gap: 10px;
+  min-width: 300px;
+  max-width: 420px;
+}
+
+.confirm h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.confirm p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirm button {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: #0d1a23;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.confirm button.ghost {
+  color: var(--muted);
+}
+
+.confirm button.danger {
+  border-color: #7f1d1d;
+  background: #2a0f14;
+  color: #fecaca;
+}
+
+.confirm button:hover {
+  filter: brightness(1.15);
+}
+
 /* ---------- diagram ---------- */
 
 .link-base {

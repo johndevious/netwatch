@@ -67,14 +67,25 @@
           </div>
           <div class="hosts" id="hosts"></div>
           <details class="add-box">
-            <summary>Add a host</summary>
+            <summary>Add a node</summary>
             <form class="add-form" id="add-form" autocomplete="off">
-              <label>Name <input name="name" placeholder="nas-02" maxlength="40" required /></label>
-              <label>
+              <div class="row">
+                <label>
+                  Type
+                  <select name="kind" id="kind-select">
+                    <option value="host">Host (checked)</option>
+                    <option value="switch">Switch</option>
+                    <option value="firewall">Firewall</option>
+                    <option value="cloud">Cloud / WAN</option>
+                  </select>
+                </label>
+                <label>Name <input name="name" placeholder="nas-02" maxlength="40" required /></label>
+              </div>
+              <label id="address-field">
                 Address
                 <input name="address" id="address-input" placeholder="192.168.1.21" required />
               </label>
-              <div class="row">
+              <div class="row" id="check-field">
                 <label>
                   Check
                   <select name="type" id="type-select">
@@ -91,11 +102,22 @@
                   Community <input name="community" value="public" maxlength="64" />
                 </label>
               </div>
+              <label id="detail-field" hidden>
+                Note <input name="detail" placeholder="48-port L2" maxlength="80" />
+              </label>
               <label>Attach to <select name="parent" id="parent-select"></select></label>
-              <button type="submit">Add &amp; monitor</button>
+              <button type="submit">Add</button>
               <p class="form-msg" id="form-msg"></p>
             </form>
           </details>
+        </section>
+
+        <section class="panel infra-panel">
+          <div class="panel-head">
+            <h2>Infrastructure</h2>
+            <span class="count" id="infra-count">—</span>
+          </div>
+          <div class="infra" id="infra"></div>
         </section>
 
         <section class="panel events-panel">
@@ -107,6 +129,18 @@
         </section>
       </aside>
     </main>
+
+    <dialog id="remove-dialog" class="confirm">
+      <form method="dialog">
+        <h3 id="remove-title">Remove node</h3>
+        <p id="remove-text"></p>
+        <div class="confirm-actions">
+          <button type="submit" value="cancel" class="ghost">Cancel</button>
+          <button type="submit" value="keep" id="remove-keep" class="ghost" hidden>Keep children</button>
+          <button type="submit" value="subtree" id="remove-subtree" class="danger">Remove</button>
+        </div>
+      </form>
+    </dialog>
 
     <script src="/app.js"></script>
   </body>
