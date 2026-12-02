@@ -89,7 +89,8 @@ Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offl
 - `windowMs` (default: the poll interval, capped at 30 s; `0` sends immediately) is how long a transition waits for siblings to fail before grouping. Recovery messages use the same window.
 - A host alerts when it is reported offline and again when it comes back. A host that only dips into degraded stays quiet, and the first check after a start is never treated as a recovery.
 - Alerts are live-mode only. Demo checks never send them, so a simulated outage cannot page anyone.
-- The POST has a 5 s timeout and does not block checks; a non-2xx response or a network error is logged to stderr.
+- A failed POST is retried twice with a short backoff (0.5 s, then 1.5 s) before it is logged as lost, so a webhook that is restarting or briefly unreachable does not drop the alert. Checks never wait on delivery: the whole thing is fire-and-forget.
+- `POST /api/alerts/test` — the **Test alert** button on the dashboard — sends a `test` payload and reports what the webhook answered, so you can confirm the setup without unplugging anything. It returns 400 when no webhook is configured.
 
 The body:
 
@@ -107,7 +108,7 @@ The body:
 }
 ```
 
-`event` is `down` for an outage and `up` for the recovery; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
+`event` is `down` for an outage and `up` for the recovery, and `test` for a test alert; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
 
 ## Journal
 
@@ -115,7 +116,8 @@ Per-host uptime counters, the last status and latency, and the event log are sav
 
 - Writes are debounced to once every 5 s and go through a temp file plus rename, so an interrupted write cannot leave a half-written journal.
 - The journal is flushed on `SIGINT`/`SIGTERM`; a `kill -9` can lose up to the last 5 s.
-- Latency sparkline history is kept in memory only and starts empty after a restart.
+- Latency and availability are also kept as rolling 5-minute buckets covering 24 hours. The `% 24h` figure on each host card is computed from them, and the sparkline is drawn from them until fresh samples fill the in-memory window after a restart.
+- The recent sparkline samples themselves are in memory only, so a restart briefly shows the coarser bucket view instead of nothing.
 - An unreadable journal is reported on stderr and ignored, and the server starts with a clean slate. Delete the file for the same effect.
 
 The file is ignored by git.

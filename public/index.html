@@ -51,7 +51,10 @@
         <section class="panel hosts-panel">
           <div class="panel-head">
             <h2>Monitored hosts</h2>
-            <span class="count" id="host-count">—</span>
+            <div class="head-tools">
+              <button type="button" class="test-alert" id="test-alert" title="Send a test alert to the configured webhook">Test alert</button>
+              <span class="count" id="host-count">—</span>
+            </div>
           </div>
           <div class="hosts" id="hosts"></div>
           <details class="add-box">

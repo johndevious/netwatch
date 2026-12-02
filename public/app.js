@@ -226,7 +226,11 @@ function updateCard(node) {
   else tag.textContent = '';
 
   const line = group.querySelector('.spark-line');
-  const d = node.monitored ? sparkPath(node.history, SPARK_W, SPARK_H) : '';
+  const samples =
+    node.history.length > 2
+      ? node.history
+      : (node.buckets || []).map(([, checks, fails, ms]) => ({ ok: ms != null && checks > fails, ms }));
+  const d = node.monitored ? sparkPath(samples, SPARK_W, SPARK_H) : '';
   line.setAttribute('d', d);
   line.style.opacity = node.status === 'offline' ? '0.35' : '0.8';
 
@@ -341,7 +345,11 @@ function renderHosts(next) {
           : '—';
     const uptime = document.createElement('span');
     uptime.className = 'host-up';
-    uptime.textContent = host.uptime != null ? `${host.uptime.toFixed(1)}% up` : 'no data';
+    uptime.textContent = host.uptime24 != null ? `${host.uptime24.toFixed(1)}% 24h` : 'no data';
+    uptime.title =
+      host.uptime24 != null
+        ? `${host.uptime24.toFixed(1)}% over the last 24h · ${host.uptime != null ? host.uptime.toFixed(1) : '—'}% since start`
+        : 'No history yet';
     stats.append(latency, uptime);
 
     const remove = document.createElement('button');
@@ -444,6 +452,27 @@ function syncFormFields() {
   $('address-input').placeholder =
     type === 'http' ? 'https://192.168.1.21/health' : type === 'tcp' ? '192.168.1.21' : '192.168.1.1';
 }
+
+const testButton = $('test-alert');
+testButton.addEventListener('click', async () => {
+  testButton.disabled = true;
+  testButton.textContent = 'Sending…';
+  try {
+    const res = await fetch('/api/alerts/test', { method: 'POST' });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+    testButton.textContent = 'Alert sent ✓';
+    testButton.title = `The webhook answered HTTP ${payload.status}`;
+  } catch (err) {
+    testButton.textContent = 'Alert failed';
+    testButton.title = err.message || 'The webhook did not answer';
+  } finally {
+    setTimeout(() => {
+      testButton.disabled = false;
+      testButton.textContent = 'Test alert';
+    }, 3000);
+  }
+});
 
 $('type-select').addEventListener('change', syncFormFields);
 syncFormFields();

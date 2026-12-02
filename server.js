@@ -274,6 +274,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/api/state') return send(res, 200, monitor.snapshot());
+    if (url.pathname === '/api/alerts/test' && req.method === 'POST') {
+      if (!monitor.alerts.enabled) {
+        return send(res, 400, { error: 'Alerts are off — set alerts.webhook in network.json' });
+      }
+      const result = await monitor.alerts.test();
+      return send(res, result.ok ? 200 : 502, result);
+    }
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/hosts' && req.method === 'POST') return await addHost(req, res);
 
