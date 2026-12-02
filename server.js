@@ -51,8 +51,18 @@ if (process.argv.includes('--check')) {
 }
 for (const problem of configWarnings) console.error(`netwatch: config: ${problem}`);
 
+if (process.argv.includes('--probe')) {
+  probeConfig().then((failed) => {
+    process.exitCode = failed ? 1 : 0;
+  });
+  return;
+}
+
 const journal = new Journal(JOURNAL_PATH);
-const monitor = new Monitor(config, journal);
+const monitor = new Monitor(config, journal, {
+  webhook: process.env.NETWATCH_WEBHOOK || null,
+  community: process.env.NETWATCH_SNMP_COMMUNITY || '',
+});
 const clients = new Set();
 let broadcastTimer = null;
 let lastBroadcast = 0;
@@ -192,6 +202,14 @@ function checkProblems(id, check) {
   } else if (!HOST_PATTERN.test(String(check.host || ''))) {
     problems.push(`node "${id}" needs a hostname or IP address to check`);
   }
+  const expect = check.expect;
+  if (expect && type !== 'http') {
+    problems.push(`node "${id}" has an expect block, which only http checks use`);
+  } else if (expect && expect.status != null && !(Number.isInteger(expect.status) && expect.status >= 100 && expect.status <= 599)) {
+    problems.push(`node "${id}" expects a status outside 100 to 599`);
+  } else if (expect && expect.contains != null && typeof expect.contains !== 'string') {
+    problems.push(`node "${id}" expects body text that is not a string`);
+  }
   const port = check.port;
   if (type === 'tcp' && !(Number.isInteger(port) && port > 0 && port <= 65535)) {
     problems.push(`node "${id}" needs a TCP port between 1 and 65535`);
@@ -200,6 +218,32 @@ function checkProblems(id, check) {
     problems.push(`node "${id}" has an SNMP port outside 1 to 65535`);
   }
   return problems;
+}
+
+// One live pass over every configured host, so a config can be checked against reality before
+// a daemon is started. Alerts stay off: a probe must never page anyone.
+async function probeConfig() {
+  const probe = new Monitor({ ...config, mode: 'live', alerts: {} }, null, {});
+  const runtimes = [...probe.runtimes.values()].filter((runtime) => runtime.check);
+  if (!runtimes.length) {
+    console.log(`${CONFIG_PATH}: no hosts to probe`);
+    return 0;
+  }
+
+  await Promise.all(runtimes.map((runtime) => probe.run(runtime)));
+
+  const hosts = probe.snapshot().nodes.filter((node) => node.monitored);
+  let failed = 0;
+  for (const node of hosts) {
+    const down = node.status === 'offline';
+    if (down) failed += 1;
+    let detail = 'answered';
+    if (down) detail = node.error || 'no response';
+    else if (node.latency != null) detail = `${Math.round(node.latency)} ms`;
+    console.log(`${down ? '✗' : '✓'} ${node.name} (${node.address}) — ${detail}`);
+  }
+  console.log(`${CONFIG_PATH}: ${hosts.length - failed}/${hosts.length} hosts answered`);
+  return failed;
 }
 
 function slugId(name, taken) {
@@ -234,6 +278,28 @@ function buildCheck(body) {
 
   if (!address) return { error: 'Address is required' };
   if (address.startsWith('-')) return { error: 'Address must not start with "-"' };
+
+  let expect;
+  if (body.expect != null && body.expect !== '') {
+    if (typeof body.expect !== 'object' || Array.isArray(body.expect)) {
+      return { error: 'Expect must be an object with status or contains' };
+    }
+    expect = {};
+    if (body.expect.status != null && body.expect.status !== '') {
+      const status = Number(body.expect.status);
+      if (!Number.isInteger(status) || status < 100 || status > 599) {
+        return { error: 'Expected status must be between 100 and 599' };
+      }
+      expect.status = status;
+    }
+    if (body.expect.contains != null && body.expect.contains !== '') {
+      expect.contains = String(body.expect.contains);
+    }
+    if (!Object.keys(expect).length) expect = undefined;
+  }
+  if (expect && type !== 'http' && !(type === '' && /^https?:\/\//i.test(address))) {
+    return { error: 'Only http checks take an expect block' };
+  }
 
   if (type === 'ping') {
     if (!HOST_PATTERN.test(address)) return { error: 'Ping needs a hostname or IP address' };
@@ -276,7 +342,9 @@ function buildCheck(body) {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return { error: 'Only http and https URLs are supported' };
     }
-    return { check: { type: 'http', url: url.toString(), slowMs: slowMs || 150 } };
+    return {
+      check: { type: 'http', url: url.toString(), slowMs: slowMs || 150, ...(expect ? { expect } : {}) },
+    };
   }
 
   if (!HOST_PATTERN.test(address)) return { error: 'Address must be a hostname or IP address' };
@@ -605,7 +673,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/state') return send(res, 200, monitor.snapshot());
     if (url.pathname === '/api/alerts/test' && req.method === 'POST') {
       if (!monitor.alerts.enabled) {
-        return send(res, 400, { error: 'Alerts are off — set alerts.webhook in network.json' });
+        return send(res, 400, { error: 'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK' });
       }
       const result = await monitor.alerts.test();
       return send(res, result.ok ? 200 : 502, result);

@@ -6,6 +6,7 @@
 // real network, and network.json is never read or written here.
 
 const assert = require('node:assert/strict');
+const dgram = require('node:dgram');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
@@ -20,16 +21,17 @@ const TIMEOUT_MS = 200;
 // own servers open at close().
 http.globalAgent.keepAlive = false;
 
-function monitorFor(nodes, settings = {}) {
+function monitorFor(nodes, settings = {}, env = {}) {
   return new Monitor(
     { title: 'Checks', mode: 'live', pollMs: 5000, timeoutMs: TIMEOUT_MS, ...settings, nodes },
     null,
+    env,
   );
 }
 
 // One host, so a test only has to name the runtime it asserts on.
-async function runCheck(check, settings) {
-  const monitor = monitorFor([{ id: 'target', name: 'target', kind: 'server', check }], settings);
+async function runCheck(check, settings, env) {
+  const monitor = monitorFor([{ id: 'target', name: 'target', kind: 'server', check }], settings, env);
   const runtime = monitor.runtimes.get('target');
   await monitor.run(runtime);
   return { monitor, runtime };
@@ -152,6 +154,36 @@ describe('http checks', () => {
     assert.ok(Date.now() - started < 3000);
   });
 
+  test('honours an expected status', async () => {
+    const { url } = await httpTarget((req, res) => {
+      res.writeHead(200);
+      res.end('ok');
+    });
+
+    const matching = await runCheck({ type: 'http', url, expect: { status: 200 } });
+    assert.equal(matching.runtime.status, 'online');
+
+    const wrong = await runCheck({ type: 'http', url, expect: { status: 204 } });
+    assert.equal(wrong.runtime.status, 'offline');
+    assert.equal(wrong.runtime.error, 'HTTP 200, expected 204');
+  });
+
+  test('honours an expected body', async () => {
+    // A 200 carrying a maintenance page is not a healthy service.
+    const { url } = await httpTarget((req, res) => {
+      res.writeHead(200);
+      res.end('{"status":"ok"}');
+    });
+
+    const matching = await runCheck({ type: 'http', url, expect: { contains: '"status":"ok"' } });
+    assert.equal(matching.runtime.status, 'online');
+    assert.equal(typeof matching.runtime.latency, 'number');
+
+    const wrong = await runCheck({ type: 'http', url, expect: { contains: 'unhealthy' } });
+    assert.equal(wrong.runtime.status, 'offline');
+    assert.equal(wrong.runtime.error, 'body does not contain "unhealthy"');
+  });
+
   test('refuses a URL it cannot parse', async () => {
     const { runtime } = await runCheck({ type: 'http', url: 'not a url' });
 
@@ -237,6 +269,285 @@ describe('ping checks', { skip: posixPing }, () => {
       });
     });
   }
+});
+
+// The client is a hand-rolled BER codec, so the fake agent encodes and decodes BER itself
+// rather than borrowing it: a bug shared by both sides would answer its own question.
+const SNMP_UPTIME = '1.3.6.1.2.1.1.3.0';
+const SNMP_NAME = '1.3.6.1.2.1.1.5.0';
+
+function berLength(length) {
+  if (length < 0x80) return Buffer.from([length]);
+  const bytes = [];
+  for (let value = length; value > 0; value = Math.floor(value / 256)) bytes.unshift(value & 0xff);
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function ber(tag, body) {
+  return Buffer.concat([Buffer.from([tag]), berLength(body.length), body]);
+}
+
+function unsignedBytes(value) {
+  const bytes = [value & 0xff];
+  for (let rest = Math.floor(value / 256); rest > 0; rest = Math.floor(rest / 256)) bytes.unshift(rest & 0xff);
+  return Buffer.from(bytes);
+}
+
+function berInteger(value) {
+  const bytes = unsignedBytes(value);
+  if (bytes[0] & 0x80) return ber(0x02, Buffer.concat([Buffer.from([0]), bytes]));
+  return ber(0x02, bytes);
+}
+
+function berOid(text) {
+  const parts = text.split('.').map(Number);
+  const bytes = [parts[0] * 40 + parts[1]];
+  for (const part of parts.slice(2)) {
+    const chunk = [part & 0x7f];
+    for (let rest = Math.floor(part / 128); rest > 0; rest = Math.floor(rest / 128)) {
+      chunk.unshift((rest & 0x7f) | 0x80);
+    }
+    bytes.push(...chunk);
+  }
+  return ber(0x06, Buffer.from(bytes));
+}
+
+const AGENT_VALUES = {
+  [SNMP_UPTIME]: ber(0x43, unsignedBytes(123456700)),
+  [SNMP_NAME]: ber(0x04, Buffer.from('core-sw', 'utf8')),
+};
+
+function readTlv(buffer, offset) {
+  const tag = buffer[offset];
+  let length = buffer[offset + 1];
+  let header = 2;
+  if (length & 0x80) {
+    const count = length & 0x7f;
+    length = 0;
+    for (let index = 0; index < count; index += 1) length = length * 256 + buffer[offset + 2 + index];
+    header += count;
+  }
+  return { tag, start: offset + header, end: offset + header + length };
+}
+
+function childrenOf(buffer, node) {
+  const nodes = [];
+  for (let offset = node.start; offset < node.end; ) {
+    const child = readTlv(buffer, offset);
+    nodes.push(child);
+    offset = child.end;
+  }
+  return nodes;
+}
+
+function unsignedOf(buffer, node) {
+  let value = 0;
+  for (let index = node.start; index < node.end; index += 1) value = value * 256 + buffer[index];
+  return value;
+}
+
+function oidOf(buffer, node) {
+  const parts = [Math.floor(buffer[node.start] / 40), buffer[node.start] % 40];
+  let value = 0;
+  for (let index = node.start + 1; index < node.end; index += 1) {
+    value = value * 128 + (buffer[index] & 0x7f);
+    if (!(buffer[index] & 0x80)) {
+      parts.push(value);
+      value = 0;
+    }
+  }
+  return parts.join('.');
+}
+
+// What the client actually put on the wire: version, community, request id and the OIDs it
+// asked for, so the fake answers those and a wrong request cannot pass.
+function parseGetRequest(message) {
+  const root = readTlv(message, 0);
+  const [version, community, pdu] = childrenOf(message, root);
+  const [requestId, , , varbinds] = childrenOf(message, pdu);
+  return {
+    version: unsignedOf(message, version),
+    community: message.subarray(community.start, community.end).toString('utf8'),
+    requestId: unsignedOf(message, requestId),
+    oids: childrenOf(message, varbinds).map((varbind) => oidOf(message, childrenOf(message, varbind)[0])),
+  };
+}
+
+function getResponse(request, values, errorStatus = 0) {
+  const varbinds = request.oids.map((oid) =>
+    ber(0x30, Buffer.concat([berOid(oid), values[oid] || ber(0x80, Buffer.alloc(0))])),
+  );
+  const pdu = ber(
+    0xa2,
+    Buffer.concat([
+      berInteger(request.requestId),
+      berInteger(errorStatus),
+      berInteger(0),
+      ber(0x30, Buffer.concat(varbinds)),
+    ]),
+  );
+  return ber(0x30, Buffer.concat([berInteger(request.version), ber(0x04, Buffer.from(request.community)), pdu]));
+}
+
+// A UDP agent in this process; `reply` returns the bytes to answer with, or null to stay quiet.
+function fakeAgent(reply) {
+  const socket = dgram.createSocket('udp4');
+  const requests = [];
+  socket.on('message', (message, from) => {
+    let request;
+    try {
+      request = parseGetRequest(message);
+    } catch {
+      return;
+    }
+    requests.push(request);
+    const response = reply(request);
+    if (response) socket.send(response, from.port, from.address);
+  });
+
+  return new Promise((resolve, reject) => {
+    socket.once('error', reject);
+    socket.bind(0, '127.0.0.1', () => {
+      track(socket);
+      resolve({ port: socket.address().port, requests });
+    });
+  });
+}
+
+describe('snmp checks', () => {
+  test('reads sysUpTime and sysName from the agent', async () => {
+    const agent = await fakeAgent((request) => getResponse(request, AGENT_VALUES));
+
+    const { runtime } = await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port },
+      { timeoutMs: 1000 },
+    );
+
+    assert.equal(runtime.status, 'online');
+    assert.equal(runtime.error, null);
+    assert.equal(typeof runtime.latency, 'number');
+    // TimeTicks are hundredths of a second; the dashboard shows seconds.
+    assert.deepEqual(runtime.metrics, { sysUptime: 1234567, sysName: 'core-sw' });
+
+    // It asked for exactly those two scalars, as v2c, with the default community.
+    assert.deepEqual(agent.requests[0].oids, [SNMP_UPTIME, SNMP_NAME]);
+    assert.equal(agent.requests[0].community, 'public');
+    assert.equal(agent.requests[0].version, 1);
+  });
+
+  test('sends the configured community and SNMP version', async () => {
+    const agent = await fakeAgent((request) => getResponse(request, AGENT_VALUES));
+
+    await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port, community: 'netwatch', version: '1' },
+      { timeoutMs: 1000 },
+    );
+
+    assert.equal(agent.requests[0].community, 'netwatch');
+    assert.equal(agent.requests[0].version, 0, 'v1 is version 0 on the wire');
+  });
+
+  test('reports a non-zero error status from the agent', async () => {
+    // errorStatus 2 is noSuchName: the agent answered, but not with a value.
+    const agent = await fakeAgent((request) => getResponse(request, AGENT_VALUES, 2));
+
+    const { runtime } = await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port },
+      { timeoutMs: 1000 },
+    );
+
+    assert.equal(runtime.status, 'offline');
+    assert.equal(runtime.error, 'SNMP error status 2');
+    assert.equal(runtime.metrics, null);
+  });
+
+  test('stays online when the agent answers noSuchObject', async () => {
+    // A present reply with no values: the host answered, the objects simply do not exist.
+    const agent = await fakeAgent((request) => getResponse(request, {}));
+
+    const { runtime } = await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port },
+      { timeoutMs: 1000 },
+    );
+
+    assert.equal(runtime.status, 'online');
+    assert.equal(runtime.error, null);
+    assert.equal(typeof runtime.latency, 'number');
+    assert.deepEqual(runtime.metrics, { sysUptime: null, sysName: null });
+    // A check that succeeded is not retried.
+    assert.equal(agent.requests.length, 1);
+  });
+
+  // A reply the client cannot read is a failure, not a pass with empty metrics.
+  const badReplies = [
+    [
+      'a reply that is not an SNMP message',
+      () => Buffer.from([0x68, 0x01, 0x00]),
+      'bad SNMP response: not an SNMP message',
+    ],
+    [
+      'a reply truncated mid-message',
+      (request) => getResponse(request, AGENT_VALUES).subarray(0, 6),
+      'bad SNMP response: truncated value',
+    ],
+  ];
+
+  for (const [name, build, error] of badReplies) {
+    test(`rejects ${name}`, async () => {
+      const agent = await fakeAgent(build);
+
+      const { runtime } = await runCheck(
+        { type: 'snmp', host: '127.0.0.1', port: agent.port },
+        { timeoutMs: 1000 },
+      );
+
+      assert.equal(runtime.status, 'offline');
+      assert.equal(runtime.error, error);
+      assert.equal(runtime.metrics, null);
+    });
+  }
+
+  test('times out when the agent stays silent, retrying once', async () => {
+    const agent = await fakeAgent(() => null);
+
+    const { runtime } = await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port },
+      { timeoutMs: 150 },
+    );
+
+    assert.equal(runtime.status, 'offline');
+    assert.equal(runtime.error, 'no SNMP response (timed out)');
+    assert.equal(runtime.metrics, null);
+    assert.equal(agent.requests.length, 2, 'both attempts reached the agent');
+  });
+});
+
+describe('environment overrides', () => {
+  test('uses the default SNMP community, but never over one a node sets', async () => {
+    const agent = await fakeAgent((request) => getResponse(request, AGENT_VALUES));
+    const env = { community: 'netwatch' };
+
+    await runCheck({ type: 'snmp', host: '127.0.0.1', port: agent.port }, { timeoutMs: 1000 }, env);
+    assert.equal(agent.requests[0].community, 'netwatch');
+
+    await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port, community: 'file' },
+      { timeoutMs: 1000 },
+      env,
+    );
+    assert.equal(agent.requests[1].community, 'file');
+  });
+
+  test('takes the webhook from the environment without putting it in the config', () => {
+    const monitor = monitorFor([], { alerts: { webhook: 'http://127.0.0.1:1/file' } }, {
+      webhook: 'http://127.0.0.1:2/env',
+    });
+
+    assert.equal(monitor.alerts.enabled, true);
+    // The file's value is what a save writes back, so the override must not land there.
+    assert.equal(monitor.config.alerts.webhook, 'http://127.0.0.1:1/file');
+    assert.equal(monitorFor([], {}, { webhook: 'http://127.0.0.1:2/env' }).alerts.enabled, true);
+  });
 });
 
 describe('retry and status rules', () => {

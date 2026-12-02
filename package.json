@@ -6,7 +6,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/api.test.js tests/checks.test.js"
+    "test": "node --test tests/alerts.test.js tests/api.test.js tests/checks.test.js tests/rollup.test.js"
   },
   "engines": {
     "node": ">=18"

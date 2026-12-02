@@ -14,6 +14,8 @@ Then open <http://localhost:3000>. The page receives state over SSE, so it updat
 
 `node server.js --check` validates `network.json` — ids, names, kinds, parents, cycles and check targets — and exits non-zero with every problem it finds, without starting a server. A normal start prints the same problems on stderr and keeps running.
 
+`node server.js --probe` runs every configured check once, live, and prints one line per host — the answer and latency, or the error — then exits non-zero if any host failed. It opens no port and sends no alerts, so it answers "did I point this at the right thing" before a daemon exists.
+
 Environment overrides:
 
 | Variable | Default | Purpose |
@@ -23,6 +25,8 @@ Environment overrides:
 | `MODE` | config `mode` | `demo` or `live` |
 | `CONFIG` | `network.json` | Config file path |
 | `JOURNAL` | `netwatch.journal.json` next to the config | Journal path |
+| `NETWATCH_WEBHOOK` | config `alerts.webhook` | Webhook override, so the URL can stay out of the file |
+| `NETWATCH_SNMP_COMMUNITY` | `public` | Default community for SNMP checks that do not set one |
 
 ## Configuration
 
@@ -55,11 +59,19 @@ A node without `check` is drawn but not monitored, which is how routers and swit
 | `type` | Fields | Online when |
 | --- | --- | --- |
 | `tcp` | `host`, `port` | the TCP connection opens |
-| `http` | `url` | the response status is below 400 |
+| `http` | `url`, `expect` | the response status is below 400, and matches `expect` if set |
 | `ping` | `host` | one ICMP echo reply arrives |
 | `snmp` | `host`, `port` (`161`), `community` (`public`), `version` (`2c` or `1`) | a GET for `sysUpTime` and `sysName` returns |
 
 Every check accepts `slowMs`, the latency above which the host is shown as degraded instead of online. It defaults to 90 ms in `network.json`; hosts added from the dashboard get 120 ms (tcp, ping), 150 ms (http) or 200 ms (snmp).
+
+`http` checks also take an `expect` block, for services that answer 200 with a maintenance page:
+
+```json
+{ "type": "http", "url": "https://192.168.1.21/health", "expect": { "status": 200, "contains": "\"status\":\"ok\"" } }
+```
+
+Both keys are optional: `status` must match exactly, and `contains` must appear in the first 64 KB of the body. Without `expect`, any status under 400 counts as online. Only `http` checks take it, and the dashboard preserves a hand-written block when it edits the host.
 
 A failed check is retried once after 300 ms before a host is reported offline, so a single dropped packet does not raise an alarm. The cost is that a real outage is reported about one timeout later.
 
@@ -159,4 +171,4 @@ npm test
 `node:test` runs both suites, so there is nothing to install:
 
 - `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite.
-- `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, plus the timeout, the retry-once-before-offline rule and the slow threshold. All of it is loopback, so it needs no network access and no privileges.
+- `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, a fake SNMP agent on UDP for the metrics, error status, objectless and malformed replies, plus the timeout, the retry-once-before-offline rule and the slow threshold. All of it is loopback, so it needs no network access and no privileges.

@@ -130,13 +130,16 @@ async function api(server, method, pathname, body) {
   return { status: res.status, body: json, text };
 }
 
-// --check validates a file and exits, so it gets a synchronous spawn instead of a server.
-function checkConfig(nodes) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-check-'));
+// --check and --probe both read a file and exit, so they share one synchronous spawn.
+function runCli(nodes, flag, settings = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-cli-'));
   const configPath = path.join(dir, 'network.json');
-  fs.writeFileSync(configPath, `${JSON.stringify({ title: 'Scratch', mode: 'demo', nodes }, null, 2)}\n`);
+  fs.writeFileSync(
+    configPath,
+    `${JSON.stringify({ title: 'Scratch', mode: 'demo', ...settings, nodes }, null, 2)}\n`,
+  );
   try {
-    return spawnSync(process.execPath, [SERVER, '--check'], {
+    return spawnSync(process.execPath, [SERVER, flag], {
       env: { ...process.env, CONFIG: configPath },
       encoding: 'utf8',
     });
@@ -531,7 +534,7 @@ describe('node API', () => {
 
   describe('config check', () => {
     test('accepts a clean file and starts nothing', () => {
-      const result = checkConfig(baseNodes());
+      const result = runCli(baseNodes(), '--check');
       assert.equal(result.status, 0, result.stderr);
       assert.match(result.stdout, /ok, 5 nodes/);
       assert.doesNotMatch(result.stdout + result.stderr, /listening/);
@@ -540,7 +543,7 @@ describe('node API', () => {
     test('refuses a node list that is not an array', () => {
       // The loader replaces these with [] so the monitor can run; the check must still say so.
       for (const nodes of [{}, 'nope', undefined]) {
-        const result = checkConfig(nodes);
+        const result = runCli(nodes, '--check');
         assert.equal(result.status, 1, result.stdout);
         assert.match(result.stderr, /"nodes" must be an array/);
         assert.doesNotMatch(result.stderr, /ok, 0 nodes/);
@@ -548,7 +551,7 @@ describe('node API', () => {
     });
 
     test('names every problem in the file and exits one', () => {
-      const result = checkConfig([
+      const result = runCli([
         { id: 'wan', name: 'wan', kind: 'cloud' },
         { id: 'orphan', name: 'orphan', kind: 'switch', parent: 'ghost' },
         { id: 'b', name: 'b', kind: 'switch', parent: 'c' },
@@ -558,6 +561,7 @@ describe('node API', () => {
         { id: 'router', name: 'router', kind: 'router' },
         { id: 'noport', name: 'noport', check: { type: 'tcp', host: '127.0.0.1' } },
         { id: 'badcheck', name: 'badcheck', check: { type: 'ftp', host: '127.0.0.1' } },
+        { id: 'bad-expect', name: 'bad-expect', check: { type: 'http', url: 'http://127.0.0.1/', expect: { status: 9 } } },
         { id: 'no-name', kind: 'switch', name: '' },
       ]);
       assert.equal(result.status, 1, result.stdout);
@@ -567,7 +571,132 @@ describe('node API', () => {
       assert.match(result.stderr, /"router", which is not one of/);
       assert.match(result.stderr, /needs a TCP port between 1 and 65535/);
       assert.match(result.stderr, /check type "ftp"/);
+      assert.match(result.stderr, /expects a status outside 100 to 599/);
       assert.match(result.stderr, /needs a name of 1 to 40 characters/);
+    });
+  });
+
+  describe('probe', () => {
+    test('checks every host live and exits zero when they answer', async () => {
+      const listener = net.createServer((socket) => socket.destroy());
+      await new Promise((resolve) => listener.listen(0, '127.0.0.1', resolve));
+      const { port } = listener.address();
+      try {
+        const result = runCli(
+          [{ id: 'up', name: 'up', kind: 'server', check: { type: 'tcp', host: '127.0.0.1', port } }],
+          '--probe',
+          { timeoutMs: 300 },
+        );
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /✓ up \(127\.0\.0\.1:\d+\) — \d+ ms/);
+        assert.match(result.stdout, /1\/1 hosts answered/);
+        // A probe checks and exits; it never starts the dashboard.
+        assert.doesNotMatch(result.stdout + result.stderr, /listening/);
+      } finally {
+        await new Promise((resolve) => listener.close(resolve));
+      }
+    });
+
+    test('exits one when a host does not answer', async () => {
+      // The config says demo; a probe always runs the real checks.
+      const port = await freePort();
+      const result = runCli(
+        [{ id: 'down', name: 'down', kind: 'server', check: { type: 'tcp', host: '127.0.0.1', port } }],
+        '--probe',
+        { timeoutMs: 300 },
+      );
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stdout, /✗ down \(127\.0\.0\.1:\d+\) — connection refused/);
+      assert.match(result.stdout, /0\/1 hosts answered/);
+    });
+  });
+
+  describe('http expectations', () => {
+    test('stores an expect block and keeps it in the file', async () => {
+      const added = await api(server, 'POST', '/api/hosts', {
+        name: 'health',
+        address: 'http://127.0.0.1:9/health',
+        parent: 'sw',
+        expect: { status: 200, contains: 'ok' },
+      });
+      assert.equal(added.status, 201, added.text);
+      assert.deepEqual(find(added.body, 'health').check.expect, { status: 200, contains: 'ok' });
+      const stored = server.readConfig().nodes.find((node) => node.name === 'health');
+      assert.deepEqual(stored.check.expect, { status: 200, contains: 'ok' });
+    });
+
+    test('refuses an expect block on anything but http', async () => {
+      refused(
+        await api(server, 'POST', '/api/hosts', {
+          name: 'tcp-expect',
+          address: '127.0.0.1',
+          type: 'tcp',
+          port: 9,
+          parent: 'sw',
+          expect: { status: 200 },
+        }),
+        400,
+        'Only http checks take an expect block',
+      );
+    });
+
+    test('refuses an impossible expected status', async () => {
+      refused(
+        await api(server, 'POST', '/api/hosts', {
+          name: 'bad-status',
+          address: 'http://127.0.0.1:9/',
+          parent: 'sw',
+          expect: { status: 99 },
+        }),
+        400,
+        'Expected status must be between 100 and 599',
+      );
+    });
+  });
+
+  describe('stream', () => {
+    test('opens an event stream and pushes an edit to the open client', async () => {
+      const controller = new AbortController();
+      const res = await fetch(`${server.base}/api/stream`, { signal: controller.signal });
+      try {
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get('content-type'), /text\/event-stream/);
+        assert.match(res.headers.get('cache-control'), /no-cache/);
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const nextFrame = async (match) => {
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            let index;
+            while ((index = buffer.indexOf('\n\n')) >= 0) {
+              const block = buffer.slice(0, index);
+              buffer = buffer.slice(index + 2);
+              const line = block.split('\n').find((entry) => entry.startsWith('data: '));
+              if (!line) continue;
+              const frame = JSON.parse(line.slice(6));
+              if (match(frame)) return frame;
+            }
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+          }
+          throw new Error('no matching frame arrived');
+        };
+
+        const first = await nextFrame(() => true);
+        assert.equal(first.nodes.length, 5);
+        assert.equal(first.mode, 'demo');
+
+        const renamed = await api(server, 'PATCH', '/api/nodes/sw', { name: 'stream-sw' });
+        assert.equal(renamed.status, 200);
+
+        const updated = await nextFrame((frame) => frame.nodes.some((node) => node.name === 'stream-sw'));
+        assert.equal(updated.nodes.length, 5);
+      } finally {
+        controller.abort();
+      }
     });
   });
 
@@ -590,7 +719,11 @@ describe('node API', () => {
     });
 
     test('refuses a test alert with no webhook configured', async () => {
-      refused(await api(server, 'POST', '/api/alerts/test'), 400, 'Alerts are off — set alerts.webhook in network.json');
+      refused(
+        await api(server, 'POST', '/api/alerts/test'),
+        400,
+        'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK',
+      );
     });
 
     test('404 for an unknown API path', async () => {

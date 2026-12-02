@@ -435,6 +435,8 @@ function editorRow(host) {
       address: address.value.trim(),
       port: needsPort(type.value) ? port.value : undefined,
       parent: parent.value || null,
+      // A hand-written expect block survives an edit made in the dashboard.
+      expect: type.value === 'http' ? check.expect || undefined : undefined,
     }),
     errorText: 'Could not update host',
     cancel: () => {
