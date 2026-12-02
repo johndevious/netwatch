@@ -3,6 +3,10 @@
   "mode": "demo",
   "pollMs": 5000,
   "timeoutMs": 3000,
+  "alerts": {
+    "webhook": "",
+    "quietMs": 60000
+  },
   "nodes": [
     {
       "id": "wan",

@@ -72,6 +72,43 @@ docker run --cap-add=NET_RAW -p 3000:3000 netwatch
 
 `MODE=live node server.js` overrides the file for a one-off run. Hosts added or removed from the dashboard are written back to `network.json`, so the file stays the source of truth in both modes.
 
+## Alerts
+
+Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offline or comes back:
+
+```json
+"alerts": {
+  "webhook": "http://192.168.1.5:8080/netwatch",
+  "quietMs": 60000
+}
+```
+
+- An empty or missing `webhook` disables alerts. Only `http` and `https` URLs are accepted; anything else is reported at startup and ignored.
+- `quietMs` (default 60000) throttles each kind of alert per host, so a flapping host sends at most one `down` and one `up` per window — enough to know it is bouncing, without a message every poll.
+- Alerts follow the diagram. When every monitored host behind a switch or firewall stops answering, or a monitored parent is down itself, you get one message for that node with the affected hosts in `affects` instead of one per host. A parent without its own check is reported with `"inferred": true`, and its recovery message follows the same shape.
+- `windowMs` (default: the poll interval, capped at 30 s; `0` sends immediately) is how long a transition waits for siblings to fail before grouping. Recovery messages use the same window.
+- A host alerts when it is reported offline and again when it comes back. A host that only dips into degraded stays quiet, and the first check after a start is never treated as a recovery.
+- Alerts are live-mode only. Demo checks never send them, so a simulated outage cannot page anyone.
+- The POST has a 5 s timeout and does not block checks; a non-2xx response or a network error is logged to stderr.
+
+The body:
+
+```json
+{
+  "event": "down",
+  "id": "nas-01",
+  "host": "nas-01",
+  "address": "192.168.1.20",
+  "status": "offline",
+  "message": "nas-01 is not responding — connection refused",
+  "error": "connection refused",
+  "latency": null,
+  "at": "2026-12-02T02:10:00.000Z"
+}
+```
+
+`event` is `down` for an outage and `up` for the recovery; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
+
 ## Journal
 
 Per-host uptime counters, the last status and latency, and the event log are saved to `netwatch.journal.json` (next to the config, or wherever `JOURNAL` points) and restored on the next start.
