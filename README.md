@@ -92,6 +92,20 @@ docker run --cap-add=NET_RAW -p 3000:3000 \
 
 The image is `node:26-trixie-slim` plus `iputils-ping`, and it runs as the unprivileged `node` user with `cap_net_raw` set on the `ping` binary rather than on the container — Docker's default capability set already includes `NET_RAW`, so `--cap-add=NET_RAW` is only needed on runtimes that drop it. Mount `network.json` writable and a directory for the journal so both survive a rebuild; the image runs as uid 1000, so the mounted config has to be writable by that id, and `data/` has to exist before the first run because Docker creates a missing bind-mount directory as root. Without a container, `netwatch.service` runs the same thing under systemd: copy the app to `/opt/netwatch` and the unit to `/etc/systemd/system/`, create a `netwatch` user, then `systemctl enable --now netwatch`. It grants only `CAP_NET_RAW`, keeps the rest of the filesystem read-only and restarts on failure.
 
+## Install as a service
+
+On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal.
+
+```bash
+sudo ./install.sh
+```
+
+From a machine that can clone the repo, the same thing in one line:
+
+```bash
+d=$(mktemp -d) && git clone --depth 1 git@github.com:johndevious/netwatch.git "$d" && sudo "$d/install.sh"; rm -rf "$d"
+```
+
 ## Demo vs live mode
 
 - `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, and `sysName` fills in the SNMP name.

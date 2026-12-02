@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+#
+# Installs Netwatch as a systemd service: the app under /opt/netwatch, a `netwatch` system
+# user, and netwatch.service enabled to start at boot.
+#
+#   sudo ./install.sh
+#
+# Re-running upgrades the code and restarts the service. An existing network.json and journal
+# are left in place, so an upgrade never resets a monitor that is already configured.
+#
+# APP_DIR, UNIT_FILE, SERVICE_USER, SERVICE_GROUP and NODE can be overridden, for packaging
+# and for tests.
+
+set -euo pipefail
+
+APP_DIR=${APP_DIR:-/opt/netwatch}
+UNIT_FILE=${UNIT_FILE:-/etc/systemd/system/netwatch.service}
+SERVICE_USER=${SERVICE_USER:-netwatch}
+SERVICE_GROUP=${SERVICE_GROUP:-$SERVICE_USER}
+NODE=${NODE:-/usr/bin/node}
+
+say() { printf '==> %s\n' "$*"; }
+die() { printf 'install: %s\n' "$*" >&2; exit 1; }
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+SRC=$PWD
+
+[ "$(id -u)" -eq 0 ] || die "needs root: sudo ./install.sh"
+[ -d /run/systemd/system ] || die "systemd is not running on this host"
+
+for file in server.js package.json network.json netwatch.service lib public; do
+  [ -e "$SRC/$file" ] || die "$file is missing from $SRC — run this from a checkout"
+done
+
+# The unit execs /usr/bin/node and ProtectHome keeps it out of home directories, so a node
+# installed elsewhere (a tarball, /usr/local) is linked in rather than assumed to be on the
+# service's PATH.
+if [ ! -x "$NODE" ]; then
+  found=$(command -v node) || die "no node on PATH — Netwatch needs Node 22 or newer"
+  ln -sfn "$found" "$NODE"
+  say "linked $found to $NODE"
+fi
+version=$("$NODE" -p 'process.versions.node')
+[ "${version%%.*}" -ge 22 ] || die "$NODE is $version; Netwatch needs Node 22 or newer"
+
+say "checking $SRC/network.json"
+"$NODE" server.js --check >/dev/null || die "network.json failed its check — run node server.js --check to see why"
+
+# The unit sets User= and Group= explicitly, so both have to exist — a system useradd does not
+# create a matching group on every distro, and without it `install -g` and the unit's Group= fail.
+if getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+  say "group $SERVICE_GROUP already exists"
+else
+  groupadd --system "$SERVICE_GROUP"
+  say "created group $SERVICE_GROUP"
+fi
+
+if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+  say "user $SERVICE_USER already exists"
+else
+  useradd --system --gid "$SERVICE_GROUP" --home-dir "$APP_DIR" --shell /usr/sbin/nologin "$SERVICE_USER"
+  say "created user $SERVICE_USER"
+fi
+
+install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$APP_DIR" "$APP_DIR/lib" "$APP_DIR/public"
+install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC/server.js" "$SRC/package.json" "$APP_DIR/"
+install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC"/lib/*.js "$APP_DIR/lib/"
+install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC"/public/* "$APP_DIR/public/"
+
+if [ -f "$APP_DIR/network.json" ]; then
+  say "keeping the existing $APP_DIR/network.json"
+else
+  install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC/network.json" "$APP_DIR/"
+fi
+
+install -m 0644 "$SRC/netwatch.service" "$UNIT_FILE"
+say "installed $UNIT_FILE"
+
+systemctl daemon-reload
+systemctl enable netwatch.service >/dev/null
+systemctl restart netwatch.service
+say "started netwatch.service"
+
+# Started is not the same as serving: the unit has to be active and the API has to answer on
+# the port the unit sets, so a port already held by something else cannot pass the check.
+PORT=3000
+for _ in $(seq 1 15); do
+  if systemctl is-active --quiet netwatch.service 2>/dev/null \
+    && "$NODE" -e "fetch('http://127.0.0.1:${PORT}/api/state').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" 2>/dev/null; then
+    printf '\nNetwatch is serving on http://127.0.0.1:%s\n\n' "$PORT"
+    printf '  config   %s/network.json\n' "$APP_DIR"
+    printf '  journal  %s/netwatch.journal.json\n' "$APP_DIR"
+    printf '  unit     %s\n\n' "$UNIT_FILE"
+    exit 0
+  fi
+  sleep 1
+done
+
+systemctl --no-pager --full status netwatch.service || true
+journalctl -u netwatch.service -n 20 --no-pager || true
+die "netwatch.service did not answer on port $PORT"
