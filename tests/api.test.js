@@ -568,7 +568,7 @@ describe('node API', () => {
         { id: 'badcheck', name: 'badcheck', check: { type: 'ftp', host: '127.0.0.1' } },
         { id: 'bad-expect', name: 'bad-expect', check: { type: 'http', url: 'http://127.0.0.1/', expect: { status: 9 } } },
         { id: 'no-name', kind: 'switch', name: '' },
-      ]);
+      ], '--check');
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stderr, /"orphan" hangs under "ghost", which does not exist/);
       assert.match(result.stderr, /nodes "b" and "c" form a parent cycle/);
