@@ -1,4 +1,4 @@
-FROM node:22-bookworm-slim
+FROM node:26-trixie-slim
 
 # The ping check shells out to the system ping, which node:slim does not ship. The server
 # runs unprivileged, so cap_net_raw goes on the ping binary instead of on the container root.

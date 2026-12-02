@@ -1,0 +1,17 @@
+version: 2
+updates:
+  # Retired action majors arrive as pull requests instead of as a deprecation
+  # notice after the fact.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  # A base-image bump has to be checked against the release schedule before it
+  # merges: the tag must stay on a Node line that is still supported, and the
+  # distro behind it must not be the first thing to run out of support.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

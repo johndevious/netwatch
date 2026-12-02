@@ -23,3 +23,40 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
+
+  image:
+    runs-on: ubuntu-latest
+    # The suite never touches the Dockerfile, so the image is built, inspected and
+    # served here — a base image that moved under us should fail a job, not a deploy.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the image
+        run: docker build -t netwatch .
+      # The setcap line is the part a rebuild can silently lose, so it is asserted rather
+      # than assumed: the file capability has to be there, and ping has to work with it.
+      - name: ping carries cap_net_raw and answers
+        run: |
+          docker run --rm netwatch sh -c '
+            set -e
+            getcap "$(command -v ping)"
+            getcap "$(command -v ping)" | grep -q cap_net_raw
+            ping -c 1 -W 2 127.0.0.1
+          '
+      - name: Serve the dashboard from the image
+        run: |
+          set -euo pipefail
+          # An ephemeral loopback port, so a busy 3000 on the runner cannot fail the job.
+          docker run -d --name netwatch -e MODE=demo -p 127.0.0.1::3000 netwatch
+          port=$(docker port netwatch 3000/tcp | cut -d: -f2)
+          for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/api/state" > /dev/null; then
+              echo "api/state answered after ${i}s on port ${port}"
+              curl -fsS "http://127.0.0.1:${port}/" > /dev/null
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "api/state never answered"
+          docker logs netwatch
+          exit 1
