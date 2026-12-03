@@ -448,8 +448,11 @@ has "K warns when the checkout is older than what runs" "$out" "was running 2.0.
 # install's own account, homed where this install puts it, rather than one an earlier section
 # made in another directory — uninstall only takes away the account it recognises.
 reset_stub
-rm -rf /srv/nw-rm /etc/nw-rm.env "$UNIT"
-if ! reason=$(userdel monitor 2>&1); then
+rm -rf /srv/nw-rm /srv/monitor-home /etc/nw-rm.env "$UNIT"
+# -f because a plain userdel refuses while any process holds the uid, and the uid useradd picks
+# in the fake /etc is often one a real process on the host is already running as. install.sh's
+# own uninstall retries with -f for the same reason.
+if ! reason=$(userdel -f monitor 2>&1); then
   printf 'install test: no leftover monitor account to remove (%s)\n' "$reason" >&2
 fi
 groupdel monitor 2>/dev/null || true
@@ -482,9 +485,11 @@ has "L says it is gone" "$out" "netwatch is uninstalled"
 # install.sh's: uninstall reports an account that does not look like the one it made and leaves it
 # in place — with its group, which taking away would break it.
 reset_stub
-rm -rf /srv/nw-foreign "$UNIT"
+rm -rf /srv/nw-foreign /srv/monitor-home "$UNIT"
 groupadd --system monitor
-useradd --system --gid monitor --home-dir /home/monitor --shell /usr/sbin/nologin monitor
+# A home under the scratch tree, so cleaning this account up with userdel -f cannot reach
+# anything a real host keeps. It still differs from APP_DIR, which is the point.
+useradd --system --gid monitor --home-dir /srv/monitor-home --shell /usr/sbin/nologin monitor
 out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-foreign SERVICE_USER=monitor SERVICE_GROUP=monitor \
   bash "$copy_ok/install.sh" --uninstall 2>&1)
 rc=$?
@@ -498,7 +503,7 @@ if getent group monitor >/dev/null 2>&1; then ok "M kept the group that account 
 has "M still reports the uninstall" "$out" "netwatch is uninstalled"
 
 # --uninstall cleans up after itself, so leave this one the way it was found.
-userdel monitor 2>/dev/null || true
+userdel -f monitor 2>/dev/null || true
 groupdel monitor 2>/dev/null || true
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
