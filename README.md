@@ -129,7 +129,7 @@ Removing it is the same script:
 sudo ./install.sh --uninstall
 ```
 
-That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the account `install.sh` created, forced with a line saying so if something still holds that uid after the service stops. The account it removes is the one it makes: a system user with `APP_DIR` as its home, a nologin shell and the service group — so uninstall with the same `APP_DIR` you installed with. Point `SERVICE_USER` at an account that was on the host before netwatch and it is left alone, with a warning naming what it expected and the `userdel` to run yourself, because that account was not this script's to delete. Copy the config out first if it took you a while to write.
+That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the account `install.sh` created, forced with a line saying so if something still holds that uid after the service stops. The account it removes is the one it makes: a system user, homed at `APP_DIR`, with a nologin shell and the service group as its primary group. Anything else is left alone with a warning naming what it expected, the `APP_DIR` to re-run with and the `userdel` to run yourself — an account that was on the host before netwatch, and netwatch's own account when `--uninstall` runs with a different `APP_DIR` than the one it was installed with. Copy the config out first if it took you a while to write.
 
 ## Run in Docker
 

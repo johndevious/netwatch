@@ -473,9 +473,10 @@ has "L says it is gone" "$out" "netwatch is uninstalled"
 
 # ---------------------------------------------------------------- M: an account it did not create
 
-# SERVICE_USER can name an account that was already on the host. Uninstall removes what install.sh
-# made, so an account that only shares the name is reported and left in place — with its group,
-# which taking away would break it.
+# SERVICE_USER can name an account that was already on the host. This one is a system account in
+# the service group with a nologin shell, so its home is the only thing marking it as not
+# install.sh's: uninstall reports an account that does not look like the one it made and leaves it
+# in place — with its group, which taking away would break it.
 reset_stub
 rm -rf /srv/nw-foreign "$UNIT"
 groupadd --system monitor
@@ -485,8 +486,9 @@ out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-foreign SERVICE_USER=monitor SERVICE_GR
 rc=$?
 is "M uninstall over an account it did not create exits" "$rc" 0
 if id -u monitor >/dev/null 2>&1; then ok "M kept the account that was here first"; else bad "M removed a foreign account"; fi
-has "M says it is leaving that account alone" "$out" "not removing user monitor"
-has "M says what install.sh's own account looks like" "$out" "/srv/nw-foreign"
+has "M says it is leaving that account alone" "$out" "leaving user monitor alone"
+has "M names the home it expected" "$out" "/srv/nw-foreign"
+has "M names the userdel to run by hand" "$out" "userdel monitor"
 hasnt "M does not claim to have removed it" "$out" "removed user monitor"
 if getent group monitor >/dev/null 2>&1; then ok "M kept the group that account still uses"; else bad "M removed a group in use"; fi
 has "M still reports the uninstall" "$out" "netwatch is uninstalled"

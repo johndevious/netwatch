@@ -22,7 +22,7 @@ const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
 // install.sh sets this for the `--check` it runs against the checkout: that file is the template
 // it copies 0640 and checks again once installed, so it is not a config in use. A path that looks
 // like a checkout says nothing about whether the file is serving anything, so the caller says it.
-const CONFIG_IS_TEMPLATE = (process.env.NETWATCH_CONFIG_TEMPLATE || '') === '1';
+const CONFIG_IS_TEMPLATE = process.env.NETWATCH_CONFIG_TEMPLATE === '1';
 const MAX_BODY = 16384;
 const HOST_PATTERN = /^[A-Za-z0-9._:%-]{1,253}$/;
 const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
@@ -158,11 +158,10 @@ function saveConfig() {
 
 // A webhook URL can carry a token and an SNMP community is a password of its own, so a config
 // others can read is worth saying out loud. install.sh writes it 0640; an older install has it
-// 0644, and this is how that shows up.
-//
-// The template in a checkout is 0644 on purpose and installs private, so NETWATCH_CONFIG_TEMPLATE=1
-// tells this it is looking at one, which is what install.sh does for its pre-install check.
+// 0644, and this is how that shows up. The template in a checkout is 0644 on purpose and
+// installs private, so NETWATCH_CONFIG_TEMPLATE=1 says it is not a config in use yet.
 function exposedSecrets() {
+  if (CONFIG_IS_TEMPLATE) return [];
   const found = [];
   const webhook = (config.alerts || {}).webhook;
   if (typeof webhook === 'string' && webhook.trim()) found.push('alerts.webhook');
@@ -173,9 +172,6 @@ function exposedSecrets() {
     }
   }
   if (!found.length) return [];
-  // A template is not a config in use, and install.sh is the one that knows it: it copies the
-  // file 0640 and checks the copy that is actually installed.
-  if (CONFIG_IS_TEMPLATE) return [];
 
   let mode;
   try {
