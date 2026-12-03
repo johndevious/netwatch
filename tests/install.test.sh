@@ -11,10 +11,11 @@
 # is touched and the ports it binds cannot collide with a real service. That needs root or
 # unprivileged user namespaces plus unshare, mount and ip; CI runs it under sudo.
 #
-# Two stubs stand in for the parts a namespace cannot provide: systemctl (which starts the
-# server from the unit install.sh just installed, using that unit's WorkingDirectory and PORT)
-# and install, which drops -o/-g because chown to an id outside the user namespace fails with
-# EINVAL. File ownership is asserted nowhere here.
+# Two stubs stand in for what a namespace cannot provide. systemctl starts the server from the
+# unit install.sh just installed, using that unit's WorkingDirectory, EnvironmentFile and PORT.
+# install drops -o/-g only when this runs as a mapped root, because chown to an id the namespace
+# has not mapped fails with EINVAL; as real root it runs the real install and ownership is
+# asserted on disk.
 
 set -uo pipefail
 
@@ -30,9 +31,16 @@ if [ "${NETWATCH_IN_NS:-}" != 1 ]; then
   # -r maps this user to root, which is what makes the fake /etc writable without sudo. As real
   # root it would map 0 to itself and leave everything owned by another user (the checkout, a
   # node installed under someone's home) unreachable, so it is only used when it is needed.
-  namespace=(-m -n)
-  [ "$(id -u)" -eq 0 ] || namespace=(-r "${namespace[@]}")
+  # Ownership is the other difference: only a real root can chown to the users this creates.
+  if [ "$(id -u)" -eq 0 ]; then
+    drops_ownership=0
+    namespace=(-m -n)
+  else
+    drops_ownership=1
+    namespace=(-r -m -n)
+  fi
   export NETWATCH_IN_NS=1 H=${H:-/tmp/netwatch-install-harness} NODE
+  export DROPS_OWNERSHIP=$drops_ownership
   exec unshare "${namespace[@]}" --fork bash "$0" "$@"
 fi
 
@@ -84,10 +92,12 @@ cp -a /etc/alternatives "$H/etc/alternatives" 2>/dev/null || true
 
 cat > "$H/stub-bin/install" <<'EOF'
 #!/usr/bin/env bash
-# chown to an id outside the namespace fails with EINVAL; keep the copy, drop the ownership.
-# The arguments are logged first, so what install.sh asked for is still assertable.
+# The arguments are logged first, so what install.sh asked for is assertable either way.
 mkdir -p "$STUB"
 printf 'install %s\n' "$*" >> "$STUB/install-args.log"
+# As real root the ownership flags are applied for real and checked on disk. Under a mapped
+# root the target ids are not in the mapping and chown fails with EINVAL, so they are dropped.
+[ "${DROPS_OWNERSHIP:-0}" = 1 ] || exec /usr/bin/install "$@"
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -209,6 +219,14 @@ line "$UNIT" "EnvironmentFile=-/etc/default/netwatch"
 [ -f /etc/default/netwatch ] && ok "A created the service settings file" || bad "A did not create /etc/default/netwatch"
 is "A creates it 0640" "$(stat -c %a /etc/default/netwatch)" 640
 has "A asks for root and the service group on it" "$(cat "$STUB/install-args.log")" "-m 0640 -o root -g netwatch"
+if [ "$DROPS_OWNERSHIP" = 0 ]; then
+  is "A gives the settings file to root" "$(stat -c %U /etc/default/netwatch)" root
+  is "A gives the settings file to the service group" "$(stat -c %G /etc/default/netwatch)" netwatch
+  is "A gives the app directory to the service user" "$(stat -c %U /opt/netwatch)" netwatch
+  is "A gives the app files to the service user" "$(stat -c %U /opt/netwatch/server.js)" netwatch
+else
+  printf 'SKIP ownership on disk: not root, so the install stub dropped -o/-g\n'
+fi
 has "A reports the new settings file" "$out" "created /etc/default/netwatch"
 has "A prints the version the service reports" "$out" "version  $VERSION"
 
@@ -337,6 +355,28 @@ printf 'PORT=9999\n' >> /etc/netwatch/service.env
 out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-env SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8084 \
   ENV_FILE=/etc/netwatch/service.env bash "$copy_ok/install.sh" 2>&1)
 has "G warns that the unit overrides PORT in that file" "$out" "sets HOST or PORT"
+
+# ---------------------------------------------------------------- H: an existing settings file
+
+# The file used to be created world-readable, so an upgrade has to close it — without touching
+# one the operator has already made stricter than 0640.
+reset_stub
+rm -rf /srv/nw-tight "$UNIT" /etc/netwatch-tight
+printf 'NETWATCH_WEBHOOK=https://example.invalid/token\n' > /etc/netwatch-tight
+chmod 0644 /etc/netwatch-tight
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-tight SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8085 \
+  ENV_FILE=/etc/netwatch-tight bash "$copy_ok/install.sh" 2>&1)
+rc=$?
+is "H install over an existing settings file exits" "$rc" 0
+is "H tightens a world-readable settings file" "$(stat -c %a /etc/netwatch-tight)" 640
+has "H says what it tightened it to" "$out" "tightened /etc/netwatch-tight to 0640"
+has "H leaves the operator's settings alone" "$(cat /etc/netwatch-tight)" "example.invalid/token"
+
+chmod 0600 /etc/netwatch-tight
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-tight SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8085 \
+  ENV_FILE=/etc/netwatch-tight bash "$copy_ok/install.sh" 2>&1)
+is "H leaves a stricter file at" "$(stat -c %a /etc/netwatch-tight)" 600
+hasnt "H does not claim to have tightened that one" "$out" "tightened /etc/netwatch-tight"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
