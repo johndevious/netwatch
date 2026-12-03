@@ -21,15 +21,11 @@ EnvironmentFile=-/etc/default/netwatch
 # Set by install.sh, which renders this line and then waits for the service on that port; a
 # HOST or PORT in the file above would be overridden here.
 Environment=HOST=0.0.0.0 PORT=3000
-# Always, not on-failure: a process that is running but no longer answering is just as broken as
-# one that exited, and this is a monitor — nobody is watching it while it is broken.
+# Always, not on-failure: a monitor that exits and stays down is the worst case, and nobody is
+# watching it. A wedged event loop never exits, so systemd cannot see it — the monitor's own blind
+# alert is what reports that, from inside the process that would otherwise be silent.
 Restart=always
 RestartSec=5
-# Restart=always only sees an exit; a process whose event loop has wedged never exits. The server
-# pings this watchdog through systemd-notify, and systemd restarts it when the pings stop. That
-# helper is a child process, which NotifyAccess has to allow.
-WatchdogSec=90
-NotifyAccess=all
 
 # The ping check needs raw sockets; everything else runs unprivileged.
 AmbientCapabilities=CAP_NET_RAW

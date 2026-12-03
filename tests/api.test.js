@@ -676,6 +676,57 @@ describe('node API', () => {
       assert.equal(check.host, '10.0.0.10');
     });
 
+    test('keeps a dns nameserver and expected answer when the editor changes the address', async () => {
+      const added = await api(server, 'POST', '/api/hosts', {
+        name: 'dns-01',
+        type: 'dns',
+        address: 'nas.lan',
+        server: '192.168.1.1',
+        expect: '192.168.1.20',
+        parent: 'sw',
+      });
+      assert.equal(added.status, 201, added.text);
+      assert.deepEqual(fileNode(server, 'dns-01').check, {
+        type: 'dns',
+        host: 'nas.lan',
+        slowMs: 100,
+        server: '192.168.1.1',
+        expect: '192.168.1.20',
+      });
+
+      // The editor sends the fields it shows and no others. Neither of these two has a field, so
+      // an edit made in the dashboard has to keep what the file already says.
+      const res = await api(server, 'PATCH', '/api/nodes/dns-01', { type: 'dns', address: 'nas2.lan', parent: 'sw' });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(find(res.body, 'dns-01').check.expect, '192.168.1.20');
+      assert.deepEqual(fileNode(server, 'dns-01').check, {
+        type: 'dns',
+        host: 'nas2.lan',
+        slowMs: 100,
+        server: '192.168.1.1',
+        expect: '192.168.1.20',
+      });
+
+      // Turning it into another check is the edit that does drop them: none of the others can
+      // carry a nameserver or an expected address.
+      const switched = await api(server, 'PATCH', '/api/nodes/dns-01', { type: 'tcp', address: '192.168.1.20', port: 443 });
+      assert.equal(switched.status, 200, switched.text);
+      assert.deepEqual(fileNode(server, 'dns-01').check, { type: 'tcp', host: '192.168.1.20', port: 443, slowMs: 120 });
+    });
+
+    test('refuses a dns nameserver or answer it cannot use', async () => {
+      refused(
+        await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'dns', address: 'nas.lan', server: 'not a name' }),
+        400,
+        'DNS nameserver must be a hostname or IP address',
+      );
+      refused(
+        await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'dns', address: 'nas.lan', expect: 'not an address' }),
+        400,
+        'DNS expected answer must be a hostname or IP address',
+      );
+    });
+
     test('accepts an HTTP check and normalises the URL', async () => {
       const res = await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'http', address: 'example.lan/health' });
       assert.equal(res.status, 200, res.text);

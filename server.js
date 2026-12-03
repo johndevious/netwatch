@@ -2,7 +2,6 @@
 
 const http = require('node:http');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
@@ -412,7 +411,8 @@ function buildCheck(body) {
   if (address.startsWith('-')) return { error: 'Address must not start with "-"' };
 
   let expect;
-  if (body.expect != null && body.expect !== '') {
+  // A dns check expects an address rather than a status or body text, and is built below.
+  if (type !== 'dns' && body.expect != null && body.expect !== '') {
     if (typeof body.expect !== 'object' || Array.isArray(body.expect)) {
       return { error: 'Expect must be an object with status or contains' };
     }
@@ -440,9 +440,20 @@ function buildCheck(body) {
 
   if (type === 'dns') {
     if (!HOST_PATTERN.test(address)) return { error: 'DNS needs a hostname or IP address to look up' };
-    // No nameserver field in the form: a check that has to name its resolver is a hand edit,
-    // and this one asks the host's own.
-    return { check: { type: 'dns', host: address, slowMs: slowMs || 100 } };
+    const check = { type: 'dns', host: address, slowMs: slowMs || 100 };
+    // Neither has a field in the dashboard: a check that names its own resolver or the answer it
+    // wants is a hand edit, so these are only set when the caller actually passes them.
+    if (body.server != null && body.server !== '') {
+      const server = String(body.server).trim();
+      if (!HOST_PATTERN.test(server)) return { error: 'DNS nameserver must be a hostname or IP address' };
+      check.server = server;
+    }
+    if (body.expect != null && body.expect !== '') {
+      const want = String(body.expect).trim();
+      if (!HOST_PATTERN.test(want)) return { error: 'DNS expected answer must be a hostname or IP address' };
+      check.expect = want;
+    }
+    return { check };
   }
 
   if (type === 'snmp') {
@@ -680,9 +691,14 @@ async function editNode(req, res, id) {
   }
 
   if (node.check && ('type' in body || 'address' in body)) {
+    const targetType = String(body.type || node.check.type || '').toLowerCase();
+    // A dns check's nameserver and expected answer have no field in the editor, so an edit keeps
+    // what the file already says — and drops them when the check becomes another type.
+    const keepDns = targetType === 'dns' && node.check.type === 'dns';
     // Keep settings the editor does not show, so changing a port cannot reset them.
     const built = buildCheck({
       ...body,
+      ...(keepDns ? { server: body.server ?? node.check.server, expect: body.expect ?? node.check.expect } : {}),
       community: body.community || node.check.community,
       version: body.version || node.check.version,
     });
@@ -964,13 +980,6 @@ server.listen(PORT, HOST, () => {
   console.log(`config: ${CONFIG_PATH} (${config.mode || 'demo'} mode)`);
   console.log(`journal: ${JOURNAL_PATH}`);
 
-  const beatMs = Number(process.env.WATCHDOG_USEC) / 1000 / 3;
-  if (Number.isFinite(beatMs) && beatMs > 0) {
-    notifySystemd('WATCHDOG=1');
-    const beat = setInterval(() => notifySystemd('WATCHDOG=1'), Math.max(1000, Math.floor(beatMs)));
-    beat.unref();
-  }
-
   // A monitor that hands the whole diagram to anyone who can reach the port should say so once,
   // in the place the operator is already looking.
   if (OPEN_TO_LAN) {
@@ -1080,15 +1089,4 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     journal.flush();
     process.exit(0);
   });
-}
-
-// systemd's watchdog: with WatchdogSec set, the unit restarts a process that stops proving it is
-// alive, which Restart=always cannot see. Node has no unix datagram socket — dgram only speaks
-// udp4 and udp6 — so this goes through the helper systemd ships for it. Without a notify socket
-// nothing is spawned, so a foreground `node server.js` is unaffected.
-function notifySystemd(message) {
-  if (!process.env.NOTIFY_SOCKET) return;
-  const child = spawn('systemd-notify', [message], { stdio: 'ignore', windowsHide: true });
-  child.once('error', () => {});
-  child.unref();
 }
