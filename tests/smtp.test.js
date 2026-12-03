@@ -4,10 +4,19 @@
 // and the one failure that must never be retried into a second copy of the alert.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { afterEach, describe, test } = require('node:test');
 
 const { readEmailSettings, sendMail } = require('../lib/smtp');
 const { smtpServer } = require('./fake-smtp');
+
+// A self-signed certificate for 127.0.0.1, made for this suite and valid for ten years. It is a
+// fixture, not a secret: it authenticates nothing outside these tests.
+const tlsFiles = {
+  key: fs.readFileSync(path.join(__dirname, 'fixtures', 'smtp-key.pem')),
+  cert: fs.readFileSync(path.join(__dirname, 'fixtures', 'smtp-cert.pem')),
+};
 
 const opened = [];
 const openedServer = async (options) => {
@@ -135,6 +144,67 @@ describe('smtp client', () => {
 
     assert.equal(result.ok, false);
     assert.match(result.error, /does not offer STARTTLS/);
+  });
+
+  // The default TLS path with a real handshake: a certificate the client trusts, and the message
+  // that comes out of the other side. A host with a private CA trusts it through the system
+  // store or NODE_EXTRA_CA_CERTS; here the fixture is handed over directly.
+  test('sends over a STARTTLS upgrade', async () => {
+    const server = await openedServer({ startTls: tlsFiles, auth: true });
+    const result = await sendMail(
+      settingsFor(server, { tls: 'starttls', ca: tlsFiles.cert, user: 'netwatch', password: 'swordfish' }),
+      mail,
+    );
+
+    assert.equal(result.ok, true, result.error);
+    const [connection] = server.connections;
+    assert.equal(connection.encrypted, true, 'the connection was upgraded');
+    assert.equal(connection.mailFrom, 'netwatch@lab.test');
+    assert.deepEqual(connection.rcpts, ['ops@lab.test']);
+    assert.equal(server.received.length, 1);
+    assert.match(server.received[0].message, /Subject: \[Netwatch\] nas-01 is down/);
+
+    // Ordering, not just outcome: the sign-in and the message both went over the TLS session.
+    const command = (name) => connection.log.find((entry) => entry.command === name);
+    assert.deepEqual(command('AUTH'), { command: 'AUTH', encrypted: true });
+    assert.deepEqual(command('MAIL'), { command: 'MAIL', encrypted: true });
+  });
+
+  test('sends over implicit TLS', async () => {
+    const server = await openedServer({ implicit: tlsFiles });
+    const result = await sendMail(settingsFor(server, { tls: 'implicit', ca: tlsFiles.cert }), mail);
+
+    assert.equal(result.ok, true, result.error);
+    assert.equal(server.connections[0].encrypted, true);
+    assert.equal(server.received.length, 1);
+    assert.match(server.received[0].message, /nas-01 is not responding/);
+  });
+
+  // A certificate the client cannot verify is an error, not a reason to carry on in the clear.
+  test('refuses an untrusted certificate on STARTTLS, and sends nothing', async () => {
+    const server = await openedServer({ startTls: tlsFiles });
+    const result = await sendMail(settingsFor(server, { tls: 'starttls' }), mail);
+
+    assert.equal(result.ok, false);
+    assert.match(result.error, /certificate/i);
+    assert.equal(server.received.length, 0, 'no message was sent');
+    const [connection] = server.connections;
+    assert.equal(connection.mailFrom, null, 'MAIL FROM never crossed the wire');
+    assert.equal(
+      connection.log.some((entry) => entry.command === 'MAIL'),
+      false,
+      'the client stopped after the failed handshake',
+    );
+    assert.equal(connection.encrypted, true, 'the server had upgraded; the client is the one that refused');
+  });
+
+  test('refuses an untrusted certificate on implicit TLS too', async () => {
+    const server = await openedServer({ implicit: tlsFiles });
+    const result = await sendMail(settingsFor(server, { tls: 'implicit' }), mail);
+
+    assert.equal(result.ok, false);
+    assert.match(result.error, /certificate/i);
+    assert.equal(server.received.length, 0);
   });
 
   test('times out instead of hanging on a silent server', async () => {

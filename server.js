@@ -862,7 +862,8 @@ async function setAlertsRoute(req, res) {
   }
 
   const current = config.alerts || {};
-  const webhook = 'webhook' in body ? String(body.webhook || '').trim() : current.webhook;
+  // Always a string, so a save that only touches email does not look like a webhook being cleared.
+  const webhook = ('webhook' in body ? String(body.webhook || '') : String(current.webhook || '')).trim();
   let quietMs = current.quietMs;
   if (body.quietMs != null && body.quietMs !== '') {
     quietMs = Number(body.quietMs);
@@ -871,21 +872,58 @@ async function setAlertsRoute(req, res) {
     }
   }
 
+  // The email block is stored without the password it was validated against: that one lives in
+  // NETWATCH_SMTP_PASSWORD and is never written here. A null block is how the dialog removes it.
+  let email = current.email;
+  if ('email' in body) {
+    if (body.email == null || body.email === '') {
+      email = undefined;
+    } else {
+      const { settings, problems } = readEmailSettings(body.email, ENV_SMTP_PASSWORD);
+      if (problems.length) return send(res, 400, { error: problems[0] });
+      email = {
+        host: settings.host,
+        port: settings.port,
+        tls: settings.tls,
+        from: settings.from,
+        to: settings.to,
+        ...(settings.user ? { user: settings.user } : {}),
+      };
+    }
+  }
+
   // Validated before anything is written, so a rejected URL leaves the working webhook alone.
   const problem = monitor.configureAlerts({ ...current, webhook, quietMs });
   if (problem) return send(res, 400, { error: problem });
+  const emailProblem = monitor.configureEmail(email);
+  if (emailProblem) {
+    monitor.configureAlerts(current);
+    return send(res, 400, { error: emailProblem });
+  }
 
   const before = config.alerts;
-  config.alerts = { ...current, webhook, quietMs: monitor.alerts.quietMs };
+  const next = { ...current, webhook, quietMs: monitor.alerts.quietMs };
+  if (email) next.email = email;
+  else delete next.email;
+  config.alerts = next;
   try {
     saveConfig();
   } catch (err) {
     if (before === undefined) delete config.alerts;
     else config.alerts = before;
     monitor.configureAlerts(current);
+    monitor.configureEmail(before && before.email);
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
-  monitor.describeChange(webhook ? 'Alert webhook set' : 'Alert webhook cleared');
+
+  const note = [];
+  if (webhook !== String(current.webhook || '')) note.push(webhook ? 'Alert webhook set' : 'Alert webhook cleared');
+  else if (monitor.alerts.quietMs !== current.quietMs) note.push('Alert quiet period set');
+  // Only when it actually changed: a save of the webhook alone must not claim to have set email.
+  if ('email' in body && JSON.stringify(email || null) !== JSON.stringify(current.email || null)) {
+    note.push(email ? 'Email alerts set' : 'Email alerts removed');
+  }
+  monitor.describeChange(note.join(', ') || 'Alert settings saved');
   return send(res, 200, monitor.snapshot());
 }
 

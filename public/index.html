@@ -145,7 +145,7 @@
       </form>
     </dialog>
 
-    <dialog id="alerts-dialog" class="confirm">
+    <dialog id="alerts-dialog" class="confirm alerts-dialog">
       <form id="alerts-form" autocomplete="off">
         <h3>Alerts</h3>
         <p id="alerts-state">—</p>
@@ -158,6 +158,43 @@
           <input name="quietMs" id="quiet-ms" type="number" min="0" max="86400000" step="1000" value="60000" />
         </label>
         <p class="hint">Write-only: the URL can carry a token and this page is readable by anything that can reach the port, so it is never sent back. Leave the field blank to keep the one already set.</p>
+        <fieldset class="alert-mail">
+          <legend>Email</legend>
+          <div class="row">
+            <label>
+              SMTP host
+              <input id="email-host" placeholder="smtp.example.lan" maxlength="253" />
+            </label>
+            <label>
+              Port
+              <input id="email-port" type="number" min="1" max="65535" placeholder="587" />
+            </label>
+            <label>
+              TLS
+              <select id="email-tls">
+                <option value="starttls">STARTTLS</option>
+                <option value="implicit">Implicit</option>
+                <option value="none">None</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label>
+              From
+              <input id="email-from" placeholder="netwatch@example.lan" />
+            </label>
+            <label>
+              User
+              <input id="email-user" placeholder="optional" maxlength="64" />
+            </label>
+          </div>
+          <label>
+            To
+            <input id="email-to" placeholder="ops@example.lan, oncall@example.lan" />
+          </label>
+          <p class="hint" id="email-hint">The password comes from NETWATCH_SMTP_PASSWORD and is never shown here.</p>
+          <button type="button" class="ghost danger" id="email-off" hidden>Remove email</button>
+        </fieldset>
         <div class="confirm-actions">
           <button type="button" class="ghost" id="alerts-cancel">Cancel</button>
           <button type="button" class="ghost danger" id="alerts-off">Turn off</button>

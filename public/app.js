@@ -1345,20 +1345,29 @@ function openAlerts() {
   const alerts = (state && state.alerts) || {};
   const email = alerts.email || {};
   const onOff = alerts.enabled ? 'on' : 'off until the mode is live';
-  // The mailbox is configured in the file, so this dialog cannot set it — but it can at least
-  // stop claiming nothing is delivered when an address is doing the work.
-  const byMail = email.configured
-    ? ` Email alerts go to ${email.recipients} address${email.recipients === 1 ? '' : 'es'} set in network.json, and are ${onOff}.`
-    : '';
+  const channels = [alerts.configured ? 'a webhook' : null, email.configured ? 'email' : null].filter(Boolean);
+
   $('webhook-input').value = '';
   $('webhook-input').placeholder = alerts.configured
     ? 'a webhook is set — blank keeps it'
     : 'https://ntfy.sh/netwatch';
   $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
   $('alerts-off').hidden = !alerts.configured;
-  $('alerts-state').textContent = `${
-    alerts.configured ? `A webhook is set — alerts are ${onOff}.` : 'No webhook is set.'
-  }${byMail}`;
+  $('alerts-state').textContent = channels.length
+    ? `Alerts go out by ${channels.join(' and ')}, and are ${onOff}.`
+    : 'Nothing is set, so nothing is delivered.';
+
+  // The block is editable here; the password is not, and never leaves the environment.
+  $('email-host').value = email.host || '';
+  $('email-port').value = email.port != null ? email.port : '';
+  $('email-tls').value = email.tls || 'starttls';
+  $('email-from').value = email.from || '';
+  $('email-to').value = (email.to || []).join(', ');
+  $('email-user').value = email.user || '';
+  $('email-off').hidden = !email.configured;
+  $('email-hint').textContent = email.hasPassword
+    ? 'The password is set in NETWATCH_SMTP_PASSWORD and is never shown here.'
+    : 'The password comes from NETWATCH_SMTP_PASSWORD, which is empty for this process — a user without one is refused.';
   const message = $('alerts-msg');
   message.textContent = '';
   message.className = 'form-msg';
@@ -1391,17 +1400,46 @@ async function saveAlerts(body, note) {
 $('alert-settings').addEventListener('click', openAlerts);
 $('alerts-cancel').addEventListener('click', () => $('alerts-dialog').close());
 
+// The email inputs as the server expects them, or null when the section is empty. The fields open
+// filled in from the running config, so an empty one is a deliberate removal, not a stray save.
+function emailFields() {
+  const host = $('email-host').value.trim();
+  const from = $('email-from').value.trim();
+  const to = $('email-to')
+    .value.split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (!host && !from && !to.length) return null;
+
+  const port = $('email-port').value.trim();
+  const user = $('email-user').value.trim();
+  return {
+    host,
+    from,
+    to,
+    tls: $('email-tls').value,
+    ...(port ? { port: Number(port) } : {}),
+    ...(user ? { user } : {}),
+  };
+}
+
 $('alerts-form').addEventListener('submit', (event) => {
   event.preventDefault();
   const typed = $('webhook-input').value.trim();
   const raw = $('quiet-ms').value.trim();
   const quietMs = raw === '' ? undefined : Number(raw);
+  const email = emailFields();
   saveAlerts(
-    { ...(typed ? { webhook: typed } : {}), ...(quietMs === undefined ? {} : { quietMs }) },
-    typed ? 'Webhook saved.' : 'Alert settings saved.',
+    {
+      ...(typed ? { webhook: typed } : {}),
+      ...(quietMs === undefined ? {} : { quietMs }),
+      email,
+    },
+    typed ? 'Webhook saved.' : email ? 'Alert settings saved.' : 'Email alerts removed.',
   );
 });
 
 $('alerts-off').addEventListener('click', () => saveAlerts({ webhook: '' }, 'Alerts turned off.'));
+$('email-off').addEventListener('click', () => saveAlerts({ email: null }, 'Email alerts removed.'));
 
 boot();

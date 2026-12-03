@@ -1257,7 +1257,7 @@ describe('node API', () => {
       );
     });
 
-    test('reports email alerting without handing back the addresses', async () => {
+    test('reports the email settings but never the password', async () => {
       const relay = await smtpServer();
       try {
         const mail = await startServer(baseNodes(), {}, { alerts: { email: emailBlock(relay.port) } });
@@ -1266,15 +1266,48 @@ describe('node API', () => {
           assert.equal(state.status, 200);
           assert.equal(state.body.alerts.email.configured, true);
           assert.equal(state.body.alerts.email.recipients, 1);
+          // The dialog shows the block, so an address is on the wire — but no password, and the
+          // block is the one the file holds.
+          assert.equal(state.body.alerts.email.host, '127.0.0.1');
+          assert.deepEqual(state.body.alerts.email.to, ['ops@lab.test']);
+          assert.equal(state.body.alerts.email.tls, 'none');
+          assert.equal(state.body.alerts.email.hasPassword, false, 'only whether a password exists is reported');
           assert.equal(state.body.alerts.configured, false, 'no webhook is set');
           assert.equal(state.body.alerts.enabled, false, 'demo mode delivers nothing');
-          assert.doesNotMatch(state.text, /ops@lab\.test/, 'an address is not published to readers');
+          assert.doesNotMatch(state.text, /"(?:password|secret)"\s*:/i, 'no secret is ever a field of the state');
         } finally {
           await mail.stop();
         }
       } finally {
         await relay.close();
       }
+    });
+
+    test('sets, keeps and clears the email block from the dashboard', async () => {
+      const block = { host: '127.0.0.1', port: 2525, tls: 'none', from: 'netwatch@lab.test', to: ['ops@lab.test'] };
+
+      const saved = await api(server, 'POST', '/api/alerts', { email: block });
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(saved.body.alerts.email.configured, true);
+      assert.deepEqual(server.readConfig().alerts.email, block, 'stored without any password');
+      assert.doesNotMatch(server.readConfigText(), /password/i);
+
+      // A webhook save must not drop the mailbox that was just set.
+      const withWebhook = await api(server, 'POST', '/api/alerts', { webhook: 'http://127.0.0.1:9/hook' });
+      assert.equal(withWebhook.status, 200, withWebhook.text);
+      assert.equal(withWebhook.body.alerts.email.configured, true);
+      assert.deepEqual(server.readConfig().alerts.email, block);
+
+      // A block that names a user without the environment password is refused, and what works stays.
+      const refusedEmail = await api(server, 'POST', '/api/alerts', { email: { ...block, user: 'netwatch' } });
+      assert.equal(refusedEmail.status, 400, refusedEmail.text);
+      assert.match(refusedEmail.text, /NETWATCH_SMTP_PASSWORD/);
+      assert.deepEqual(server.readConfig().alerts.email, block);
+
+      const cleared = await api(server, 'POST', '/api/alerts', { email: null });
+      assert.equal(cleared.status, 200, cleared.text);
+      assert.equal(cleared.body.alerts.email.configured, false);
+      assert.equal('email' in (server.readConfig().alerts || {}), false, 'the block is gone from the file');
     });
 
     test('sends a test alert to the mailbox when only an address is set', async () => {

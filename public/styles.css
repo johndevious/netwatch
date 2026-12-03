@@ -932,6 +932,37 @@ dialog.confirm::backdrop {
   width: min(420px, 92vw);
 }
 
+/* Two channels, and the mailbox needs host, port, TLS, from, user and to on one page. */
+.alerts-dialog form {
+  width: min(520px, 94vw);
+}
+
+.alert-mail {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.alert-mail legend {
+  padding: 0 4px;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.alert-mail .row > label {
+  flex: 1;
+  min-width: 0;
+}
+
+.alert-mail button {
+  justify-self: start;
+}
+
 .confirm label {
   display: grid;
   gap: 4px;
