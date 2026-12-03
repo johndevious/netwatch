@@ -130,19 +130,28 @@ const GROUP_GAP = 48;
 // How far the vertical connector sits left of the block it feeds.
 const TRUNK_INSET = 16;
 
-// How many cards wide one parent's block may be, given how wide the panel has room for. Several
-// parents in a tier get narrower blocks so the tier does not just grow sideways again.
-function columnsFor(cards, groups, cap) {
+// How many cards wide one parent's block may be. A single switch with six hosts is two rows of
+// three rather than one line of six; several parents in a tier get narrower blocks so the tier
+// does not just start growing sideways again.
+const MAX_COLS = 3;
+
+function columnsFor(cards, groups) {
   if (cards <= 1) return 1;
-  if (groups === 1) return Math.min(cap, cards);
-  if (groups === 2) return Math.min(2, cap, cards);
+  if (groups === 1) return Math.min(MAX_COLS, cards);
+  if (groups === 2) return Math.min(2, MAX_COLS, cards);
   return 1;
 }
+
+// How far a wide panel may spread the block, in layout units added to each gap and to the side
+// padding. Space is the only thing a wide window is allowed to buy: a fourth column would undo
+// the wrap, and a taller block would shrink the cards.
+const MAX_SPREAD = 112;
+const MAX_SPREAD_RATIO = 1.7;
 
 // Cards are grouped by the node they hang under and wrapped into rows, so the picture stays a
 // block of readable cards instead of a row that keeps getting wider. Each card remembers the x
 // of the connector that feeds its block, which is what the links are routed along.
-function computeLayout(nodes, cap = 3) {
+function computeLayout(nodes, extra = 0) {
   const tiers = [...new Set(nodes.map(tierOf))].sort((a, b) => a - b);
   const plans = tiers.map((tier) => {
     const inTier = nodes
@@ -157,42 +166,55 @@ function computeLayout(nodes, cap = 3) {
       if (!byParent.has(key)) byParent.set(key, []);
       byParent.get(key).push(node);
     }
-    return [...byParent.values()].map((cards) => {
-      const cols = columnsFor(cards.length, byParent.size, cap);
-      return { cards, cols, width: cols * CARD_W + (cols - 1) * GAP_X };
-    });
+    return [...byParent.values()].map((cards) => ({
+      cards,
+      cols: columnsFor(cards.length, byParent.size),
+    }));
   });
 
-  const widest = plans.reduce(
-    (max, groups) =>
-      Math.max(
-        max,
-        groups.reduce((sum, group) => sum + group.width, 0) + GROUP_GAP * (groups.length - 1),
-      ),
-    0,
-  );
-  const width = Math.max(760, widest + PAD * 2);
+  // The extra is shared out between the gaps and the side padding of the widest tier, so the
+  // block grows with the panel instead of gaining a column or a row.
+  const baseWidth = (groups) =>
+    groups.reduce((sum, group) => sum + group.cols * CARD_W + (group.cols - 1) * GAP_X, 0) +
+    GROUP_GAP * (groups.length - 1);
+  let gaps = 0;
+  let widest = 0;
+  for (const groups of plans) {
+    const span = baseWidth(groups);
+    if (span <= widest) continue;
+    widest = span;
+    gaps = groups.reduce((sum, group) => sum + (group.cols - 1), 0) + (groups.length - 1);
+  }
+
+  const share = Math.min(MAX_SPREAD, extra / Math.max(1, gaps + 2));
+  const gapX = GAP_X + share;
+  const groupGap = GROUP_GAP + share;
+  const padX = PAD + share;
+  const groupWidth = (cols) => cols * CARD_W + (cols - 1) * gapX;
+  const tierWidth = (groups) =>
+    groups.reduce((sum, group) => sum + groupWidth(group.cols), 0) + groupGap * (groups.length - 1);
+  const width = Math.round(Math.max(760, Math.max(...plans.map(tierWidth)) + padX * 2));
 
   const pos = new Map();
   let y = PAD;
   for (const groups of plans) {
-    const tierWidth =
-      groups.reduce((sum, group) => sum + group.width, 0) + GROUP_GAP * (groups.length - 1);
-    let x = (width - tierWidth) / 2;
+    const span = tierWidth(groups);
+    let x = (width - span) / 2;
     let bottom = y + CARD_H;
     for (const group of groups) {
       const trunk = x - TRUNK_INSET;
+      const block = groupWidth(group.cols);
       group.cards.forEach((node, index) => {
         const row = Math.floor(index / group.cols);
         const column = index % group.cols;
         const inRow = Math.min(group.cols, group.cards.length - row * group.cols);
-        const rowWidth = inRow * CARD_W + (inRow - 1) * GAP_X;
-        const cardX = x + (group.width - rowWidth) / 2 + column * (CARD_W + GAP_X);
+        const rowWidth = inRow * CARD_W + (inRow - 1) * gapX;
+        const cardX = x + (block - rowWidth) / 2 + column * (CARD_W + gapX);
         const cardY = y + row * (CARD_H + ROW_GAP);
         pos.set(node.id, { x: cardX, y: cardY, w: CARD_W, h: CARD_H, trunk });
         bottom = Math.max(bottom, cardY + CARD_H);
       });
-      x += group.width + GROUP_GAP;
+      x += block + groupGap;
     }
     y = bottom + TIER_GAP;
   }
@@ -204,22 +226,17 @@ function computeLayout(nodes, cap = 3) {
 // room there is: a wide window fits more cards per row without shrinking them, and a narrow one
 // wraps sooner. The score asks for the cards as large as the panel allows, and for a block that
 // uses the width it was given rather than floating in the middle of it.
-function chooseLayout(nodes, box) {
+function layoutFor(nodes, box) {
+  const base = computeLayout(nodes);
   const wide = Math.max(1, box.width);
   const tall = Math.max(1, box.height);
-  const options = [2, 3, 4, 5, 6].map((cap) => {
-    const layout = computeLayout(nodes, cap);
-    const scale = Math.min(wide / layout.width, tall / layout.height);
-    // How much of the panel the block spans once scaled, capped so a layout wider than the panel
-    // is not rewarded for it.
-    return { layout, scale, used: Math.min(1, (layout.width * scale) / wide) };
-  });
-  // An extra card per row has to make the cards meaningfully bigger to be worth the extra row;
-  // when it only ties, the wider grid wins, which is what keeps the picture filling the panel.
-  const best = Math.max(...options.map((option) => option.scale));
-  const keep = options.filter((option) => option.scale >= best * 0.98);
-  keep.sort((a, b) => b.used - a.used || b.scale - a.scale);
-  return keep[0].layout;
+  const fit = Math.min(wide / base.width, tall / base.height);
+  if (!Number.isFinite(fit) || fit <= 0) return base;
+  // How much room the panel has, measured in layout units at the size the cards are drawn at.
+  // Only the width beyond that is spent, and only on spacing, so the cards never get smaller.
+  const room = Math.min(wide / fit, base.width * MAX_SPREAD_RATIO);
+  const extra = room - base.width;
+  return extra > 1 ? computeLayout(nodes, extra) : base;
 }
 
 // One segment of a bus: neutral, since it carries several hosts at once.
@@ -300,7 +317,7 @@ function buildDiagram(next) {
     width: wrap ? wrap.clientWidth : 1024,
     height: wrap ? wrap.clientHeight : 700,
   };
-  const layout = chooseLayout(next.nodes, box);
+  const layout = layoutFor(next.nodes, box);
   svg.setAttribute('viewBox', `0 0 ${layout.width} ${layout.height}`);
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   svg.textContent = '';
