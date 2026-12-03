@@ -1058,5 +1058,36 @@ describe('node API', () => {
       const res = await change({ 'content-type': 'application/json', origin: server.base });
       assert.equal(res.status, 201, await res.text());
     });
+
+    test('accepts a proxied dashboard whose Host was rewritten under it', async () => {
+      // nginx's proxy_pass — and the preview in front of this chat — send their own Host, so an
+      // Origin that matches what the browser typed cannot match it. The browser still says where
+      // the request came from, and no script can forge that.
+      const res = await change({
+        'content-type': 'application/json',
+        origin: 'https://netwatch.example',
+        'sec-fetch-site': 'same-origin',
+      });
+      assert.equal(res.status, 201, await res.text());
+    });
+
+    test('refuses a cross-site request even when its Origin looks harmless', async () => {
+      const res = await change({
+        'content-type': 'application/json',
+        origin: server.base,
+        'sec-fetch-site': 'cross-site',
+      });
+      assert.equal(res.status, 403);
+      assert.equal((await res.json()).error, 'Cross-origin changes are not allowed');
+    });
+
+    test('accepts an Origin the proxy forwarded a host for', async () => {
+      const res = await change({
+        'content-type': 'application/json',
+        origin: 'https://netwatch.example',
+        'x-forwarded-host': 'netwatch.example',
+      });
+      assert.equal(res.status, 201, await res.text());
+    });
   });
 });

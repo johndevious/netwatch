@@ -968,7 +968,10 @@ reloadButton.addEventListener('click', async () => {
       message.className = 'notice warn';
       await refresh();
     } else {
-      message.textContent = `network.json not reloaded — ${(report.problems || ['could not read it']).join('; ')}`;
+      // A refused request carries one error; a file that failed the checks carries several.
+      // Saying "could not read it" for a 403 would hide the reason the button failed.
+      const reason = report.error || (report.problems || []).join('; ') || `the server answered ${res.status}`;
+      message.textContent = `network.json not reloaded — ${reason}`;
       message.className = 'notice bad';
     }
   } catch (err) {

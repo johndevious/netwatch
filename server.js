@@ -767,15 +767,30 @@ function mutationProblem(req) {
     return { status: 415, error: 'Mutations require content-type: application/json' };
   }
 
+  // Behind a reverse proxy the Host header is often the proxy's own address — nginx's
+  // proxy_pass does that by default — so an Origin that matches what the browser typed would
+  // look foreign and the dashboard would refuse its own buttons. Sec-Fetch-Site is the
+  // browser's own label and a script cannot set it, so it is the answer that survives a proxy;
+  // Origin against Host or X-Forwarded-Host is the fallback for a client that sends neither.
+  const site = (req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site) {
+    if (site === 'same-origin' || site === 'none') return null;
+    return { status: 403, error: 'Cross-origin changes are not allowed' };
+  }
+
   const origin = req.headers.origin;
   if (origin) {
-    let sameHost = false;
+    let originHost = '';
     try {
-      sameHost = new URL(origin).host === req.headers.host;
+      originHost = new URL(origin).host;
     } catch {
       // A malformed Origin is not one of ours.
     }
-    if (!sameHost) return { status: 403, error: 'Cross-origin changes are not allowed' };
+    const forwarded = (req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    const hosts = [req.headers.host, forwarded].filter(Boolean);
+    if (!hosts.includes(originHost)) {
+      return { status: 403, error: 'Cross-origin changes are not allowed' };
+    }
   }
 
   return null;
