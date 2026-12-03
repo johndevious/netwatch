@@ -8,6 +8,7 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { beforeEach, afterEach, describe, test } = require('node:test');
+const { smtpServer } = require('./fake-smtp');
 
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'server.js');
@@ -27,6 +28,18 @@ function baseNodes() {
     { id: 'nas-01', name: 'nas-01', kind: 'server', tier: 3, parent: 'sw', check: { type: 'ping', host: '127.0.0.1' } },
     { id: 'db-01', name: 'db-01', kind: 'server', tier: 3, parent: 'sw', check: { type: 'tcp', host: '127.0.0.1', port: 5432 } },
   ];
+}
+
+// The email block a test points at a fake relay. No user: a sign-in without a password is
+// refused on purpose, and these tests are about the transport, not about auth.
+function emailBlock(port) {
+  return {
+    host: '127.0.0.1',
+    port,
+    tls: 'none',
+    from: 'netwatch@lab.test',
+    to: ['ops@lab.test'],
+  };
 }
 
 function freePort() {
@@ -56,13 +69,13 @@ async function waitForReady(base, log) {
 
 // Every test gets its own config and journal in a temp directory; network.json is never
 // read by the server under test and never written.
-async function startServer(nodes = baseNodes(), env = {}) {
+async function startServer(nodes = baseNodes(), env = {}, settings = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-test-'));
   const configPath = path.join(dir, 'network.json');
   const journalPath = path.join(dir, 'journal.json');
   fs.writeFileSync(
     configPath,
-    `${JSON.stringify({ title: 'Scratch', mode: 'demo', pollMs: 250, timeoutMs: 100, nodes }, null, 2)}\n`,
+    `${JSON.stringify({ title: 'Scratch', mode: 'demo', pollMs: 250, timeoutMs: 100, ...settings, nodes }, null, 2)}\n`,
   );
 
   const port = await freePort();
@@ -1240,8 +1253,100 @@ describe('node API', () => {
       refused(
         await api(server, 'POST', '/api/alerts/test'),
         400,
-        'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK',
+        'Alerts are off — set alerts.webhook or alerts.email in network.json, or NETWATCH_WEBHOOK',
       );
+    });
+
+    test('reports email alerting without handing back the addresses', async () => {
+      const relay = await smtpServer();
+      try {
+        const mail = await startServer(baseNodes(), {}, { alerts: { email: emailBlock(relay.port) } });
+        try {
+          const state = await api(mail, 'GET', '/api/state');
+          assert.equal(state.status, 200);
+          assert.equal(state.body.alerts.email.configured, true);
+          assert.equal(state.body.alerts.email.recipients, 1);
+          assert.equal(state.body.alerts.configured, false, 'no webhook is set');
+          assert.equal(state.body.alerts.enabled, false, 'demo mode delivers nothing');
+          assert.doesNotMatch(state.text, /ops@lab\.test/, 'an address is not published to readers');
+        } finally {
+          await mail.stop();
+        }
+      } finally {
+        await relay.close();
+      }
+    });
+
+    test('sends a test alert to the mailbox when only an address is set', async () => {
+      const relay = await smtpServer();
+      try {
+        const mail = await startServer(baseNodes(), { MODE: '' }, { alerts: { email: emailBlock(relay.port) } });
+        try {
+          const live = await api(mail, 'POST', '/api/mode', { mode: 'live' });
+          assert.equal(live.status, 200, live.text);
+
+          const sent = await api(mail, 'POST', '/api/alerts/test');
+          assert.equal(sent.status, 200, sent.text);
+          assert.equal(sent.body.webhook, null, 'there is no webhook to test');
+          assert.equal(sent.body.email.ok, true);
+
+          await waitFor(() => relay.received.length === 1, mail.log);
+          assert.match(relay.received[0].message, /Test alert from netwatch/);
+        } finally {
+          await mail.stop();
+        }
+      } finally {
+        await relay.close();
+      }
+    });
+
+    test('a reload adopts an email block, and keeps the working one when the new one fails', async () => {
+      const relay = await smtpServer();
+      try {
+        const mail = await startServer(baseNodes(), { MODE: '' });
+        try {
+          const withEmail = { ...mail.readConfig(), alerts: { email: emailBlock(relay.port) } };
+          fs.writeFileSync(mail.configPath, `${JSON.stringify(withEmail, null, 2)}\n`);
+          const adopted = await api(mail, 'POST', '/api/reload');
+          assert.equal(adopted.status, 200, adopted.text);
+          assert.ok(adopted.body.changed.includes('email alerts'), adopted.text);
+
+          const state = await api(mail, 'GET', '/api/state');
+          assert.equal(state.body.alerts.email.configured, true);
+
+          // A block that names a user but leaves the environment password empty is not adopted,
+          // and the address that was working stays configured.
+          const broken = {
+            ...mail.readConfig(),
+            alerts: { email: { ...emailBlock(relay.port), user: 'netwatch' } },
+          };
+          fs.writeFileSync(mail.configPath, `${JSON.stringify(broken, null, 2)}\n`);
+          const refused = await api(mail, 'POST', '/api/reload');
+          assert.equal(refused.status, 422, refused.text);
+          assert.match(refused.text, /NETWATCH_SMTP_PASSWORD/);
+
+          const after = await api(mail, 'GET', '/api/state');
+          assert.equal(after.body.alerts.email.configured, true, 'the working block is kept');
+        } finally {
+          await mail.stop();
+        }
+      } finally {
+        await relay.close();
+      }
+    });
+
+    test('--check names what is wrong with an email block', () => {
+      const nodes = [{ id: 'a', name: 'a', kind: 'server', tier: 3 }];
+      const block = { host: 'smtp.lab.test', from: 'netwatch@lab.test', to: ['ops@lab.test'] };
+      const env = { NETWATCH_SMTP_PASSWORD: '' };
+
+      const userOnly = runCli(nodes, '--check', { alerts: { email: { ...block, user: 'netwatch' } } }, env);
+      assert.equal(userOnly.status, 1, userOnly.stdout);
+      assert.match(userOnly.stderr, /NETWATCH_SMTP_PASSWORD is empty/);
+
+      const inFile = runCli(nodes, '--check', { alerts: { email: { ...block, password: 'hunter2' } } }, env);
+      assert.equal(inFile.status, 1, inFile.stdout);
+      assert.match(inFile.stderr, /never read/);
     });
 
     test('404 for an unknown API path', async () => {

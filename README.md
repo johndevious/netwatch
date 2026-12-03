@@ -28,6 +28,7 @@ Environment overrides:
 | `CONFIG` | `network.json` | Config file path |
 | `JOURNAL` | `netwatch.journal.json` next to the config | Journal path |
 | `NETWATCH_WEBHOOK` | config `alerts.webhook` | Webhook override, so the URL can stay out of the file |
+| `NETWATCH_SMTP_PASSWORD` | — | Password for `alerts.email`; the one alerting secret that only lives in the environment |
 | `NETWATCH_SNMP_COMMUNITY` | `public` | Default community for SNMP checks that do not set one |
 | `NETWATCH_TOKEN` | — | When set, changes must send `Authorization: Bearer <token>`; reads stay open |
 | `NETWATCH_CONFIG_TEMPLATE` | — | `1` says this config is a template, not one in use: `--check` skips the world-readable warning for it |
@@ -223,6 +224,34 @@ The body:
 
 The webhook can also be set from the dashboard: **Alerts**, next to **Test alert**, writes `alerts.webhook` and `alerts.quietMs` into `network.json` and applies them to the running monitor (`POST /api/alerts`). The field is write-only — it starts blank, blank keeps the URL already set, and the value is never sent back to the browser, because a webhook URL can carry a token while `/api/state` is readable by anything that can reach the port. **Turn off** clears it. An env `NETWATCH_WEBHOOK` refuses the change rather than accepting one it would override.
 
+### Email
+
+A mailbox is the second way out. It is file-configured on purpose: the relay and the address list belong in `network.json`, and the password only ever comes from `NETWATCH_SMTP_PASSWORD` in `/etc/default/netwatch`.
+
+```json
+"alerts": {
+  "webhook": "",
+  "quietMs": 60000,
+  "email": {
+    "host": "smtp.example.lan",
+    "port": 587,
+    "tls": "starttls",
+    "from": "netwatch@example.lan",
+    "to": ["ops@example.lan"],
+    "user": "netwatch"
+  }
+}
+```
+
+- `tls` is `starttls` (the default, port 587), `implicit` (port 465) or `none` (port 25, accepted only for a relay on this host). A server that does not offer STARTTLS is an error rather than a reason to send a sign-in over a cleartext link, and authentication is only attempted the same way.
+- `user`, when set, needs `NETWATCH_SMTP_PASSWORD`; `--check` fails a block with one and not the other. A `password` written into `network.json` is reported as a problem and never read, because every dashboard edit rewrites that file and every backup copies it.
+- One message goes to every address in `to` (up to ten). A recipient the server refuses is named in the log without hiding the others.
+- Email shares the webhook's `quietMs`: a flapping host sends one message per window, not one per channel per window. Beyond that the two are independent, so a webhook that is down does not stop the mail, and the dashboard's notice names whichever channel is failing.
+- Delivery retries twice with the same backoff — but only while the message has not been handed over. Once the server has the body, a retry could deliver the same outage twice, so that failure is recorded instead.
+- A test alert goes to every configured channel and reports each one, so it cannot say "sent" while the other way out is broken.
+- There is no field for it on the dashboard: a form that stored a password would have to write it into `network.json`. Edit the file and reload, or set the password in the settings file and restart.
+- The client is `node:net` and `node:tls` directly, so a default install still has nothing to install.
+
 `event` is `down` for an outage and `up` for the recovery, and `test` for a test alert; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
 
 ## Muting alerts
@@ -263,4 +292,5 @@ npm test
 - `tests/sse.test.js` drives the stream through a fake socket: a full socket skips frames and is written only the newest snapshot when it drains, so one stalled tab cannot queue the whole history.
 - `tests/support.test.js` reads the CI matrix, `engines`, this README and the Dockerfile base and fails when they disagree about which Node lines are supported.
 - `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on, the mode of the settings file and of the config, the version file, the warning about a readable config, the upgrade/downgrade line and `--uninstall` — including an account that was not the one `install.sh` created being left in place — are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.
+- `tests/smtp.test.js` runs the email client against `tests/fake-smtp.js`, a fake relay that speaks the parts of SMTP the client uses: the message's headers and CRLF endings, dot-stuffing, AUTH PLAIN and AUTH LOGIN, a refused recipient that does not hide the others, a server without STARTTLS, a rejected sign-in, and the one failure that must not be retried — a body the server already has. It also checks the settings validation: the environment-only password, a cleartext relay allowed on this host only, and the address and port rules. All of it is loopback.
 - `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, a fake SNMP agent on UDP for the metrics, error status, objectless and malformed replies, plus the timeout, the retry-once-before-offline rule and the slow threshold, a fake nameserver on loopback for the `dns` check, the certificate-expiry maths, the body cap refusing to vouch for a body it cut off, and the monitor itself: a journal it cannot read is named, a new interval is adopted without dropping a host's counters, and at most 32 checks run at once. All of it is loopback, so it needs no network access and no privileges.

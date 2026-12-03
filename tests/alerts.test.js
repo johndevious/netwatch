@@ -9,6 +9,7 @@ const { afterEach, describe, test } = require('node:test');
 
 const { Alerts } = require('../lib/alerts');
 const { Monitor } = require('../lib/monitor');
+const { smtpServer } = require('./fake-smtp');
 
 // Alerts posts through the global agent, whose keep-alive sockets would otherwise hold the
 // test's own webhook server open at close().
@@ -63,7 +64,25 @@ function alert(event = 'down', id = 'nas-01') {
   };
 }
 
+// The fake relay closures, kept beside the webhook ones so a failing test cannot leak a server.
+const openedMail = [];
+async function mailbox(options) {
+  const server = await smtpServer(options);
+  openedMail.push(server);
+  return server;
+}
+
+const emailBlock = (port, extra = {}) => ({
+  host: '127.0.0.1',
+  port,
+  tls: 'none',
+  from: 'netwatch@lab.test',
+  to: ['ops@lab.test'],
+  ...extra,
+});
+
 afterEach(async () => {
+  for (const server of openedMail.splice(0)) await server.close();
   for (const server of opened.splice(0)) {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve()));
@@ -154,7 +173,7 @@ describe('alerts', () => {
     const hook = await webhook((attempt) => (attempt < 3 ? 500 : 200));
     const alerts = new Alerts({ webhook: hook.url }, true);
 
-    const result = await alerts.send(alert());
+    const result = await alerts.sendToWebhook(alert());
 
     assert.equal(result.ok, true);
     assert.equal(result.status, 200);
@@ -235,20 +254,82 @@ describe('alerts', () => {
     assert.match(hook.requests[0].body.message, /has completed no check for/);
   });
 
+  // Email is a second way out, not a replacement: one quiet window covers both, and one channel
+  // being down does not silence the other.
+  test('alerts the webhook and the mailbox, once between them', async () => {
+    const hook = await webhook();
+    const relay = await mailbox();
+    const alerts = new Alerts({ webhook: hook.url, quietMs: 5000, email: emailBlock(relay.port) }, true);
+
+    assert.equal(alerts.enabled, true);
+    assert.equal(alerts.status.email.configured, true);
+    assert.equal(alerts.status.email.recipients, 1);
+
+    alerts.notify(alert('down', 'nas-01'));
+    alerts.notify(alert('down', 'nas-01')); // the same key, so neither channel repeats it
+
+    await waitFor(() => hook.requests.length === 1 && relay.received.length === 1);
+    await sleep(80);
+    assert.equal(hook.requests.length, 1);
+    assert.equal(relay.received.length, 1, 'one quiet window for both channels');
+
+    const [head] = relay.received[0].message.split('\r\n\r\n');
+    assert.match(head, /Subject: \[Netwatch\] nas-01 is down/);
+    assert.match(head, /To: ops@lab\.test/);
+    assert.match(relay.received[0].message, /nas-01 is not responding/);
+  });
+
+  test('keeps emailing while the webhook is failing', async () => {
+    const hook = await webhook(() => 500);
+    const relay = await mailbox();
+    const alerts = new Alerts({ webhook: hook.url, quietMs: 0, email: emailBlock(relay.port) }, true);
+
+    alerts.notify(alert('down', 'nas-01'));
+    await waitFor(() => hook.requests.length === 3 && relay.received.length === 1);
+
+    assert.equal(alerts.status.email.lastError, null);
+    assert.ok(alerts.status.email.lastDeliveredAt > 0);
+    assert.equal(alerts.status.lastError, 'HTTP 500');
+  });
+
+  test('records an email failure on its own channel', async () => {
+    const relay = await mailbox({ auth: true, authRejects: true });
+    const alerts = new Alerts({ email: emailBlock(relay.port, { user: 'netwatch' }) }, true, {
+      smtpPassword: 'wrong',
+    });
+
+    assert.equal(alerts.enabled, true);
+    assert.equal(alerts.status.configured, false, 'no webhook is set');
+
+    const result = await alerts.sendToEmail(alert());
+    assert.equal(result.ok, false);
+    assert.match(alerts.status.email.lastError, /535/);
+    assert.equal(alerts.status.email.failures, 1);
+    assert.equal(alerts.status.lastError, null, 'the webhook is untouched');
+  });
+
+  test('an address alone is enough to alert, and demo mode still sends nothing', async () => {
+    const relay = await mailbox();
+    const settings = { email: emailBlock(relay.port) };
+
+    assert.equal(new Alerts(settings, false).enabled, false, 'demo mode delivers nothing');
+    assert.equal(new Alerts(settings, true).enabled, true);
+  });
+
   // The dashboard shows this: a webhook that has been failing for a week looks exactly like a
   // webhook with nothing to report unless the last outcome is kept somewhere.
   test('records a failed delivery, and clears it once one gets through', async () => {
     const hook = await webhook((attempt) => (attempt <= 3 ? 500 : 200));
     const alerts = new Alerts({ webhook: hook.url }, true);
 
-    const failed = await alerts.send(alert());
+    const failed = await alerts.sendToWebhook(alert());
     assert.equal(failed.ok, false);
     assert.equal(alerts.status.failures, 1);
     assert.equal(alerts.status.lastError, 'HTTP 500');
     assert.ok(alerts.status.lastErrorAt > 0);
     assert.equal(alerts.status.lastDeliveredAt, null);
 
-    const ok = await alerts.send(alert('up'));
+    const ok = await alerts.sendToWebhook(alert('up'));
     assert.equal(ok.ok, true);
     assert.equal(alerts.status.failures, 0);
     assert.equal(alerts.status.lastError, null);

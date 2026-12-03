@@ -7,6 +7,7 @@ const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
 const { Journal } = require('./lib/journal');
 const { SseHub } = require('./lib/sse');
+const { readEmailSettings } = require('./lib/smtp');
 const { version: VERSION } = require('./package.json');
 
 const ROOT = __dirname;
@@ -23,6 +24,9 @@ const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
 // An env webhook outranks the file, so the dashboard cannot set one while this is in play: it
 // would report success and deliver to the other URL.
 const ENV_WEBHOOK = (process.env.NETWATCH_WEBHOOK || '').trim();
+// The one secret email alerting needs, and the only place it is read from: a password in
+// network.json would be rewritten into every dashboard save and every backup of the file.
+const ENV_SMTP_PASSWORD = process.env.NETWATCH_SMTP_PASSWORD || '';
 const ENV_MODE = (process.env.MODE || '').trim();
 // Loopback is the only bind address the rest of the network cannot reach. Anything else serves
 // host names, addresses and statuses to whoever can route to the port.
@@ -98,6 +102,7 @@ const journal = new Journal(JOURNAL_PATH);
 const monitor = new Monitor(config, journal, {
   webhook: ENV_WEBHOOK || null,
   community: process.env.NETWATCH_SNMP_COMMUNITY || '',
+  smtpPassword: ENV_SMTP_PASSWORD,
 });
 const hub = new SseHub();
 let broadcastTimer = null;
@@ -257,10 +262,18 @@ function configProblems(raw) {
     const alerts = raw.alerts;
     if (typeof alerts !== 'object' || Array.isArray(alerts)) {
       problems.push('"alerts" must be an object');
-    } else if (typeof alerts.webhook === 'string' && alerts.webhook.trim() && !/^https?:\/\//i.test(alerts.webhook.trim())) {
-      problems.push('alerts.webhook must be an http or https URL');
-    } else if (alerts.webhook != null && typeof alerts.webhook !== 'string') {
-      problems.push('alerts.webhook must be an http or https URL');
+    } else {
+      const webhook = alerts.webhook;
+      const badWebhook =
+        typeof webhook === 'string'
+          ? Boolean(webhook.trim()) && !/^https?:\/\//i.test(webhook.trim())
+          : webhook != null;
+      if (badWebhook) problems.push('alerts.webhook must be an http or https URL');
+      if (alerts.email != null) {
+        // Checked against the environment password, because a block that names a user without
+        // one would start a monitor that believes it can sign in.
+        problems.push(...readEmailSettings(alerts.email, ENV_SMTP_PASSWORD).problems);
+      }
     }
   }
 
@@ -1003,7 +1016,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/history') return history(res, url);
     if (url.pathname === '/api/alerts/test' && req.method === 'POST') {
       if (!monitor.alerts.enabled) {
-        return send(res, 400, { error: 'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK' });
+        return send(res, 400, {
+          error: 'Alerts are off — set alerts.webhook or alerts.email in network.json, or NETWATCH_WEBHOOK',
+        });
       }
       const result = await monitor.alerts.test();
       return send(res, result.ok ? 200 : 502, result);
@@ -1162,6 +1177,21 @@ function reloadConfig() {
       changed.push(`mode → ${next.mode}`);
     }
   }
+  // Email goes first: it is its own block, and adopting it before the webhook keeps the
+  // wholesale comparison below from swallowing a change the monitor has not been told about.
+  const nextEmail = (next.alerts || {}).email;
+  if (JSON.stringify(nextEmail || null) !== JSON.stringify((config.alerts || {}).email || null)) {
+    const problem = monitor.configureEmail(nextEmail);
+    if (problem) {
+      console.error(`netwatch: SIGHUP: alerts.email not adopted — ${problem}`);
+    } else {
+      config.alerts = { ...(config.alerts || {}) };
+      if (nextEmail) config.alerts.email = nextEmail;
+      else delete config.alerts.email;
+      changed.push('email alerts');
+    }
+  }
+
   if (!ENV_WEBHOOK && JSON.stringify(next.alerts || null) !== JSON.stringify(config.alerts || null)) {
     const problem = monitor.configureAlerts(next.alerts || {});
     if (problem) {

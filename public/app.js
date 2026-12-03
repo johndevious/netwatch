@@ -987,12 +987,20 @@ function renderNotice(next) {
 
   if (next.mode === 'live' && !alerts.enabled) {
     text =
-      'Alerts are off — press Alerts in the hosts panel (or set alerts.webhook in network.json), or nothing will tell you when a host goes down.';
+      'Alerts are off — press Alerts in the hosts panel (or set alerts.webhook or alerts.email in network.json), or nothing will tell you when a host goes down.';
   } else if (alerts.lastError) {
     const at = alerts.lastErrorAt
       ? ` since ${new Date(alerts.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
       : '';
     text = `Alerts are failing${at} (${alerts.lastError}) — nothing is being delivered. Try a test alert once that is fixed.`;
+    tone = 'bad';
+  } else if (alerts.email && alerts.email.lastError) {
+    // The webhook may still be delivering, so this is a warning about one way out rather than a
+    // notice that nothing is being sent.
+    const at = alerts.email.lastErrorAt
+      ? ` since ${new Date(alerts.email.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
+      : '';
+    text = `Email alerts are failing${at} (${alerts.email.lastError}) — the webhook, if one is set, is still delivering.`;
     tone = 'bad';
   } else if (next.journal && next.journal.lastError) {
     // The checks keep running and the page keeps updating while none of it reaches the disk, so
@@ -1098,9 +1106,17 @@ testButton.addEventListener('click', async () => {
       method: 'POST',
     });
     const payload = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(payload.error || `HTTP ${res.status}`);
+    const channelError = [payload.webhook, payload.email]
+      .filter((result) => result && !result.ok)
+      .map((result) => result.error)
+      .join('; ');
+    if (!res.ok) throw new Error(payload.error || channelError || `HTTP ${res.status}`);
+    const sent = [
+      payload.webhook ? `webhook HTTP ${payload.webhook.status}` : null,
+      payload.email ? 'email sent' : null,
+    ].filter(Boolean);
     testButton.textContent = 'Alert sent ✓';
-    testButton.title = `The webhook answered HTTP ${payload.status}`;
+    testButton.title = sent.length ? `Delivered: ${sent.join(', ')}` : 'Delivered';
   } catch (err) {
     testButton.textContent = 'Alert failed';
     testButton.title = err.message || 'The webhook did not answer';
@@ -1327,15 +1343,22 @@ $('mode-badge').addEventListener('click', () => {
 // this page renders is readable by anything that can reach the port.
 function openAlerts() {
   const alerts = (state && state.alerts) || {};
+  const email = alerts.email || {};
+  const onOff = alerts.enabled ? 'on' : 'off until the mode is live';
+  // The mailbox is configured in the file, so this dialog cannot set it — but it can at least
+  // stop claiming nothing is delivered when an address is doing the work.
+  const byMail = email.configured
+    ? ` Email alerts go to ${email.recipients} address${email.recipients === 1 ? '' : 'es'} set in network.json, and are ${onOff}.`
+    : '';
   $('webhook-input').value = '';
   $('webhook-input').placeholder = alerts.configured
     ? 'a webhook is set — blank keeps it'
     : 'https://ntfy.sh/netwatch';
   $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
   $('alerts-off').hidden = !alerts.configured;
-  $('alerts-state').textContent = alerts.configured
-    ? `A webhook is set. Alerts are ${alerts.enabled ? 'on' : 'off until the mode is live'}.`
-    : 'No webhook is set, so nothing is delivered.';
+  $('alerts-state').textContent = `${
+    alerts.configured ? `A webhook is set — alerts are ${onOff}.` : 'No webhook is set.'
+  }${byMail}`;
   const message = $('alerts-msg');
   message.textContent = '';
   message.className = 'form-msg';

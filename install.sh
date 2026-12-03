@@ -291,6 +291,7 @@ else
 # CONFIG=/opt/netwatch/network.json
 # JOURNAL=/opt/netwatch/netwatch.journal.json
 # NETWATCH_WEBHOOK=https://example.invalid/netwatch
+# NETWATCH_SMTP_PASSWORD=change-me
 # NETWATCH_SNMP_COMMUNITY=public
 #
 # A token makes every change need `Authorization: Bearer <token>`; the dashboard asks for it once
