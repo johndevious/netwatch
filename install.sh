@@ -44,17 +44,38 @@ EOF
 
 # The account install.sh makes is a system user in the service group, homed at APP_DIR, with a
 # nologin shell. SERVICE_USER can also name an account that was on the host before netwatch — a
-# package's user, a human — and deleting that is not clean-up.
+# package's user, a human — and deleting that is not clean-up. kept_reason says which property
+# did not match, so the warning can name it instead of listing the shape and leaving the reader
+# to work out the difference.
+kept_reason=''
 looks_installed() {
-  local entry uid home shell
-  entry=$(getent passwd "$SERVICE_USER" 2>/dev/null) || return 1
+  local entry uid group home shell
+  entry=$(getent passwd "$SERVICE_USER" 2>/dev/null) || {
+    kept_reason='there is no such account'
+    return 1
+  }
   IFS=: read -r _ _ uid _ _ home shell <<< "$entry" || return 1
-  case "$uid" in '' | *[!0-9]*) return 1 ;; esac
-  [ "$uid" -lt 1000 ] || return 1
+  group=$(id -gn "$SERVICE_USER" 2>/dev/null) || group=
+  case "$uid" in '' | *[!0-9]*)
+    kept_reason="uid $uid is not a number"
+    return 1
+    ;;
+  esac
+  if [ "$uid" -ge 1000 ]; then
+    kept_reason="uid $uid is not a system uid"
+    return 1
+  fi
   # A trailing slash is the same directory, and useradd stores APP_DIR as it was written.
-  [ "${home%/}" = "${APP_DIR%/}" ] || return 1
-  [ "$(id -gn "$SERVICE_USER" 2>/dev/null)" = "$SERVICE_GROUP" ] || return 1
+  if [ "${home%/}" != "${APP_DIR%/}" ]; then
+    kept_reason="homed at ${home:-(no home)}, not $APP_DIR"
+    return 1
+  fi
+  if [ "$group" != "$SERVICE_GROUP" ]; then
+    kept_reason="primary group ${group:-(none)}, not $SERVICE_GROUP"
+    return 1
+  fi
   case "$shell" in */nologin | */false) return 0 ;; esac
+  kept_reason="shell ${shell:-(none)} is not a nologin shell"
   return 1
 }
 
@@ -82,10 +103,9 @@ uninstall() {
   # made is removed, though: an account that merely has the same name is someone else's.
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
     if ! looks_installed; then
-      printf 'install: warning: leaving user %s alone — it is not the account this install made (system user, home %s, shell /usr/sbin/nologin, primary group %s)\n' \
-        "$SERVICE_USER" "$APP_DIR" "$SERVICE_GROUP" >&2
-      printf 'install: if it is the account netwatch was installed with, re-run --uninstall with its APP_DIR; otherwise remove it with userdel %s\n' \
-        "$SERVICE_USER" >&2
+      printf 'install: warning: leaving user %s alone — %s\n' "$SERVICE_USER" "$kept_reason" >&2
+      printf 'install: install.sh creates a system user in group %s, homed at %s, with a nologin shell; re-run --uninstall with the APP_DIR it was installed with, or remove this one with userdel %s\n' \
+        "$SERVICE_GROUP" "$APP_DIR" "$SERVICE_USER" >&2
       account_kept=1
     elif reason=$(userdel "$SERVICE_USER" 2>&1); then
       say "removed user $SERVICE_USER"

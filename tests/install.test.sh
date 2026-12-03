@@ -449,7 +449,9 @@ has "K warns when the checkout is older than what runs" "$out" "was running 2.0.
 # made in another directory — uninstall only takes away the account it recognises.
 reset_stub
 rm -rf /srv/nw-rm /etc/nw-rm.env "$UNIT"
-userdel monitor 2>/dev/null || true
+if ! reason=$(userdel monitor 2>&1); then
+  printf 'install test: no leftover monitor account to remove (%s)\n' "$reason" >&2
+fi
 groupdel monitor 2>/dev/null || true
 out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-rm ENV_FILE=/etc/nw-rm.env SERVICE_USER=monitor \
   SERVICE_GROUP=monitor PORT=8088 bash "$copy_ok/install.sh" 2>&1)
@@ -465,10 +467,12 @@ if [ -e /etc/nw-rm.env ]; then bad "L left the settings file behind"; else ok "L
 if [ -e "$UNIT" ]; then bad "L left the unit behind"; else ok "L removed the unit"; fi
 if id -u monitor >/dev/null 2>&1; then
   bad "L left the service user behind"
+  getent passwd monitor >&2
   printf '%s\n' "$out" >&2
 else
   ok "L removed the service user"
 fi
+hasnt "L does not warn about the account it made" "$out" "leaving user monitor alone"
 has "L says it is gone" "$out" "netwatch is uninstalled"
 
 # ---------------------------------------------------------------- M: an account it did not create
