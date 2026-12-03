@@ -186,8 +186,9 @@ The file is ignored by git.
 npm test
 ```
 
-`node:test` runs every `*.test.js` under `tests/`, so there is nothing to install and a new suite needs no registration:
+`node:test` runs every `*.test.js` under `tests/`, so there is nothing to install and a new suite needs no registration. `tests/install.test.sh` is a shell harness and has a CI job of its own:
 
 - `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite.
 - `tests/support.test.js` reads the CI matrix, `engines`, this README and the Dockerfile base and fails when they disagree about which Node lines are supported.
+- `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps and the port the readiness probe waits on are all asserted. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.
 - `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, a fake SNMP agent on UDP for the metrics, error status, objectless and malformed replies, plus the timeout, the retry-once-before-offline rule and the slow threshold. All of it is loopback, so it needs no network access and no privileges.

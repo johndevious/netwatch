@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+#
+# Drives install.sh in a throwaway root, so the things `npm test` cannot reach — the user and
+# group it creates, the unit it renders from the overrides, the config it keeps on an upgrade
+# and the port its readiness probe waits on — are asserted instead of assumed.
+#
+#   bash tests/install.test.sh
+#
+# It re-execs itself under user namespaces: a fake /etc (so groupadd and useradd have somewhere
+# to write), scratch /opt and /srv trees, and its own network namespace, so nothing on the host
+# is touched and the ports it binds cannot collide with a real service. That needs root or
+# unprivileged user namespaces plus unshare, mount and ip; CI runs it under sudo.
+#
+# Two stubs stand in for the parts a namespace cannot provide: systemctl (which starts the
+# server from the unit install.sh just installed, using that unit's WorkingDirectory and PORT)
+# and install, which drops -o/-g because chown to an id outside the user namespace fails with
+# EINVAL. File ownership is asserted nowhere here.
+
+set -uo pipefail
+
+if [ "${NETWATCH_IN_NS:-}" != 1 ]; then
+  for tool in unshare mount ip; do
+    command -v "$tool" > /dev/null 2>&1 || {
+      printf 'install test: %s is needed to build a throwaway root\n' "$tool" >&2
+      exit 2
+    }
+  done
+  NODE=${NODE:-$(command -v node || true)}
+  [ -n "$NODE" ] || { printf 'install test: no node on PATH\n' >&2; exit 2; }
+  export NETWATCH_IN_NS=1 H=${H:-/tmp/netwatch-install-harness} NODE
+  exec unshare -r -m -n --fork bash "$0" "$@"
+fi
+
+REPO=${REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}
+NODE=${NODE:?NODE was not carried into the namespace}
+export NODE_BIN=$NODE
+export STUB=$H/stub
+
+PASS=0
+FAIL=0
+ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$*"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$*"; }
+is() { if [ "$2" = "$3" ]; then ok "$1 = $3"; else bad "$1: expected [$3] got [$2]"; fi; }
+has() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else bad "$1 (missing: $3)"; fi; }
+hasnt() { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1 (present: $3)"; else ok "$1"; fi; }
+line() { if grep -qx -- "$2" "$1"; then ok "$(basename "$1"): $2"; else bad "missing line [$2] in $1"; fi; }
+
+# ---------------------------------------------------------------- throwaway root and PATHs
+
+rm -rf "$H"
+mkdir -p "$H/etc/systemd/system" "$H/etc/default" "$H/opt" "$H/srv" "$STUB" "$H/stub-bin" "$H/bin-ping" "$H/bin-noping"
+
+printf 'root:x:0:0:root:/root:/bin/bash\n' > "$H/etc/passwd"
+printf 'root:x:0:\n' > "$H/etc/group"
+: > "$H/etc/shadow"
+: > "$H/etc/gshadow"
+: > "$H/etc/.pwd.lock"
+printf 'passwd: files\ngroup: files\nshadow: files\n' > "$H/etc/nsswitch.conf"
+cat > "$H/etc/login.defs" <<'EOF'
+SYS_UID_MIN 100
+SYS_UID_MAX 999
+SYS_GID_MIN 100
+SYS_GID_MAX 999
+UID_MIN 1000
+UID_MAX 60000
+GID_MIN 1000
+GID_MAX 60000
+EOF
+cat > "$H/etc/default/useradd" <<'EOF'
+GROUP=100
+HOME=/home
+SHELL=/bin/sh
+SKEL=/etc/skel
+CREATE_MAIL_SPOOL=no
+EOF
+# Without this, /usr/bin/awk and friends are dangling symlinks once /etc is rebound.
+cp -a /etc/alternatives "$H/etc/alternatives" 2>/dev/null || true
+
+cat > "$H/stub-bin/install" <<'EOF'
+#!/usr/bin/env bash
+# chown to an id outside the namespace fails with EINVAL; keep the copy, drop the ownership.
+args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o | -g) shift 2 ;;
+    -o* | -g*) shift ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+exec /usr/bin/install "${args[@]}"
+EOF
+
+cat > "$H/stub-bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+unit=/etc/systemd/system/netwatch.service
+mkdir -p "$STUB"
+stop() { [ -f "$STUB/pid" ] && kill "$(cat "$STUB/pid")" 2>/dev/null; rm -f "$STUB/pid"; }
+case "${1:-}" in
+  restart | start)
+    stop
+    # Everything the server needs comes from the unit, so a unit that disagrees with the
+    # install shows up as a service that never answers.
+    port=$(sed -n 's/^Environment=.*PORT=\([0-9][0-9]*\).*$/\1/p' "$unit")
+    dir=$(sed -n 's/^WorkingDirectory=//p' "$unit")
+    printf '%s\n' "$port" > "$STUB/port"
+    printf 'restart\n' >> "$STUB/restarts"
+    ( cd "$dir" && exec env PORT="$port" "$NODE_BIN" server.js ) > "$STUB/server.out" 2>&1 &
+    echo $! > "$STUB/pid"
+    sleep 0.5
+    exit 0
+    ;;
+  is-active)
+    [ -f "$STUB/pid" ] && kill -0 "$(cat "$STUB/pid")" 2>/dev/null && exit 0
+    exit 3
+    ;;
+  status) echo "stub systemctl: $(wc -l < "$STUB/restarts" 2>/dev/null || echo 0) starts"; exit 0 ;;
+esac
+exit 0
+EOF
+
+cat > "$H/stub-bin/journalctl" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+
+chmod +x "$H/stub-bin/install" "$H/stub-bin/systemctl" "$H/stub-bin/journalctl"
+for dir in "$H/bin-ping" "$H/bin-noping"; do
+  for stub in install systemctl journalctl; do ln -s "$H/stub-bin/$stub" "$dir/$stub"; done
+done
+for dir in "$H/bin-ping" "$H/bin-noping"; do
+  for f in /usr/bin/* /usr/sbin/* /usr/local/bin/*; do
+    base=${f##*/}
+    [ "$base" = ping ] && continue
+    [ -e "$dir/$base" ] && continue
+    ln -s "$f" "$dir/$base"
+  done
+done
+# The only difference between the two PATHs is whether a ping answers `command -v`; install.sh
+# warns on presence alone, and demo mode never runs one, so a stub is enough where the image
+# has no iputils-ping.
+if ping_bin=$(command -v ping 2>/dev/null); then
+  ln -s "$ping_bin" "$H/bin-ping/ping"
+else
+  printf '#!/bin/sh\nexit 0\n' > "$H/bin-ping/ping"
+  chmod +x "$H/bin-ping/ping"
+fi
+
+mount -t tmpfs tmpfs /run
+mkdir -p /run/systemd/system
+mount --bind "$H/etc" /etc
+mount --bind "$H/opt" /opt
+mount --bind "$H/srv" /srv
+ip link set lo up
+
+UNIT=/etc/systemd/system/netwatch.service
+reset_stub() { stop_server; rm -rf "$STUB"; mkdir -p "$STUB"; }
+# Stub scripts live outside $STUB: reset_stub() wipes the state directory between scenarios.
+stop_server() {
+  if [ -f "$STUB/pid" ]; then kill "$(cat "$STUB/pid")" 2>/dev/null; sleep 0.3; fi
+  rm -f "$STUB/pid"
+}
+trap 'stop_server' EXIT
+
+# ---------------------------------------------------------------- A: defaults, no ping
+
+reset_stub
+rm -rf /opt/netwatch /srv/netwatch-alt "$UNIT"
+out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" 2>&1)
+rc=$?
+is "A fresh install with defaults exits" "$rc" 0
+[ -f /opt/netwatch/server.js ] && ok "A app copied to /opt/netwatch" || bad "A app not in /opt/netwatch"
+if diff -q "$REPO/netwatch.service" "$UNIT" > /dev/null; then
+  ok "A default overrides leave the unit byte-for-byte as shipped"
+else
+  bad "A the unit changed under default overrides"
+  diff -u "$REPO/netwatch.service" "$UNIT"
+fi
+has "A warns about the host with no ping" "$out" "gateway"
+is "A started on the default port" "$(cat "$STUB/port")" 3000
+
+# ---------------------------------------------------------------- B: every override set
+
+reset_stub
+rm -rf /opt/netwatch /srv/netwatch-alt "$UNIT"
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/netwatch-alt SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8081 \
+  bash "$REPO/install.sh" 2>&1)
+rc=$?
+is "B install with a custom directory, user and port exits" "$rc" 0
+[ -f /srv/netwatch-alt/server.js ] && ok "B app copied to /srv/netwatch-alt" || bad "B app not in /srv/netwatch-alt"
+[ -e /opt/netwatch ] && bad "B wrote /opt/netwatch anyway" || ok "B left /opt/netwatch alone"
+line "$UNIT" "WorkingDirectory=/srv/netwatch-alt"
+line "$UNIT" "ReadWritePaths=/srv/netwatch-alt"
+line "$UNIT" "User=monitor"
+line "$UNIT" "Group=monitor"
+line "$UNIT" "Environment=HOST=0.0.0.0 PORT=8081"
+has "B server started on the port the unit sets" "$(cat "$STUB/port")" "8081"
+has "B waits for the unit's port, not 3000" "$out" "serving on http://127.0.0.1:8081"
+hasnt "B did not fall through to the failure path" "$out" "did not answer on port"
+has "B warns about ping with a custom directory too" "$out" "gateway"
+has "B reports the config in the custom directory" "$out" "/srv/netwatch-alt/network.json"
+
+# ---------------------------------------------------------------- C: re-run keeps the config
+
+"$NODE" -e '
+  const file = process.argv[1];
+  const config = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  config.title = "MARKER-KEPT";
+  require("node:fs").writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+' /srv/netwatch-alt/network.json
+
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/netwatch-alt SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8081 \
+  bash "$REPO/install.sh" 2>&1)
+rc=$?
+is "C re-run exits" "$rc" 0
+has "C keeps the operator's network.json" "$(cat /srv/netwatch-alt/network.json)" "MARKER-KEPT"
+hasnt "C does not warn when ping is installed" "$out" "no ping on PATH"
+has "C says the group already exists" "$out" "group monitor already exists"
+has "C says the user already exists" "$out" "user monitor already exists"
+is "C restarted the service once per install" "$(grep -c restart "$STUB/restarts")" 2
+line "$UNIT" "WorkingDirectory=/srv/netwatch-alt"
+line "$UNIT" "User=monitor"
+
+# ---------------------------------------------------------------- D: no ping checks, no ping
+
+copy=$H/repo-copy
+rm -rf "$copy"
+cp -a "$REPO" "$copy"
+"$NODE" -e '
+  const file = process.argv[1];
+  const config = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  config.nodes = config.nodes.filter((node) => !node.check || node.check.type !== "ping");
+  require("node:fs").writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+' "$copy/network.json"
+
+reset_stub
+rm -rf /srv/nw-fresh "$UNIT"
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-fresh SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8082 \
+  bash "$copy/install.sh" 2>&1)
+rc=$?
+is "D install from a config with no ping checks exits" "$rc" 0
+hasnt "D stays quiet about ping when nothing needs it" "$out" "no ping on PATH"
+has "D installs on the requested port" "$out" "serving on http://127.0.0.1:8082"
+
+# ---------------------------------------------------------------- E: upgrade warns on the file it runs
+
+reset_stub
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/netwatch-alt SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8081 \
+  bash "$copy/install.sh" 2>&1)
+rc=$?
+is "E upgrade exits" "$rc" 0
+has "E warns about the installed config, not the checkout's" "$out" "gateway"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ]

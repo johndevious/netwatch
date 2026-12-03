@@ -24,6 +24,20 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm test
 
+  install:
+    runs-on: ubuntu-latest
+    # install.sh is the only thing here that runs as root, so it gets its own job. The harness
+    # builds a throwaway root in user, mount and network namespaces — hence sudo — and never
+    # touches the runner's own /etc, /opt or ports.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Run install.sh in a throwaway root
+        run: sudo env "PATH=$PATH" bash tests/install.test.sh
+
   image:
     runs-on: ubuntu-latest
     # The suite never touches the Dockerfile, so the image is built, inspected and

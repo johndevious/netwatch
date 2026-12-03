@@ -1,9 +1,9 @@
 'use strict';
 
-// The supported Node range is claimed in four places — the CI matrix, package.json engines,
-// the README and the Dockerfile base — and nothing else makes them agree. The matrix is the
-// source of truth: it is the only claim that runs code, so a line that leaves it has stopped
-// being tested whatever the other three still say.
+// The supported Node range is claimed in five places — the CI matrix, package.json engines, the
+// README, install.sh's node check and the Dockerfile base — and nothing else makes them agree.
+// The matrix is the source of truth: it is the only claim that runs code, so a line that leaves
+// it has stopped being tested whatever the other four still say.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -32,8 +32,26 @@ function dockerfileTag() {
   return { tag: match[1], major: Number((/^(\d+)/.exec(match[1]) || [])[1]) };
 }
 
+// install.sh refuses to run on anything older than its floor, so its comparison is a fifth claim
+// about the supported range — and the first one an operator meets, because it runs before the
+// app does.
+function installFloor() {
+  const script = read('install.sh');
+  const match = /"\$\{version%%\.\*\}"\s+-ge\s+(\d+)/.exec(script);
+  assert.ok(match, 'no `${version%%.*}` -ge <major> node check found in install.sh');
+  const compared = Number(match[1]);
+  const messages = [...script.matchAll(/needs Node (\d+) or newer/g)].map((entry) => Number(entry[1]));
+  assert.ok(messages.length > 0, 'install.sh never says which Node version it needs');
+  assert.ok(
+    messages.every((major) => major === compared),
+    `install.sh compares against ${compared} but tells the operator "needs Node ` +
+      `${messages.join('/')} or newer"`,
+  );
+  return compared;
+}
+
 describe('the supported Node range is claimed consistently', () => {
-  test('engines and the README agree with the oldest line the matrix tests', () => {
+  test('engines, the README and install.sh agree with the oldest line the matrix tests', () => {
     const floor = Math.min(...matrixVersions());
 
     const { engines } = JSON.parse(read('package.json'));
@@ -52,6 +70,14 @@ describe('the supported Node range is claimed consistently', () => {
       claims.every((major) => major === floor),
       `the README claims Node ${claims.join('/')}+, but the matrix starts at ${floor} — ` +
         'it should not promise a line the suite stopped testing',
+    );
+
+    const installed = installFloor();
+    assert.equal(
+      installed,
+      floor,
+      `install.sh refuses anything older than ${installed}, but the oldest line the matrix ` +
+        `tests is ${floor} — raise its floor or add the untested line back to the matrix`,
     );
   });
 
