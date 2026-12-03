@@ -215,6 +215,26 @@ describe('alerts', () => {
     await waitFor(() => hook.requests.length === 2);
   });
 
+  // A boot that never gets a check done is the same failure on a different clock, and the
+  // baseline has to be the start rather than a completion that never happened.
+  test('alerts on itself when no check has completed since it started', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      { mode: 'live', pollMs: 5000, nodes: [{ id: 'a', name: 'a', kind: 'server', tier: 3 }], alerts: { webhook: hook.url, quietMs: 0 } },
+      null,
+      {},
+    );
+
+    assert.equal(monitor.lastCheckAt, null, 'nothing has completed yet');
+    monitor.startedAt = Date.now() - monitor.blindMs - 5000;
+    monitor.checkBlindness();
+
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'blind');
+    assert.equal(hook.requests[0].body.id, 'netwatch');
+    assert.match(hook.requests[0].body.message, /has completed no check for/);
+  });
+
   // The dashboard shows this: a webhook that has been failing for a week looks exactly like a
   // webhook with nothing to report unless the last outcome is kept somewhere.
   test('records a failed delivery, and clears it once one gets through', async () => {

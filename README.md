@@ -186,7 +186,7 @@ Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offl
 - A failed POST is retried twice with a short backoff (0.5 s, then 1.5 s) before it is logged as lost, so a webhook that is restarting or briefly unreachable does not drop the alert. Checks never wait on delivery: the whole thing is fire-and-forget.
 - `POST /api/alerts/test` — the **Test alert** button on the dashboard — sends a `test` payload and reports what the webhook answered, so you can confirm the setup without unplugging anything. It returns 400 when no webhook is configured.
 - A webhook that keeps failing does not fail silently. After the three attempts the last error and its time stay on record, `GET /api/state` reports them under `alerts` (`enabled`, `lastDeliveredAt`, `lastError`, `lastErrorAt`, `failures`), and the dashboard shows a bar across the top saying nothing is being delivered. One successful delivery — a test alert counts — clears it. An install with no webhook at all says that in the same bar instead.
-- If no check completes for five poll intervals (a minute at the default), netwatch alerts on itself: one `"event": "blind"` message per silent stretch, saying it is running but not watching. That is the failure a restart policy cannot see, because nothing exited.
+- If no check completes for five poll intervals (a minute at the default), netwatch alerts on itself: one `"event": "blind"` message per silent stretch, saying it is running but not watching. That is the failure a restart policy cannot see, because nothing exited. The clock starts at boot too, so a monitor that never finishes a first check raises the same alert instead of looking quiet.
 
 The body:
 
