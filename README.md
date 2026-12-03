@@ -141,9 +141,11 @@ The image builds from this checkout, and every `v*` tag publishes it to GHCR:
 docker build -t netwatch .
 docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
 
-docker pull ghcr.io/johndevious/netwatch:1.1.6
-docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.6
+docker pull ghcr.io/johndevious/netwatch/netwatch:1.1.6
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch/netwatch:1.1.6
 ```
+
+That is the name the publish job derives from the repository (`ghcr.io/$owner/$repo/netwatch`), so a pull of anything else answers 401 too: the path has to match, and the package is private by default — pull with `docker login ghcr.io` until its visibility is changed in the package settings.
 
 `network.json` and the journal live in `/data`, which is a volume: the image seeds it with the demo config on first run, and a container recreated with the same volume comes back with its config, history and mutes instead of starting over. The code is in `/app`. Everything in the environment table is a plain variable, so `docker run -e MODE=live …` works the same way the settings file does.
 
