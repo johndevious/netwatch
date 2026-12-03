@@ -44,6 +44,16 @@ if (process.argv.includes('--version')) {
   return;
 }
 
+// The settings the monitor reads once, when it starts. A reload cannot apply a new value for
+// these, so it compares the file with what this process started on and says when they differ —
+// an env override never shows up as a change the file made.
+const STARTUP_SETTINGS = ['mode', 'pollMs', 'timeoutMs', 'alerts'];
+function settingsOf(source) {
+  const settings = {};
+  for (const key of STARTUP_SETTINGS) settings[key] = JSON.stringify(source[key]);
+  return settings;
+}
+
 let config;
 try {
   config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -51,13 +61,20 @@ try {
   console.error(`Could not read config at ${CONFIG_PATH}: ${err.message}`);
   process.exit(1);
 }
+// JSON.parse returns whatever the file held; everything below assumes an object.
+if (!config || typeof config !== 'object' || Array.isArray(config)) {
+  console.error(`Could not read config at ${CONFIG_PATH}: expected a JSON object`);
+  process.exit(1);
+}
+// Validation and a reload both read the file as written, before the env override and the array
+// fix-up below.
+const configWarnings = configProblems(config);
+const startedWith = settingsOf(config);
+
 const fileMode = config.mode;
 if (process.env.MODE) config.mode = process.env.MODE;
-// Validation sees what the file actually said; the monitor only ever gets an array.
-const fileNodes = config.nodes;
-config.nodes = Array.isArray(fileNodes) ? fileNodes : [];
-
-const configWarnings = configProblems();
+// The monitor only ever gets an array.
+if (!Array.isArray(config.nodes)) config.nodes = [];
 // Not a problem with the file, and not a reason to fail a start: the config works, it is just
 // readable by people who have no business seeing the webhook token in it.
 const secretWarnings = exposedSecrets();
@@ -188,17 +205,22 @@ function exposedSecrets() {
 
 // Everything the file can get wrong, phrased so the fix is obvious. `--check` exits on these;
 // a normal start prints them and keeps running, because a monitor that refuses to start is
-// less useful than one that says what is wrong with the diagram.
-function configProblems() {
+// less useful than one that says what is wrong with the diagram. A reload runs the same checks
+// on the file before adopting any of it.
+function configProblems(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return ['the config must be a JSON object'];
+  }
+
   const problems = [];
-  // Read from the file, not config.nodes, which was replaced with [] when it was not one.
-  if (!Array.isArray(fileNodes)) problems.push('"nodes" must be an array');
-  if (config.mode && config.mode !== 'demo' && config.mode !== 'live') {
-    problems.push(`mode "${config.mode}" must be demo or live`);
+  const nodes = Array.isArray(raw.nodes) ? raw.nodes : [];
+  if (!Array.isArray(raw.nodes)) problems.push('"nodes" must be an array');
+  if (raw.mode && raw.mode !== 'demo' && raw.mode !== 'live') {
+    problems.push(`mode "${raw.mode}" must be demo or live`);
   }
 
   const byId = new Map();
-  for (const node of config.nodes) {
+  for (const node of nodes) {
     if (!node || typeof node !== 'object') {
       problems.push('a node entry is not an object');
       continue;
@@ -859,6 +881,93 @@ server.listen(PORT, HOST, () => {
   console.log(`config: ${CONFIG_PATH} (${config.mode || 'demo'} mode)`);
   console.log(`journal: ${JOURNAL_PATH}`);
 });
+
+// A hand-edited network.json takes effect on SIGHUP: the checks above decide whether it is
+// adopted, and one that fails them is reported while the config in use stays. The monitor holds
+// the node objects its runtimes point at, so surviving nodes are edited where they are rather
+// than replaced — new objects would leave it watching the old names, parents and checks.
+function reloadConfig() {
+  let next;
+  try {
+    next = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  } catch (err) {
+    console.error(`netwatch: SIGHUP: could not read ${CONFIG_PATH}: ${err.message}`);
+    console.error('netwatch: SIGHUP: keeping the config in use');
+    return;
+  }
+
+  const problems = configProblems(next);
+  if (problems.length) {
+    for (const problem of problems) console.error(`netwatch: config: ${problem}`);
+    console.error(`netwatch: SIGHUP: ${CONFIG_PATH} not loaded; keeping the config in use`);
+    return;
+  }
+
+  const wanted = new Map(next.nodes.map((node) => [node.id, node]));
+  const added = [];
+  const removed = [];
+  const changed = [];
+
+  for (const node of config.nodes.slice()) {
+    if (wanted.has(node.id)) continue;
+    config.nodes.splice(config.nodes.indexOf(node), 1);
+    monitor.removeNode(node.id);
+    removed.push(node.name);
+  }
+
+  for (const [id, node] of wanted) {
+    const existing = config.nodes.find((entry) => entry.id === id);
+    if (!existing) {
+      config.nodes.push(node);
+      monitor.addNode(node);
+      added.push(node.name);
+      continue;
+    }
+
+    const before = JSON.stringify(existing);
+    const beforeCheck = JSON.stringify(existing.check || null);
+    // A key the file dropped is gone, not left behind from the copy in memory.
+    for (const key of Object.keys(existing)) {
+      if (!(key in node)) delete existing[key];
+    }
+    Object.assign(existing, node);
+    if (JSON.stringify(existing) === before) continue;
+    changed.push(existing.name);
+
+    if (beforeCheck !== JSON.stringify(existing.check || null)) {
+      if (existing.check) {
+        monitor.updateNode(id, existing.check);
+      } else {
+        // A host that lost its check is a node on the diagram now, not a thing being watched.
+        monitor.removeNode(id);
+        monitor.addNode(existing);
+      }
+    }
+  }
+
+  // The snapshot reads the title from config every time, so it takes effect as it is.
+  if ('title' in next) config.title = next.title;
+  else delete config.title;
+
+  const moved = [];
+  if (added.length) moved.push(`added ${added.join(', ')}`);
+  if (removed.length) moved.push(`removed ${removed.join(', ')}`);
+  if (changed.length) moved.push(`changed ${changed.join(', ')}`);
+  const summary = moved.length ? moved.join(', ') : 'no changes';
+  console.log(`netwatch: SIGHUP: reloaded ${CONFIG_PATH} — ${summary}`);
+
+  const stale = STARTUP_SETTINGS.filter((key) => JSON.stringify(next[key]) !== startedWith[key]);
+  if (stale.length) {
+    console.error(
+      `netwatch: SIGHUP: ${stale.join(', ')} ${stale.length === 1 ? 'is' : 'are'} read at startup — restart the service to apply ${stale.length === 1 ? 'it' : 'them'}`,
+    );
+  }
+
+  monitor.describeChange(`Reloaded ${CONFIG_PATH}: ${summary}`);
+  scheduleBroadcast();
+}
+
+process.on('SIGHUP', reloadConfig);
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {

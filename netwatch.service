@@ -13,6 +13,9 @@ User=netwatch
 Group=netwatch
 WorkingDirectory=/opt/netwatch
 ExecStart=/usr/bin/node server.js
+# A hand-edited network.json is re-read without dropping the service: `systemctl reload netwatch`.
+# A file that fails the same checks `--check` runs is reported and the running config stays.
+ExecReload=/bin/kill -HUP $MAINPID
 # Optional on purpose: the service must still start when an operator has no settings file.
 EnvironmentFile=-/etc/default/netwatch
 # Set by install.sh, which renders this line and then waits for the service on that port; a

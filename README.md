@@ -40,6 +40,8 @@ That guard is about cross-site requests, not about who is allowed in. Setting `N
 
 `network.json` holds the title, mode, poll interval, timeout and the node list. The diagram lays itself out from `tier` and `parent`, so the config is the whole topology. Dashboard edits are written back through `network.json.tmp` and a rename, so an interrupted save swaps in the old file rather than a half-written one — the same way the journal is written.
 
+A hand edit is picked up without dropping the service: `sudo systemctl reload netwatch`, or `kill -HUP <pid>` for a process started some other way. The reload runs the same checks `--check` runs and only adopts the file when they all pass — a file that fails them is reported on stderr and the config in use stays, so a typo cannot take the diagram down. Nodes, their names, parents and checks, and the title reload; `mode`, `pollMs`, `timeoutMs` and `alerts` are read once at startup, so a change to one of those is named on stderr and waits for a restart.
+
 ```json
 {
   "title": "Home Lab",
@@ -232,7 +234,7 @@ npm test
 
 `node:test` runs every `*.test.js` under `tests/`, so there is nothing to install and a new suite needs no registration. `tests/install.test.sh` is a shell harness and has a CI job of its own:
 
-- `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite. The same suite covers the version and alert-status fields on `/api/state`, `/api/history`, the token gate, `--version`, and that an edit keeps the mode `network.json` already had.
+- `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite. The same suite covers the version and alert-status fields on `/api/state`, `/api/history`, the token gate, `--version`, that an edit keeps the mode `network.json` already had, and that SIGHUP adopts a hand-edited config while a file that fails the checks leaves the running one in place.
 - `tests/dashboard.test.js` reads `public/app.js` and `public/index.html` without a browser: the script has to compile, every element id it looks up has to exist in the page, and every `dataset` key it reads has to be one it also writes. It is the only check on the dashboard itself, since nothing in CI loads it.
 - `tests/support.test.js` reads the CI matrix, `engines`, this README and the Dockerfile base and fails when they disagree about which Node lines are supported.
 - `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on, the mode of the settings file and of the config, the version file, the warning about a readable config, the upgrade/downgrade line and `--uninstall` — including an account that was not the one `install.sh` created being left in place — are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.

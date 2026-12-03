@@ -100,6 +100,8 @@ async function startServer(nodes = baseNodes(), env = {}) {
   return {
     base,
     dir,
+    child,
+    log: () => log,
     configPath,
     journalPath,
     readConfig: () => JSON.parse(fs.readFileSync(configPath, 'utf8')),
@@ -159,6 +161,15 @@ function refused(res, status, message) {
   assert.equal(res.body.error, message);
 }
 
+async function waitFor(predicate, log) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error(`condition did not hold:\n${log()}`);
+}
+
 const find = (snapshot, id) => snapshot.nodes.find((node) => node.id === id);
 const fileNode = (server, id) => server.readConfig().nodes.find((node) => node.id === id);
 
@@ -211,6 +222,65 @@ describe('node API', () => {
 
     assert.equal(res.status, 201, res.text);
     assert.equal(fs.statSync(server.configPath).mode & 0o777, 0o600);
+  });
+
+  test('SIGHUP adopts a hand-edited config, and a bad file changes nothing', async () => {
+    const ids = async () => (await api(server, 'GET', '/api/state')).body.nodes.map((node) => node.id);
+    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'db-01']);
+
+    // Edited the way an operator would: one host renamed, one gone, one added, a knob moved.
+    const edited = server.readConfig();
+    edited.pollMs = 900;
+    edited.nodes = edited.nodes.filter((node) => node.id !== 'db-01');
+    const renas = edited.nodes.find((node) => node.id === 'nas-01');
+    renas.name = 'nas-01 renamed';
+    renas.check.host = '10.1.2.3';
+    edited.nodes.push({
+      id: 'cam-01',
+      name: 'cam-01',
+      parent: 'sw',
+      check: { type: 'tcp', host: '127.0.0.1', port: 8080 },
+    });
+    fs.writeFileSync(server.configPath, `${JSON.stringify(edited, null, 2)}\n`);
+
+    server.child.kill('SIGHUP');
+    await waitFor(
+      async () => (await ids()).includes('cam-01') && server.log().includes('pollMs is read at startup'),
+      () => server.log(),
+    );
+
+    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'cam-01']);
+    const state = (await api(server, 'GET', '/api/state')).body;
+    assert.equal(find(state, 'nas-01').name, 'nas-01 renamed');
+    assert.equal(
+      find(state, 'cam-01').monitored,
+      true,
+      'a host added by hand is watched like one added from the dashboard',
+    );
+    assert.equal(find(state, 'nas-01').address, '10.1.2.3');
+    assert.ok(
+      state.events.some((event) => event.message === 'Now checking nas-01 renamed at 10.1.2.3'),
+      'a host re-pointed by hand is re-checked, not left on its old target',
+    );
+
+    // A file that fails the same checks --check runs leaves the running config in place.
+    fs.writeFileSync(
+      server.configPath,
+      JSON.stringify({ nodes: [{ id: 'bad', name: 'bad', check: { type: 'tcp', host: '127.0.0.1', port: 70000 } }] }),
+    );
+    server.child.kill('SIGHUP');
+    await waitFor(() => server.log().includes('not loaded'), () => server.log());
+
+    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'cam-01']);
+    assert.match(server.log(), /port between 1 and 65535/, 'the reason is said out loud');
+    assert.equal(server.child.exitCode, null, 'a rejected reload must not take the service down');
+
+    // And the handler is still there for the fix that follows.
+    const fixed = { ...edited, nodes: edited.nodes.filter((node) => node.id !== 'cam-01') };
+    fs.writeFileSync(server.configPath, `${JSON.stringify(fixed, null, 2)}\n`);
+    server.child.kill('SIGHUP');
+    await waitFor(async () => !(await ids()).includes('cam-01'), () => server.log());
+    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01']);
   });
 
   test('serves history per host, and 404s for one it does not have', async () => {
