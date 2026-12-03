@@ -27,8 +27,13 @@ if [ "${NETWATCH_IN_NS:-}" != 1 ]; then
   done
   NODE=${NODE:-$(command -v node || true)}
   [ -n "$NODE" ] || { printf 'install test: no node on PATH\n' >&2; exit 2; }
+  # -r maps this user to root, which is what makes the fake /etc writable without sudo. As real
+  # root it would map 0 to itself and leave everything owned by another user (the checkout, a
+  # node installed under someone's home) unreachable, so it is only used when it is needed.
+  namespace=(-m -n)
+  [ "$(id -u)" -eq 0 ] || namespace=(-r "${namespace[@]}")
   export NETWATCH_IN_NS=1 H=${H:-/tmp/netwatch-install-harness} NODE
-  exec unshare -r -m -n --fork bash "$0" "$@"
+  exec unshare "${namespace[@]}" --fork bash "$0" "$@"
 fi
 
 REPO=${REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}
