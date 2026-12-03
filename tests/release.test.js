@@ -52,6 +52,18 @@ test('the README pulls the image the publish job pushes', () => {
   assert.equal(pull[1], image, `the publish job pushes ${image}, but the README pulls ${pull[1]}`);
 });
 
+test('the README pulls the version package.json ships', () => {
+  const readme = read('README.md');
+  const version = JSON.parse(read('package.json')).version;
+  const pull = dockerSection(readme).match(/docker pull (ghcr\.io\/[^\s:]+):([^\s`]+)/);
+  assert.ok(pull, 'the Docker section shows a pull with a version');
+  assert.equal(
+    pull[2],
+    version,
+    `the README pulls ${pull[1]}:${pull[2]}, but package.json is ${version}`,
+  );
+});
+
 test('the other images the Docker section names are releases of that same one', () => {
   const readme = read('README.md');
   const image = pushedImage(read('.github/workflows/test.yml'), repository(readme));
