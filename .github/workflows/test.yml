@@ -66,8 +66,35 @@ jobs:
             echo "the tag is $GITHUB_REF_NAME, but package.json says $expected" >&2
             exit 1
           fi
+      # Publishing for a Pi or an ARM NAS needs emulation on this runner, so arm64 is only set
+      # up on a tag, where the multi-arch build happens at all.
+      - uses: docker/setup-qemu-action@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+      - uses: docker/setup-buildx-action@v3
+        if: startsWith(github.ref, 'refs/tags/v')
+      # A branch run only proves the image still builds; nothing is published from it.
       - name: Build the image
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: docker build -t netwatch .
+      # A tag is a release, so the build the version refers to is pullable instead of something
+      # each host has to compile for itself.
+      - name: Publish the image
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          # One tag, two architectures, pushed as an index: an amd64-only manifest is nothing
+          # an ARM host can pull.
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --tag "$image:${GITHUB_REF_NAME}" \
+            --push \
+            .
+          # The checks below run on the amd64 image from that index, pulled back the way a host
+          # would, so what is tested is the build a host pulls and not a second local one.
+          docker pull --platform linux/amd64 "$image:${GITHUB_REF_NAME}"
+          docker tag "$image:${GITHUB_REF_NAME}" netwatch
       # The setcap line is the part a rebuild can silently lose, so it is asserted rather
       # than assumed: the file capability has to be there, and ping has to work with it.
       - name: ping carries cap_net_raw and answers
@@ -95,28 +122,14 @@ jobs:
           echo "api/state never answered"
           docker logs netwatch
           exit 1
-      # The image is tested as amd64 above; publishing it for a Pi or an ARM NAS as well needs
-      # emulation on this runner, so both are only set up on a tag.
-      - uses: docker/setup-qemu-action@v3
-        if: startsWith(github.ref, 'refs/tags/v')
-      - uses: docker/setup-buildx-action@v3
-        if: startsWith(github.ref, 'refs/tags/v')
-      # A tag is a release, so the build the version refers to is pullable instead of
-      # something each host has to compile for itself. Branch runs stop at the checks above.
-      - name: Publish the image
+      # latest moves only once the build it points at has passed the checks above, so a plain
+      # `docker pull` never gets a release that has not run.
+      - name: Point latest at the tested tag
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          # One tag, two architectures, pushed as an index: an amd64-only manifest is nothing
-          # an ARM host can pull, and the two tags have to move together.
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --tag "$image:${GITHUB_REF_NAME}" \
-            --tag "$image:latest" \
-            --push \
-            .
+          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME}"
       # A push proves the bytes reached GHCR, not that a host can fetch them: a package that is
       # private and a name that is wrong both answer 401/403 from outside, so neither can be told
       # from a green publish. Ask the registry anonymously, the way a host would.
