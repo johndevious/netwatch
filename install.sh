@@ -120,6 +120,9 @@ else
 # install.sh creates this file once and never rewrites it, so anything set here survives an
 # upgrade. Uncomment a line to set it.
 #
+# It is created 0640 and owned by root and the service group, so a webhook URL carrying a token
+# stays out of world read.
+#
 # HOST and PORT are not set here: install.sh renders those into the unit and then waits for the
 # service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
 #
@@ -129,7 +132,7 @@ else
 # NETWATCH_WEBHOOK=https://example.invalid/netwatch
 # NETWATCH_SNMP_COMMUNITY=public
 EOF
-  install -D -m 0644 "$env_tmp" "$ENV_FILE"
+  install -D -m 0640 -o root -g "$SERVICE_GROUP" "$env_tmp" "$ENV_FILE"
   rm -f "$env_tmp"
   say "created $ENV_FILE"
 fi
@@ -188,9 +191,17 @@ say "started netwatch.service"
 # probe reads $PORT — the same value that was just rendered into the unit — so moving the
 # service off 3000 does not turn a working install into "did not answer on port 3000".
 for _ in $(seq 1 15); do
-  if systemctl is-active --quiet netwatch.service 2>/dev/null \
-    && "$NODE" -e "fetch('http://127.0.0.1:${PORT}/api/state').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" 2>/dev/null; then
+  # The fetch that proves the service answers also carries the version, so the banner reports
+  # what is actually running rather than what was just copied over it.
+  if serving=$(systemctl is-active --quiet netwatch.service 2>/dev/null \
+    && PORT="$PORT" "$NODE" -e '
+      fetch(`http://127.0.0.1:${process.env.PORT}/api/state`)
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
+        .then((state) => process.stdout.write(String(state.version || "unknown")))
+        .catch(() => process.exit(1));
+    ' 2>/dev/null); then
     printf '\nNetwatch is serving on http://127.0.0.1:%s\n\n' "$PORT"
+    printf '  version  %s\n' "$serving"
     printf '  config   %s/network.json\n' "$APP_DIR"
     printf '  journal  %s/netwatch.journal.json\n' "$APP_DIR"
     printf '  unit     %s\n\n' "$UNIT_FILE"

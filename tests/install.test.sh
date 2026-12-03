@@ -38,6 +38,7 @@ fi
 
 REPO=${REPO:-$(cd -- "$(dirname -- "$0")/.." && pwd)}
 NODE=${NODE:?NODE was not carried into the namespace}
+VERSION=$("$NODE" -e 'process.stdout.write(require(process.argv[1]).version)' "$REPO/package.json")
 export NODE_BIN=$NODE
 export STUB=$H/stub
 
@@ -84,6 +85,9 @@ cp -a /etc/alternatives "$H/etc/alternatives" 2>/dev/null || true
 cat > "$H/stub-bin/install" <<'EOF'
 #!/usr/bin/env bash
 # chown to an id outside the namespace fails with EINVAL; keep the copy, drop the ownership.
+# The arguments are logged first, so what install.sh asked for is still assertable.
+mkdir -p "$STUB"
+printf 'install %s\n' "$*" >> "$STUB/install-args.log"
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -203,7 +207,10 @@ has "A names the host whose ping check failed" "$out" "gateway"
 is "A started on the default port" "$(cat "$STUB/port")" 3000
 line "$UNIT" "EnvironmentFile=-/etc/default/netwatch"
 [ -f /etc/default/netwatch ] && ok "A created the service settings file" || bad "A did not create /etc/default/netwatch"
+is "A creates it 0640" "$(stat -c %a /etc/default/netwatch)" 640
+has "A asks for root and the service group on it" "$(cat "$STUB/install-args.log")" "-m 0640 -o root -g netwatch"
 has "A reports the new settings file" "$out" "created /etc/default/netwatch"
+has "A prints the version the service reports" "$out" "version  $VERSION"
 
 # ---------------------------------------------------------------- B: every override set
 

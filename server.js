@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
 const { Journal } = require('./lib/journal');
+const { version: VERSION } = require('./package.json');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -698,7 +699,9 @@ const server = http.createServer(async (req, res) => {
       if (problem) return send(res, problem.status, { error: problem.error });
     }
 
-    if (url.pathname === '/api/state') return send(res, 200, monitor.snapshot());
+    // The version rides along with the state so a host can say which build it is on: re-running
+    // install.sh is the upgrade path, and this is how you tell what it left behind.
+    if (url.pathname === '/api/state') return send(res, 200, { version: VERSION, ...monitor.snapshot() });
     if (url.pathname === '/api/alerts/test' && req.method === 'POST') {
       if (!monitor.alerts.enabled) {
         return send(res, 400, { error: 'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK' });

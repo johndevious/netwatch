@@ -96,7 +96,9 @@ The image is `node:26-trixie-slim` plus `iputils-ping`, and it runs as the unpri
 
 On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. When the config has `ping` checks it probes them once, live, and warns — without failing — about the ones that do not answer, which is the difference between `ping` being installed and `ping` working: a missing binary, one without `CAP_NET_RAW`, or a host that is simply down. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal.
 
-Settings the unit needs — `MODE`, `CONFIG`, `JOURNAL`, `NETWATCH_WEBHOOK`, `NETWATCH_SNMP_COMMUNITY` — belong in `/etc/default/netwatch`, which the unit reads and `install.sh` creates once and never rewrites, so they survive an upgrade that replaces the unit. `HOST` and `PORT` are deliberately not set there: `install.sh` renders them into the unit and then waits for the service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
+Settings the unit needs — `MODE`, `CONFIG`, `JOURNAL`, `NETWATCH_WEBHOOK`, `NETWATCH_SNMP_COMMUNITY` — belong in `/etc/default/netwatch`, which the unit reads and `install.sh` creates once and never rewrites, so they survive an upgrade that replaces the unit. It is created `0640`, owned by `root` and the service group, because a webhook URL in there can carry a token. `HOST` and `PORT` are deliberately not set there: `install.sh` renders them into the unit and then waits for the service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
+
+The banner `install.sh` prints ends with the version the service reports, and `GET /api/state` carries the same `version` — the one in `package.json`, which matches the `v*` tag that was installed — so `curl -s http://127.0.0.1:3000/api/state` answers "which build is on this host" after an upgrade.
 
 ```bash
 sudo ./install.sh

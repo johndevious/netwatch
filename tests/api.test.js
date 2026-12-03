@@ -170,6 +170,12 @@ describe('node API', () => {
     await server.stop();
   });
 
+  test('reports the version it is running, so a host can say which build it is on', async () => {
+    const res = await api(server, 'GET', '/api/state');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.version, require('../package.json').version);
+  });
+
   describe('add', () => {
     test('adds a monitored host under a parent and tiers it below', async () => {
       const res = await api(server, 'POST', '/api/hosts', {
