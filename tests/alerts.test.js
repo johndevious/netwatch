@@ -130,6 +130,26 @@ describe('alerts', () => {
     );
   });
 
+  test('forgets a quiet window that has passed, and nothing that has not', async () => {
+    const hook = await webhook();
+    const alerts = new Alerts({ webhook: hook.url, quietMs: 100 }, true);
+
+    alerts.notify(alert('down', 'gone-01'));
+    await waitFor(() => hook.requests.length === 1);
+
+    await sleep(110); // gone-01 is past its window, so the next send may drop it
+    alerts.notify(alert('down', 'kept-01'));
+    alerts.notify(alert('down', 'other-01')); // a send that sweeps while kept-01 is still fresh
+    await waitFor(() => hook.requests.length === 3);
+
+    alerts.notify(alert('down', 'kept-01')); // still inside its window: nothing may be delivered
+    await sleep(30);
+    assert.equal(hook.requests.length, 3, 'a fresh entry still suppresses after another key swept');
+    // A host that leaves the config is nobody's to clean up, so the stale key has to go here.
+    assert.equal(alerts.lastSent.has('gone-01:down'), false);
+    assert.equal(alerts.lastSent.has('kept-01:down'), true);
+  });
+
   test('retries a failing webhook and succeeds on the third attempt', async () => {
     const hook = await webhook((attempt) => (attempt < 3 ? 500 : 200));
     const alerts = new Alerts({ webhook: hook.url }, true);
