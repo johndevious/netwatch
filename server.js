@@ -393,6 +393,12 @@ function configProblems(raw) {
           ? Boolean(webhook.trim()) && !/^https?:\/\//i.test(webhook.trim())
           : webhook != null;
       if (badWebhook) problems.push('alerts.webhook must be an http or https URL');
+      if (
+        alerts.degradedMs != null &&
+        (!Number.isInteger(alerts.degradedMs) || alerts.degradedMs < 0 || alerts.degradedMs > 86400000)
+      ) {
+        problems.push('alerts.degradedMs must be a whole number of milliseconds from 0 to 86400000');
+      }
       if (alerts.email != null) {
         // Checked against the environment password, because a block that names a user without
         // one would start a monitor that believes it can sign in.

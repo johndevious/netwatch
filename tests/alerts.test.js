@@ -239,6 +239,67 @@ describe('alerts', () => {
     await waitFor(() => hook.requests.length === 2);
   });
 
+  // A host that answers slowly is the failure nothing else reports: every check still succeeds,
+  // so the row only looks warm, and a link at 400 ms for an afternoon goes unnoticed.
+  test('alerts once when a host stays slow, and again when it recovers', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'nas-01',
+            name: 'nas-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9, slowMs: 100 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, degradedMs: 60 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('nas-01');
+    const slow = { ok: true, latency: 400, error: null, metrics: null };
+    const fast = { ok: true, latency: 20, error: null, metrics: null };
+
+    // Slow, normal, slow again: one good sample starts the stretch over, so nothing is sent and
+    // a link bouncing across slowMs never accumulates its way into a page.
+    monitor.apply(runtime, slow);
+    monitor.apply(runtime, fast);
+    monitor.apply(runtime, slow);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a sample back inside the threshold resets the stretch');
+
+    // Slow on every sample for longer than degradedMs: one message, not one per poll.
+    await sleep(70);
+    monitor.apply(runtime, slow);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    const [sent] = hook.requests;
+    assert.equal(sent.body.event, 'degraded');
+    assert.equal(sent.body.id, 'nas-01');
+    assert.equal(sent.body.status, 'degraded');
+    assert.equal(sent.body.latency, 400);
+    assert.match(sent.body.message, /has been slow for 1 min \(400 ms\)/);
+
+    monitor.apply(runtime, slow);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'a slow host is reported once, not every poll');
+
+    // The way back is worth knowing too, and re-arms the alert for the next stretch.
+    monitor.apply(runtime, fast);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    assert.equal(hook.requests[1].body.event, 'recovered');
+    assert.equal(hook.requests[1].body.status, 'online');
+    assert.match(hook.requests[1].body.message, /responding normally again/);
+  });
+
   // A boot that never gets a check done is the same failure on a different clock, and the
   // baseline has to be the start rather than a completion that never happened.
   test('alerts on itself when no check has completed since it started', async () => {
