@@ -150,6 +150,16 @@ else
   chmod +x "$H/bin-ping/ping"
 fi
 
+# The default APP_DIR lives under /opt, so the scratch tree is bound over /opt — which would
+# hide a node installed there (CI keeps it in /opt/hostedtoolcache). Keep a copy outside it.
+case "$NODE" in
+  /opt/*)
+    cp -- "$NODE" "$H/node"
+    NODE=$H/node
+    export NODE NODE_BIN=$NODE
+    ;;
+esac
+
 mount -t tmpfs tmpfs /run
 mkdir -p /run/systemd/system
 mount --bind "$H/etc" /etc
