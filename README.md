@@ -135,17 +135,17 @@ That stops and disables the service and removes the unit, `/opt/netwatch` — `n
 
 ## Run in Docker
 
-The image builds from this checkout, and every `v*` tag publishes it to GHCR under the repository's own name — here `ghcr.io/johndevious/netwatch`. The next tag is the first release at that name:
+The image builds from this checkout, and every `v*` tag publishes it to GHCR under the repository's own name — here `ghcr.io/johndevious/netwatch`, which `1.1.7` is the first release at:
 
 ```bash
 docker build -t netwatch .
 docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
 
-docker pull ghcr.io/johndevious/netwatch:latest
-docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:latest
+docker pull ghcr.io/johndevious/netwatch:1.1.7
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.7
 ```
 
-`1.1.6` — the newest release so far — went out before that name was fixed, so its image sits one path deeper and stays pullable there: `docker pull ghcr.io/johndevious/netwatch/netwatch:1.1.6`. Either way the package is private by default, so a pull needs `docker login ghcr.io` until its visibility is changed in the package settings; without a login it answers 401 whatever the name.
+`1.1.6` and earlier went out before that name was fixed, so their images sit one path deeper and stay pullable there: `docker pull ghcr.io/johndevious/netwatch/netwatch:1.1.6`. Either way the package is private by default, so a pull needs `docker login ghcr.io` until its visibility is changed in the package settings; without a login it answers 401 whatever the name.
 
 `network.json` and the journal live in `/data`, which is a volume: the image seeds it with the demo config on first run, and a container recreated with the same volume comes back with its config, history and mutes instead of starting over. The code is in `/app`. Everything in the environment table is a plain variable, so `docker run -e MODE=live …` works the same way the settings file does.
 
