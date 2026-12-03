@@ -147,6 +147,8 @@ docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johnde
 
 `1.1.6` and earlier went out before that name was fixed, so their images sit one path deeper and stay pullable there: `docker pull ghcr.io/johndevious/netwatch/netwatch:1.1.6`. Either way the package is private by default, so a pull needs `docker login ghcr.io` until its visibility is changed in the package settings; without a login it answers 401 whatever the name.
 
+A `v*` tag only goes green when the published image pulls anonymously, so the package has to be made public before a release can pass — a push that reached GHCR is not a release a host can pull. A tag now publishes one image for `linux/amd64` and `linux/arm64`, so a Pi or an ARM NAS can pull it too; `1.1.7` and earlier are amd64 only.
+
 `network.json` and the journal live in `/data`, which is a volume: the image seeds it with the demo config on first run, and a container recreated with the same volume comes back with its config, history and mutes instead of starting over. The code is in `/app`. Everything in the environment table is a plain variable, so `docker run -e MODE=live …` works the same way the settings file does.
 
 The container runs as the unprivileged `node` user, with `cap_net_raw` set on the `ping` binary rather than on the process — which is why the image installs `iputils-ping` and `libcap2-bin`.
