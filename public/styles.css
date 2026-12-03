@@ -187,6 +187,7 @@ main {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--line);
@@ -194,6 +195,7 @@ main {
 
 .panel-head h2 {
   margin: 0;
+  white-space: nowrap;
   font-size: 10.5px;
   font-weight: 650;
   letter-spacing: 0.11em;
@@ -207,10 +209,14 @@ main {
   font-family: var(--mono);
 }
 
+/* Three tools and a count no longer fit beside the heading in a 348px column: they wrap into
+   two right-aligned rows rather than breaking each button's label over several lines. */
 .head-tools {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .test-alert {
@@ -222,6 +228,7 @@ main {
   font: inherit;
   font-size: 10.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.15s ease, color 0.15s ease;
 }
