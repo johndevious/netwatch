@@ -9,6 +9,10 @@ User=netwatch
 Group=netwatch
 WorkingDirectory=/opt/netwatch
 ExecStart=/usr/bin/node server.js
+# Optional on purpose: the service must still start when an operator has no settings file.
+EnvironmentFile=-/etc/default/netwatch
+# Set by install.sh, which renders this line and then waits for the service on that port; a
+# HOST or PORT in the file above would be overridden here.
 Environment=HOST=0.0.0.0 PORT=3000
 Restart=on-failure
 RestartSec=5

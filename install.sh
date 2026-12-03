@@ -8,13 +8,14 @@
 # Re-running upgrades the code and restarts the service. An existing network.json and journal
 # are left in place, so an upgrade never resets a monitor that is already configured.
 #
-# APP_DIR, UNIT_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden, for
-# packaging and for tests.
+# APP_DIR, UNIT_FILE, ENV_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden,
+# for packaging and for tests.
 
 set -euo pipefail
 
 APP_DIR=${APP_DIR:-/opt/netwatch}
 UNIT_FILE=${UNIT_FILE:-/etc/systemd/system/netwatch.service}
+ENV_FILE=${ENV_FILE:-/etc/default/netwatch}
 SERVICE_USER=${SERVICE_USER:-netwatch}
 SERVICE_GROUP=${SERVICE_GROUP:-$SERVICE_USER}
 PORT=${PORT:-3000}
@@ -74,19 +75,69 @@ else
   install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC/network.json" "$APP_DIR/"
 fi
 
-# ping checks shell out to `ping`, so a host with one is monitored as offline ("ping command not
-# found") without it. Demo mode never runs them, so this warns rather than fails and the rest of
-# the install still comes up.
-if ! command -v ping >/dev/null 2>&1; then
-  ping_hosts=$("$NODE" -e '
-    const config = JSON.parse(require("fs").readFileSync(0, "utf8"));
-    const hosts = (config.nodes || []).filter((node) => node.check && node.check.type === "ping");
-    if (hosts.length) process.stdout.write(hosts.map((node) => node.name || node.id).join(", "));
-  ' < "$APP_DIR/network.json") || ping_hosts=
-  if [ -n "$ping_hosts" ]; then
-    printf 'install: warning: no ping on PATH, and these hosts use a ping check:\n  %s\n' "$ping_hosts" >&2
-    printf 'install: they report "ping command not found" in live mode until iputils-ping is installed\n' >&2
+# ping is the one check that depends on the host rather than on the config: a missing binary, a
+# ping without CAP_NET_RAW, a busybox build that rejects the timeouts, or a host that is simply
+# down all look identical from `command -v ping`. So the checks themselves are run once, against
+# the config that is about to serve, and a failure is a warning rather than an error — demo mode
+# never runs them, and the rest of the install is still worth having.
+ping_hosts=$("$NODE" -e '
+  const config = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const hosts = (config.nodes || []).filter((node) => node.check && node.check.type === "ping");
+  if (hosts.length) process.stdout.write(`${hosts.map((node) => node.name || node.id).join("\n")}\n`);
+' < "$APP_DIR/network.json") || ping_hosts=
+
+if [ -n "$ping_hosts" ]; then
+  say "probing the ping checks in $APP_DIR/network.json"
+  probe_out=$(CONFIG="$APP_DIR/network.json" "$NODE" server.js --probe 2>&1) || true
+  # The probe reports every host, so the failures are narrowed back to the ping hosts: another
+  # host being down at install time is not what this warning is about.
+  failed=$(printf '%s\n' "$probe_out" | PING_NAMES="$ping_hosts" "$NODE" -e '
+    const names = process.env.PING_NAMES.split("\n").filter(Boolean);
+    const lines = require("node:fs").readFileSync(0, "utf8").split("\n");
+    const failures = lines.filter(
+      (line) => line.startsWith("\u2717") && names.some((name) => line.startsWith(`\u2717 ${name} (`)),
+    );
+    if (failures.length) process.stdout.write(failures.join("\n"));
+  ')
+  if [ -n "$failed" ]; then
+    printf 'install: warning: these ping checks failed when probed live:\n' >&2
+    while IFS= read -r line; do printf '  %s\n' "$line" >&2; done <<< "$failed"
+    printf 'install: they read as offline in live mode until that is fixed\n' >&2
+    command -v ping >/dev/null 2>&1 \
+      || printf 'install: there is no ping on PATH — install iputils-ping or the equivalent\n' >&2
   fi
+fi
+
+# Service settings get a file of their own, which the unit reads before its Environment= lines:
+# mode, config and journal paths, the webhook, the SNMP community. It is created once and never
+# replaced, so an upgrade that rewrites the unit leaves the operator's settings alone.
+if [ -f "$ENV_FILE" ]; then
+  say "keeping the existing $ENV_FILE"
+else
+  env_tmp=$(mktemp)
+  cat > "$env_tmp" <<'EOF'
+# Netwatch service settings, read by netwatch.service before its own Environment= lines.
+# install.sh creates this file once and never rewrites it, so anything set here survives an
+# upgrade. Uncomment a line to set it.
+#
+# HOST and PORT are not set here: install.sh renders those into the unit and then waits for the
+# service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
+#
+# MODE=live
+# CONFIG=/opt/netwatch/network.json
+# JOURNAL=/opt/netwatch/netwatch.journal.json
+# NETWATCH_WEBHOOK=https://example.invalid/netwatch
+# NETWATCH_SNMP_COMMUNITY=public
+EOF
+  install -D -m 0644 "$env_tmp" "$ENV_FILE"
+  rm -f "$env_tmp"
+  say "created $ENV_FILE"
+fi
+
+# A HOST or PORT in that file is overridden by the unit, which would look like the setting being
+# ignored rather than like the two sources disagreeing.
+if grep -qE '^(HOST|PORT)=' "$ENV_FILE" 2>/dev/null; then
+  printf 'install: warning: %s sets HOST or PORT, which the unit overrides — use PORT=… sudo ./install.sh\n' "$ENV_FILE" >&2
 fi
 
 # The unit ships as a working default on its own — the README tells people to copy it by hand —
@@ -95,7 +146,8 @@ fi
 # the install instead of installing a unit pointed at a directory the app is not in.
 say "rendering $UNIT_FILE"
 unit_tmp=$(mktemp)
-if ! APP_DIR="$APP_DIR" SERVICE_USER="$SERVICE_USER" SERVICE_GROUP="$SERVICE_GROUP" PORT="$PORT" \
+if ! APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" SERVICE_USER="$SERVICE_USER" \
+  SERVICE_GROUP="$SERVICE_GROUP" PORT="$PORT" \
   "$NODE" -e '
     const fs = require("node:fs");
     let text = fs.readFileSync(0, "utf8");
@@ -104,6 +156,9 @@ if ! APP_DIR="$APP_DIR" SERVICE_USER="$SERVICE_USER" SERVICE_GROUP="$SERVICE_GRO
       Group: process.env.SERVICE_GROUP,
       WorkingDirectory: process.env.APP_DIR,
       ReadWritePaths: process.env.APP_DIR,
+      // The leading - keeps the unit valid when the file is absent, which is how a custom
+      // ENV_FILE that has not been created yet behaves before this run writes it.
+      EnvironmentFile: `-${process.env.ENV_FILE}`,
     };
     for (const [key, value] of Object.entries(lines)) {
       const line = new RegExp(`^${key}=.*$`, "m");

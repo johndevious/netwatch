@@ -94,7 +94,9 @@ The image is `node:26-trixie-slim` plus `iputils-ping`, and it runs as the unpri
 
 ## Install as a service
 
-On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. If the config has `ping` checks but there is no `ping` on the system, it warns and carries on — those hosts report `ping command not found` in live mode, and demo mode does not run them. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal.
+On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. When the config has `ping` checks it probes them once, live, and warns — without failing — about the ones that do not answer, which is the difference between `ping` being installed and `ping` working: a missing binary, one without `CAP_NET_RAW`, or a host that is simply down. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal.
+
+Settings the unit needs — `MODE`, `CONFIG`, `JOURNAL`, `NETWATCH_WEBHOOK`, `NETWATCH_SNMP_COMMUNITY` — belong in `/etc/default/netwatch`, which the unit reads and `install.sh` creates once and never rewrites, so they survive an upgrade that replaces the unit. `HOST` and `PORT` are deliberately not set there: `install.sh` renders them into the unit and then waits for the service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
 
 ```bash
 sudo ./install.sh

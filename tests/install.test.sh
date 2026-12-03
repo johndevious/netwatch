@@ -103,12 +103,20 @@ stop() { [ -f "$STUB/pid" ] && kill "$(cat "$STUB/pid")" 2>/dev/null; rm -f "$ST
 case "${1:-}" in
   restart | start)
     stop
-    # Everything the server needs comes from the unit, so a unit that disagrees with the
-    # install shows up as a service that never answers.
+    # Everything the server needs comes from the unit — the settings file it reads included —
+    # so a unit that disagrees with the install shows up as a service that never answers.
     port=$(sed -n 's/^Environment=.*PORT=\([0-9][0-9]*\).*$/\1/p' "$unit")
     dir=$(sed -n 's/^WorkingDirectory=//p' "$unit")
+    envfile=$(sed -n 's/^EnvironmentFile=-*//p' "$unit")
     printf '%s\n' "$port" > "$STUB/port"
     printf 'restart\n' >> "$STUB/restarts"
+    : > "$STUB/env"
+    if [ -n "$envfile" ] && [ -f "$envfile" ]; then
+      grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$envfile" >> "$STUB/env" || true
+      set -a
+      . "$envfile" 2>/dev/null || true
+      set +a
+    fi
     ( cd "$dir" && exec env PORT="$port" "$NODE_BIN" server.js ) > "$STUB/server.out" 2>&1 &
     echo $! > "$STUB/pid"
     sleep 0.5
@@ -179,7 +187,7 @@ trap 'stop_server' EXIT
 # ---------------------------------------------------------------- A: defaults, no ping
 
 reset_stub
-rm -rf /opt/netwatch /srv/netwatch-alt "$UNIT"
+rm -rf /opt/netwatch /srv/netwatch-alt "$UNIT" /etc/default/netwatch
 out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" 2>&1)
 rc=$?
 is "A fresh install with defaults exits" "$rc" 0
@@ -190,8 +198,12 @@ else
   bad "A the unit changed under default overrides"
   diff -u "$REPO/netwatch.service" "$UNIT"
 fi
-has "A warns about the host with no ping" "$out" "gateway"
+has "A warns that a ping check failed" "$out" "failed when probed live"
+has "A names the host whose ping check failed" "$out" "gateway"
 is "A started on the default port" "$(cat "$STUB/port")" 3000
+line "$UNIT" "EnvironmentFile=-/etc/default/netwatch"
+[ -f /etc/default/netwatch ] && ok "A created the service settings file" || bad "A did not create /etc/default/netwatch"
+has "A reports the new settings file" "$out" "created /etc/default/netwatch"
 
 # ---------------------------------------------------------------- B: every override set
 
@@ -223,12 +235,16 @@ has "B reports the config in the custom directory" "$out" "/srv/netwatch-alt/net
   require("node:fs").writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
 ' /srv/netwatch-alt/network.json
 
+printf 'NETWATCH_SNMP_COMMUNITY=marker\n' >> /etc/default/netwatch
 out=$(PATH="$H/bin-ping" APP_DIR=/srv/netwatch-alt SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8081 \
   bash "$REPO/install.sh" 2>&1)
 rc=$?
 is "C re-run exits" "$rc" 0
 has "C keeps the operator's network.json" "$(cat /srv/netwatch-alt/network.json)" "MARKER-KEPT"
-hasnt "C does not warn when ping is installed" "$out" "no ping on PATH"
+has "C warns when the ping probe still fails" "$out" "failed when probed live"
+has "C says the settings file is kept" "$out" "keeping the existing /etc/default/netwatch"
+has "C keeps the operator's settings file" "$(cat /etc/default/netwatch)" "NETWATCH_SNMP_COMMUNITY=marker"
+has "C starts the service with those settings" "$(cat "$STUB/env")" "NETWATCH_SNMP_COMMUNITY=marker"
 has "C says the group already exists" "$out" "group monitor already exists"
 has "C says the user already exists" "$out" "user monitor already exists"
 is "C restarted the service once per install" "$(grep -c restart "$STUB/restarts")" 2
@@ -264,6 +280,56 @@ out=$(PATH="$H/bin-noping" APP_DIR=/srv/netwatch-alt SERVICE_USER=monitor SERVIC
 rc=$?
 is "E upgrade exits" "$rc" 0
 has "E warns about the installed config, not the checkout's" "$out" "gateway"
+
+# ---------------------------------------------------------------- F: a ping check that answers
+
+# The warning has to be about the probe's result, not about ping being installed: this copy
+# points its ping check at loopback, so the same real ping that failed above now passes.
+copy_ok=$H/repo-ping-ok
+rm -rf "$copy_ok"
+cp -a "$REPO" "$copy_ok"
+"$NODE" -e '
+  const file = process.argv[1];
+  const config = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  for (const node of config.nodes) {
+    if (node.check && node.check.type === "ping") node.check.host = "127.0.0.1";
+  }
+  require("node:fs").writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+' "$copy_ok/network.json"
+
+reset_stub
+rm -rf /srv/nw-ping-ok "$UNIT" /etc/default/netwatch
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-ping-ok SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8083 \
+  bash "$copy_ok/install.sh" 2>&1)
+rc=$?
+is "F install with a ping check that answers exits" "$rc" 0
+hasnt "F stays quiet when the ping probe passes" "$out" "failed when probed live"
+has "F still reports the new settings file" "$out" "created /etc/default/netwatch"
+line "$UNIT" "EnvironmentFile=-/etc/default/netwatch"
+
+# ---------------------------------------------------------------- G: a settings file of one's own
+
+reset_stub
+rm -rf /srv/nw-env /etc/netwatch "$UNIT"
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-env SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8084 \
+  ENV_FILE=/etc/netwatch/service.env bash "$copy_ok/install.sh" 2>&1)
+rc=$?
+is "G install with a custom settings file exits" "$rc" 0
+line "$UNIT" "EnvironmentFile=-/etc/netwatch/service.env"
+[ -f /etc/netwatch/service.env ] && ok "G created it at the path it was given" || bad "G did not create /etc/netwatch/service.env"
+
+printf 'NETWATCH_WEBHOOK=https://example.invalid/marker\n' >> /etc/netwatch/service.env
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-env SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8084 \
+  ENV_FILE=/etc/netwatch/service.env bash "$copy_ok/install.sh" 2>&1)
+rc=$?
+is "G re-run with that file exits" "$rc" 0
+has "G keeps the operator's settings" "$(cat /etc/netwatch/service.env)" "example.invalid/marker"
+has "G starts the service with them" "$(cat "$STUB/env")" "NETWATCH_WEBHOOK=https://example.invalid/marker"
+
+printf 'PORT=9999\n' >> /etc/netwatch/service.env
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-env SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8084 \
+  ENV_FILE=/etc/netwatch/service.env bash "$copy_ok/install.sh" 2>&1)
+has "G warns that the unit overrides PORT in that file" "$out" "sets HOST or PORT"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
