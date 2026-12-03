@@ -71,7 +71,8 @@ if (!config || typeof config !== 'object' || Array.isArray(config)) {
 const configWarnings = configProblems(config);
 const startedWith = settingsOf(config);
 
-const fileMode = config.mode;
+// The mode a dashboard edit writes back: the one in the file, never the env override.
+let fileMode = config.mode;
 if (process.env.MODE) config.mode = process.env.MODE;
 // The monitor only ever gets an array.
 if (!Array.isArray(config.nodes)) config.nodes = [];
@@ -902,6 +903,10 @@ function reloadConfig() {
     console.error(`netwatch: SIGHUP: ${CONFIG_PATH} not loaded; keeping the config in use`);
     return;
   }
+
+  // The process keeps running on the mode it started with, but the file has moved on: the next
+  // dashboard edit has to write the file's new mode back, not quietly restore the old one.
+  fileMode = next.mode;
 
   const wanted = new Map(next.nodes.map((node) => [node.id, node]));
   const added = [];

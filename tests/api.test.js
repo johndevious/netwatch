@@ -263,6 +263,30 @@ describe('node API', () => {
       'a host re-pointed by hand is re-checked, not left on its old target',
     );
 
+    // A reload cannot switch modes, but the mode it adopts has to survive the next dashboard
+    // edit — otherwise that save quietly restores the mode the file was just edited away from.
+    const live = { ...server.readConfig(), mode: 'live' };
+    fs.writeFileSync(server.configPath, `${JSON.stringify(live, null, 2)}\n`);
+    const reloads = () => (server.log().match(/SIGHUP: reloaded/g) || []).length;
+    server.child.kill('SIGHUP');
+    await waitFor(() => reloads() === 2, () => server.log());
+
+    const added = await api(server, 'POST', '/api/hosts', {
+      name: 'cam-02',
+      address: '127.0.0.1',
+      type: 'ping',
+    });
+    assert.equal(added.status, 201, added.text);
+    assert.equal(server.readConfig().mode, 'live', 'a dashboard edit keeps the mode the file was edited to');
+    assert.equal(
+      (await api(server, 'GET', '/api/state')).body.mode,
+      'demo',
+      'the running mode waits for a restart',
+    );
+
+    // Kept while the file still holds the good config: the bad write below replaces it.
+    const kept = server.readConfig();
+
     // A file that fails the same checks --check runs leaves the running config in place.
     fs.writeFileSync(
       server.configPath,
@@ -271,16 +295,16 @@ describe('node API', () => {
     server.child.kill('SIGHUP');
     await waitFor(() => server.log().includes('not loaded'), () => server.log());
 
-    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'cam-01']);
+    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'cam-01', 'cam-02']);
     assert.match(server.log(), /port between 1 and 65535/, 'the reason is said out loud');
     assert.equal(server.child.exitCode, null, 'a rejected reload must not take the service down');
 
     // And the handler is still there for the fix that follows.
-    const fixed = { ...edited, nodes: edited.nodes.filter((node) => node.id !== 'cam-01') };
+    const fixed = { ...kept, nodes: kept.nodes.filter((node) => node.id !== 'cam-01') };
     fs.writeFileSync(server.configPath, `${JSON.stringify(fixed, null, 2)}\n`);
     server.child.kill('SIGHUP');
     await waitFor(async () => !(await ids()).includes('cam-01'), () => server.log());
-    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01']);
+    assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'cam-02']);
   });
 
   test('serves history per host, and 404s for one it does not have', async () => {

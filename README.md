@@ -40,7 +40,7 @@ That guard is about cross-site requests, not about who is allowed in. Setting `N
 
 `network.json` holds the title, mode, poll interval, timeout and the node list. The diagram lays itself out from `tier` and `parent`, so the config is the whole topology. Dashboard edits are written back through `network.json.tmp` and a rename, so an interrupted save swaps in the old file rather than a half-written one — the same way the journal is written.
 
-A hand edit is picked up without dropping the service: `sudo systemctl reload netwatch`, or `kill -HUP <pid>` for a process started some other way. The reload runs the same checks `--check` runs and only adopts the file when they all pass — a file that fails them is reported on stderr and the config in use stays, so a typo cannot take the diagram down. Nodes, their names, parents and checks, and the title reload; `mode`, `pollMs`, `timeoutMs` and `alerts` are read once at startup, so a change to one of those is named on stderr and waits for a restart.
+A hand edit is picked up without dropping the service: `sudo systemctl reload netwatch`, or `kill -HUP <pid>` for a process started some other way. The reload runs the same checks `--check` runs and only adopts the file when they all pass — a file that fails them is reported on stderr and the config in use stays, so a typo cannot take the diagram down. Nodes, their names, parents and checks, and the title reload; `mode`, `pollMs`, `timeoutMs` and `alerts` are read once at startup, so a change to one of those is named on stderr and waits for a restart. The mode the reloaded file carries is what later dashboard saves write back, so a hand edit is not undone by the next save — the process itself keeps running the mode it started with.
 
 ```json
 {
@@ -141,8 +141,8 @@ The image builds from this checkout, and every `v*` tag publishes it to GHCR:
 docker build -t netwatch .
 docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
 
-docker pull ghcr.io/johndevious/netwatch:1.1.4
-docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.4
+docker pull ghcr.io/johndevious/netwatch:1.1.5
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.5
 ```
 
 `network.json` and the journal live in `/data`, which is a volume: the image seeds it with the demo config on first run, and a container recreated with the same volume comes back with its config, history and mutes instead of starting over. The code is in `/app`. Everything in the environment table is a plain variable, so `docker run -e MODE=live …` works the same way the settings file does.
