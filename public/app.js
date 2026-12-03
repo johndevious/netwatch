@@ -418,7 +418,8 @@ function inlineEditor(node, options) {
   return row;
 }
 
-// Inline editor for one host: check type, address and port.
+// Inline editor for one host: check type, address and port, plus the two fields only a dns
+// check has.
 function editorRow(host) {
   const check = host.check || {};
 
@@ -448,6 +449,19 @@ function editorRow(host) {
   port.value = check.port || '';
   port.setAttribute('aria-label', 'Port');
 
+  const nameserver = document.createElement('input');
+  nameserver.name = 'server';
+  nameserver.placeholder = 'nameserver (optional)';
+  nameserver.value = check.server || '';
+  nameserver.setAttribute('aria-label', 'Nameserver');
+
+  const want = document.createElement('input');
+  want.name = 'expect';
+  want.placeholder = 'must resolve to (optional)';
+  // Only a dns check has a string here; an http one is a hand-written block, not a field.
+  want.value = typeof check.expect === 'string' ? check.expect : '';
+  want.setAttribute('aria-label', 'Expected address');
+
   const parent = document.createElement('select');
   parent.name = 'parent';
   parent.setAttribute('aria-label', 'Attach to');
@@ -458,6 +472,8 @@ function editorRow(host) {
     port.hidden = !needsPort(type.value);
     port.required = type.value === 'tcp';
     port.placeholder = type.value === 'snmp' ? '161' : '22';
+    nameserver.hidden = type.value !== 'dns';
+    want.hidden = type.value !== 'dns';
     address.placeholder = type.value === 'http' ? 'https://192.168.1.21/health' : '192.168.1.21';
   };
   sync();
@@ -465,14 +481,21 @@ function editorRow(host) {
 
   return inlineEditor(host, {
     rowClass: 'host-row editing',
-    fields: [type, address, port, parent],
+    fields: [type, address, port, nameserver, want, parent],
     body: () => ({
       type: type.value,
       address: address.value.trim(),
       port: needsPort(type.value) ? port.value : undefined,
       parent: parent.value || null,
+      // A dns check names its own resolver; an empty one is sent as it is, which clears it.
+      server: type.value === 'dns' ? nameserver.value.trim() : undefined,
       // A hand-written expect block survives an edit made in the dashboard.
-      expect: type.value === 'http' ? check.expect || undefined : undefined,
+      expect:
+        type.value === 'http'
+          ? check.expect || undefined
+          : type.value === 'dns'
+            ? want.value.trim()
+            : undefined,
     }),
     errorText: 'Could not update host',
     cancel: () => {

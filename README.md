@@ -90,7 +90,7 @@ A `dns` check asks a nameserver for a name, which is the failure a `tcp` check o
 { "type": "dns", "host": "nas.lan", "server": "192.168.1.5", "expect": "192.168.1.20" }
 ```
 
-Neither `server` nor `expect` has a field in the dashboard: they are hand edits, and saving a change to the host there keeps both, exactly as it keeps a hand-written `http` block. Turning the check into another type is the one edit that drops them.
+Both have a field in the dashboard's dns editor — the nameserver it asks, and the address it must resolve to — and both are optional there: leaving one empty is how you take it off the check. Turning the check into another type drops them.
 
 Without `server` the host's own resolver is asked, which is what the dashboard's **DNS lookup** type adds. A check that has to name its resolver is a hand edit, and reloads like any other.
 

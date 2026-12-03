@@ -676,7 +676,7 @@ describe('node API', () => {
       assert.equal(check.host, '10.0.0.10');
     });
 
-    test('keeps a dns nameserver and expected answer when the editor changes the address', async () => {
+    test('keeps a dns nameserver and expected answer the caller does not mention', async () => {
       const added = await api(server, 'POST', '/api/hosts', {
         name: 'dns-01',
         type: 'dns',
@@ -694,11 +694,22 @@ describe('node API', () => {
         expect: '192.168.1.20',
       });
 
-      // The editor sends the fields it shows and no others. Neither of these two has a field, so
-      // an edit made in the dashboard has to keep what the file already says.
+      // The state the editor fills its fields from carries both, including the nameserver.
+      const state = await api(server, 'GET', '/api/state');
+      assert.deepEqual(find(state.body, 'dns-01').check, {
+        type: 'dns',
+        address: 'nas.lan',
+        port: null,
+        expect: '192.168.1.20',
+        server: '192.168.1.1',
+      });
+
+      // A caller that leaves either out keeps what the file already says, so a payload from an
+      // older dashboard cannot wipe a hand edit.
       const res = await api(server, 'PATCH', '/api/nodes/dns-01', { type: 'dns', address: 'nas2.lan', parent: 'sw' });
       assert.equal(res.status, 200, res.text);
       assert.equal(find(res.body, 'dns-01').check.expect, '192.168.1.20');
+      assert.equal(find(res.body, 'dns-01').check.server, '192.168.1.1');
       assert.deepEqual(fileNode(server, 'dns-01').check, {
         type: 'dns',
         host: 'nas2.lan',
@@ -706,12 +717,68 @@ describe('node API', () => {
         server: '192.168.1.1',
         expect: '192.168.1.20',
       });
+    });
 
-      // Turning it into another check is the edit that does drop them: none of the others can
-      // carry a nameserver or an expected address.
-      const switched = await api(server, 'PATCH', '/api/nodes/dns-01', { type: 'tcp', address: '192.168.1.20', port: 443 });
+    test('edits and clears a dns nameserver and expected answer', async () => {
+      await api(server, 'POST', '/api/hosts', {
+        name: 'dns-02',
+        type: 'dns',
+        address: 'nas.lan',
+        server: '192.168.1.1',
+        expect: '192.168.1.20',
+        parent: 'sw',
+      });
+
+      // What the editor sends once its two dns fields have something in them.
+      const edited = await api(server, 'PATCH', '/api/nodes/dns-02', {
+        type: 'dns',
+        address: 'nas.lan',
+        server: '192.168.1.53',
+        expect: '192.168.1.30',
+        parent: 'sw',
+      });
+      assert.equal(edited.status, 200, edited.text);
+      assert.deepEqual(find(edited.body, 'dns-02').check, {
+        type: 'dns',
+        address: 'nas.lan',
+        port: null,
+        expect: '192.168.1.30',
+        server: '192.168.1.53',
+      });
+      assert.deepEqual(fileNode(server, 'dns-02').check, {
+        type: 'dns',
+        host: 'nas.lan',
+        slowMs: 100,
+        server: '192.168.1.53',
+        expect: '192.168.1.30',
+      });
+
+      // Emptying a field is how the editor removes it, so an empty string cannot mean "keep".
+      const cleared = await api(server, 'PATCH', '/api/nodes/dns-02', {
+        type: 'dns',
+        address: 'nas.lan',
+        server: '',
+        expect: '',
+        parent: 'sw',
+      });
+      assert.equal(cleared.status, 200, cleared.text);
+      assert.deepEqual(fileNode(server, 'dns-02').check, { type: 'dns', host: 'nas.lan', slowMs: 100 });
+    });
+
+    test('drops a dns nameserver and expected answer when the check becomes another type', async () => {
+      await api(server, 'POST', '/api/hosts', {
+        name: 'dns-03',
+        type: 'dns',
+        address: 'nas.lan',
+        server: '192.168.1.1',
+        expect: '192.168.1.20',
+        parent: 'sw',
+      });
+
+      // No other check can carry either, so keeping them would fail the config check.
+      const switched = await api(server, 'PATCH', '/api/nodes/dns-03', { type: 'tcp', address: '192.168.1.20', port: 443 });
       assert.equal(switched.status, 200, switched.text);
-      assert.deepEqual(fileNode(server, 'dns-01').check, { type: 'tcp', host: '192.168.1.20', port: 443, slowMs: 120 });
+      assert.deepEqual(fileNode(server, 'dns-03').check, { type: 'tcp', host: '192.168.1.20', port: 443, slowMs: 120 });
     });
 
     test('refuses a dns nameserver or answer it cannot use', async () => {

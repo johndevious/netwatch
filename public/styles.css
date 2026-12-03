@@ -844,6 +844,12 @@ dialog.confirm::backdrop {
   width: 74px;
 }
 
+/* The two dns-only fields appear and disappear with the type, so they stay compact. */
+.host-edit-form input[name="server"],
+.host-edit-form input[name="expect"] {
+  width: 150px;
+}
+
 .host-edit-form input:focus,
 .host-edit-form select:focus {
   outline: none;
