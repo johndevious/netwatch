@@ -130,20 +130,19 @@ const GROUP_GAP = 48;
 // How far the vertical connector sits left of the block it feeds.
 const TRUNK_INSET = 16;
 
-// How many cards wide one parent's block may be. A single switch with six hosts is three rows of
-// two rather than one line of six; several parents in a tier get narrower blocks so the tier does
-// not just start growing sideways again.
-function columnsFor(cards, groups) {
+// How many cards wide one parent's block may be, given how wide the panel has room for. Several
+// parents in a tier get narrower blocks so the tier does not just grow sideways again.
+function columnsFor(cards, groups, cap) {
   if (cards <= 1) return 1;
-  if (groups === 1) return Math.min(3, cards);
-  if (groups === 2) return 2;
+  if (groups === 1) return Math.min(cap, cards);
+  if (groups === 2) return Math.min(2, cap, cards);
   return 1;
 }
 
 // Cards are grouped by the node they hang under and wrapped into rows, so the picture stays a
 // block of readable cards instead of a row that keeps getting wider. Each card remembers the x
 // of the connector that feeds its block, which is what the links are routed along.
-function computeLayout(nodes) {
+function computeLayout(nodes, cap = 3) {
   const tiers = [...new Set(nodes.map(tierOf))].sort((a, b) => a - b);
   const plans = tiers.map((tier) => {
     const inTier = nodes
@@ -159,7 +158,7 @@ function computeLayout(nodes) {
       byParent.get(key).push(node);
     }
     return [...byParent.values()].map((cards) => {
-      const cols = columnsFor(cards.length, byParent.size);
+      const cols = columnsFor(cards.length, byParent.size, cap);
       return { cards, cols, width: cols * CARD_W + (cols - 1) * GAP_X };
     });
   });
@@ -199,6 +198,28 @@ function computeLayout(nodes) {
   }
 
   return { width, height: y - TIER_GAP + PAD, pos };
+}
+
+// The diagram is drawn to fit the panel it sits in, so the widest useful grid depends on how much
+// room there is: a wide window fits more cards per row without shrinking them, and a narrow one
+// wraps sooner. The score asks for the cards as large as the panel allows, and for a block that
+// uses the width it was given rather than floating in the middle of it.
+function chooseLayout(nodes, box) {
+  const wide = Math.max(1, box.width);
+  const tall = Math.max(1, box.height);
+  const options = [2, 3, 4, 5, 6].map((cap) => {
+    const layout = computeLayout(nodes, cap);
+    const scale = Math.min(wide / layout.width, tall / layout.height);
+    // How much of the panel the block spans once scaled, capped so a layout wider than the panel
+    // is not rewarded for it.
+    return { layout, scale, used: Math.min(1, (layout.width * scale) / wide) };
+  });
+  // An extra card per row has to make the cards meaningfully bigger to be worth the extra row;
+  // when it only ties, the wider grid wins, which is what keeps the picture filling the panel.
+  const best = Math.max(...options.map((option) => option.scale));
+  const keep = options.filter((option) => option.scale >= best * 0.98);
+  keep.sort((a, b) => b.used - a.used || b.scale - a.scale);
+  return keep[0].layout;
 }
 
 // One segment of a bus: neutral, since it carries several hosts at once.
@@ -274,7 +295,12 @@ function buildCard(node, pos) {
 }
 
 function buildDiagram(next) {
-  const layout = computeLayout(next.nodes);
+  const wrap = svg.parentElement;
+  const box = {
+    width: wrap ? wrap.clientWidth : 1024,
+    height: wrap ? wrap.clientHeight : 700,
+  };
+  const layout = chooseLayout(next.nodes, box);
   svg.setAttribute('viewBox', `0 0 ${layout.width} ${layout.height}`);
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   svg.textContent = '';
@@ -1072,12 +1098,19 @@ function renderEvents(next) {
 function apply(next) {
   state = next;
 
-  const sig = next.nodes
-    .map(
-      (node) =>
-        `${node.id}|${node.tier}|${node.parent || ''}|${node.name}|${node.kind}|${node.detail}|${node.address}|${node.monitored}`,
-    )
-    .join(';');
+  // The panel's size is part of the signature: the grid is chosen to fit it, so a window that was
+  // widened or narrowed gets the layout that suits it on the next frame rather than a resize away.
+  const wrap = svg.parentElement;
+  const box = wrap ? `${Math.round(wrap.clientWidth)}x${Math.round(wrap.clientHeight)}` : '';
+  const sig = [
+    box,
+    next.nodes
+      .map(
+        (node) =>
+          `${node.id}|${node.tier}|${node.parent || ''}|${node.name}|${node.kind}|${node.detail}|${node.address}|${node.monitored}`,
+      )
+      .join(';'),
+  ].join('#');
 
   if (sig !== structureSig) {
     structureSig = sig;
