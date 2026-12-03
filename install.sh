@@ -8,8 +8,8 @@
 # Re-running upgrades the code and restarts the service. An existing network.json and journal
 # are left in place, so an upgrade never resets a monitor that is already configured.
 #
-# APP_DIR, UNIT_FILE, SERVICE_USER, SERVICE_GROUP and NODE can be overridden, for packaging
-# and for tests.
+# APP_DIR, UNIT_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden, for
+# packaging and for tests.
 
 set -euo pipefail
 
@@ -17,6 +17,7 @@ APP_DIR=${APP_DIR:-/opt/netwatch}
 UNIT_FILE=${UNIT_FILE:-/etc/systemd/system/netwatch.service}
 SERVICE_USER=${SERVICE_USER:-netwatch}
 SERVICE_GROUP=${SERVICE_GROUP:-$SERVICE_USER}
+PORT=${PORT:-3000}
 NODE=${NODE:-/usr/bin/node}
 
 say() { printf '==> %s\n' "$*"; }
@@ -88,7 +89,38 @@ if ! command -v ping >/dev/null 2>&1; then
   fi
 fi
 
-install -m 0644 "$SRC/netwatch.service" "$UNIT_FILE"
+# The unit ships as a working default on its own — the README tells people to copy it by hand —
+# so the overrides above are applied to it here rather than living in it as placeholders: each
+# value replaces the default already on its line, and a template that has lost that line fails
+# the install instead of installing a unit pointed at a directory the app is not in.
+say "rendering $UNIT_FILE"
+unit_tmp=$(mktemp)
+if ! APP_DIR="$APP_DIR" SERVICE_USER="$SERVICE_USER" SERVICE_GROUP="$SERVICE_GROUP" PORT="$PORT" \
+  "$NODE" -e '
+    const fs = require("node:fs");
+    let text = fs.readFileSync(0, "utf8");
+    const lines = {
+      User: process.env.SERVICE_USER,
+      Group: process.env.SERVICE_GROUP,
+      WorkingDirectory: process.env.APP_DIR,
+      ReadWritePaths: process.env.APP_DIR,
+    };
+    for (const [key, value] of Object.entries(lines)) {
+      const line = new RegExp(`^${key}=.*$`, "m");
+      if (!line.test(text)) throw new Error(`netwatch.service has no ${key}= line`);
+      text = text.replace(line, () => `${key}=${value}`);
+    }
+    const port = /^(Environment=.*\bPORT=)\d+$/m;
+    if (!port.test(text)) throw new Error("netwatch.service sets no PORT= in its Environment=");
+    text = text.replace(port, (_, head) => `${head}${process.env.PORT}`);
+    process.stdout.write(text);
+  ' < "$SRC/netwatch.service" > "$unit_tmp"
+then
+  rm -f "$unit_tmp"
+  die "could not render netwatch.service"
+fi
+install -m 0644 "$unit_tmp" "$UNIT_FILE"
+rm -f "$unit_tmp"
 say "installed $UNIT_FILE"
 
 systemctl daemon-reload
@@ -97,8 +129,9 @@ systemctl restart netwatch.service
 say "started netwatch.service"
 
 # Started is not the same as serving: the unit has to be active and the API has to answer on
-# the port the unit sets, so a port already held by something else cannot pass the check.
-PORT=3000
+# the port the unit sets, so a port already held by something else cannot pass the check. The
+# probe reads $PORT — the same value that was just rendered into the unit — so moving the
+# service off 3000 does not turn a working install into "did not answer on port 3000".
 for _ in $(seq 1 15); do
   if systemctl is-active --quiet netwatch.service 2>/dev/null \
     && "$NODE" -e "fetch('http://127.0.0.1:${PORT}/api/state').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" 2>/dev/null; then
