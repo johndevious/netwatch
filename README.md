@@ -12,7 +12,7 @@ node server.js
 
 Then open <http://localhost:3000>. The page receives state over SSE, so it updates without a reload.
 
-`node server.js --check` validates `network.json` — ids, names, kinds, parents, cycles and check targets — and exits non-zero with every problem it finds, without starting a server. A normal start prints the same problems on stderr and keeps running.
+`node server.js --check` validates `network.json` — ids, names, kinds, parents, cycles and check targets — and exits non-zero with every problem it finds, without starting a server. A normal start prints the same problems on stderr and keeps running. It also warns when the file holds a webhook URL or an SNMP community that others can read; `NETWATCH_CONFIG_TEMPLATE=1` says the file is a template that is not in use yet, which is how `install.sh` checks the copy it is about to install `0640` (the installed copy is the one whose mode is reported).
 
 `node server.js --probe` runs every configured check once, live, and prints one line per host — the answer and latency, or the error — then exits non-zero if any host failed. It opens no port and sends no alerts, so it answers "did I point this at the right thing" before a daemon exists.
 
@@ -30,6 +30,7 @@ Environment overrides:
 | `NETWATCH_WEBHOOK` | config `alerts.webhook` | Webhook override, so the URL can stay out of the file |
 | `NETWATCH_SNMP_COMMUNITY` | `public` | Default community for SNMP checks that do not set one |
 | `NETWATCH_TOKEN` | — | When set, changes must send `Authorization: Bearer <token>`; reads stay open |
+| `NETWATCH_CONFIG_TEMPLATE` | — | `1` says this config is a template, not one in use: `--check` skips the world-readable warning for it |
 
 Every change — add, edit, move, remove, mute, test alert — has to send `content-type: application/json`, and a change whose `Origin` names another site is refused with 403. That stops a page on some other site from rewiring the monitor through a form post. Reads stay open: `GET /api/state`, the event stream and the dashboard files need nothing.
 
@@ -128,7 +129,7 @@ Removing it is the same script:
 sudo ./install.sh --uninstall
 ```
 
-That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the `netwatch` user and group — forced, with a line saying so, if something still holds that uid after the service stops. Copy the config out first if it took you a while to write.
+That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the account `install.sh` created, forced with a line saying so if something still holds that uid after the service stops. The account it removes is the one it makes: a system user with `APP_DIR` as its home, a nologin shell and the service group — so uninstall with the same `APP_DIR` you installed with. Point `SERVICE_USER` at an account that was on the host before netwatch and it is left alone, with a warning naming what it expected and the `userdel` to run yourself, because that account was not this script's to delete. Copy the config out first if it took you a while to write.
 
 ## Run in Docker
 
@@ -233,5 +234,5 @@ npm test
 
 - `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite. The same suite covers the version and alert-status fields on `/api/state`, `/api/history`, the token gate, `--version`, and that an edit keeps the mode `network.json` already had.
 - `tests/support.test.js` reads the CI matrix, `engines`, this README and the Dockerfile base and fails when they disagree about which Node lines are supported.
-- `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on, the mode of the settings file and of the config, the version file, the warning about a readable config, the upgrade/downgrade line and `--uninstall` are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.
+- `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on, the mode of the settings file and of the config, the version file, the warning about a readable config, the upgrade/downgrade line and `--uninstall` — including an account that was not the one `install.sh` created being left in place — are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.
 - `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, a fake SNMP agent on UDP for the metrics, error status, objectless and malformed replies, plus the timeout, the retry-once-before-offline rule and the slow threshold. All of it is loopback, so it needs no network access and no privileges.

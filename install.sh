@@ -34,15 +34,35 @@ Installs Netwatch as a systemd service, or upgrades the one that is already here
 keeps network.json, the journal and the service settings file.
 
   --uninstall  stop and disable the service, and remove the unit, the app directory (including
-               network.json and the journal), the settings file and the netwatch user
+               network.json and the journal), the settings file and the account this script
+               created; an account that only shares its name is reported and left alone
 
 APP_DIR, UNIT_FILE, ENV_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden for
 packaging, and to point --uninstall at a non-default install.
 EOF
 }
 
+# The account install.sh makes is a system user in the service group, homed at APP_DIR, with a
+# nologin shell. SERVICE_USER can also name an account that was on the host before netwatch — a
+# package's user, a human — and deleting that is not clean-up.
+looks_installed() {
+  local entry uid gid home shell group_line group_gid
+  entry=$(getent passwd "$SERVICE_USER" 2>/dev/null) || return 1
+  IFS=: read -r _ _ uid gid _ home shell <<< "$entry" || return 1
+  case "$uid" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$uid" -lt 1000 ] || return 1
+  [ "$home" = "$APP_DIR" ] || return 1
+  group_line=$(getent group "$SERVICE_GROUP" 2>/dev/null) || return 1
+  IFS=: read -r _ _ group_gid _ <<< "$group_line" || return 1
+  [ "$gid" = "$group_gid" ] || return 1
+  case "$shell" in */nologin | */false) return 0 ;; esac
+  return 1
+}
+
 uninstall() {
   [ "$(id -u)" -eq 0 ] || die "needs root: sudo ./install.sh --uninstall"
+
+  account_kept=
 
   if [ -f "$UNIT_FILE" ]; then
     systemctl disable --now netwatch.service >/dev/null 2>&1 || true
@@ -59,9 +79,16 @@ uninstall() {
     say "removed $ENV_FILE"
   fi
   # A leftover nologin account is exactly what someone cleaning up by hand forgets, and it is
-  # the half of this that leaves a trace in /etc/passwd years later.
+  # the half of this that leaves a trace in /etc/passwd years later. Only the account this script
+  # made is removed, though: an account that merely has the same name is someone else's.
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
-    if reason=$(userdel "$SERVICE_USER" 2>&1); then
+    if ! looks_installed; then
+      printf 'install: warning: not removing user %s — it is not the account install.sh creates\n' \
+        "$SERVICE_USER" >&2
+      printf 'install: that account would be a system user with home %s, shell /usr/sbin/nologin and group %s; userdel it yourself if it is\n' \
+        "$APP_DIR" "$SERVICE_GROUP" >&2
+      account_kept=1
+    elif reason=$(userdel "$SERVICE_USER" 2>&1); then
       say "removed user $SERVICE_USER"
     # The service is stopped by now, but something can still hold the uid: a stray process that
     # outlived it, or an id that was already in use on this host when the account was made.
@@ -73,7 +100,9 @@ uninstall() {
         "$SERVICE_USER" "${reason:-userdel failed}" >&2
     fi
   fi
-  if getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+  # The group goes with that account. Taking it away while an account still uses it fails anyway,
+  # and it is not this script's group when the account was not its to remove.
+  if [ -z "$account_kept" ] && getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
     groupdel "$SERVICE_GROUP" 2>/dev/null || true
   fi
   say "netwatch is uninstalled"
@@ -113,7 +142,11 @@ version=$("$NODE" -p 'process.versions.node')
 [ "${version%%.*}" -ge 22 ] || die "$NODE is $version; Netwatch needs Node 22 or newer"
 
 say "checking $SRC/network.json"
-"$NODE" server.js --check >/dev/null || die "network.json failed its check — run node server.js --check to see why"
+# This is the template that gets installed, not a config anything is serving yet: it is copied
+# 0640 below and the installed copy is the one checked for exposure. Saying so is what keeps the
+# check quiet about it, rather than a warning that guesses from the file's path.
+NETWATCH_CONFIG_TEMPLATE=1 "$NODE" server.js --check >/dev/null \
+  || die "network.json failed its check — run node server.js --check to see why"
 
 # The unit sets User= and Group= explicitly, so both have to exist — a system useradd does not
 # create a matching group on every distro, and without it `install -g` and the unit's Group= fail.

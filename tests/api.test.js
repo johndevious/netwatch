@@ -133,7 +133,7 @@ async function api(server, method, pathname, body, extra = {}) {
 }
 
 // --check and --probe both read a file and exit, so they share one synchronous spawn.
-function runCli(nodes, flag, settings = {}) {
+function runCli(nodes, flag, settings = {}, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-cli-'));
   const configPath = path.join(dir, 'network.json');
   fs.writeFileSync(
@@ -142,7 +142,7 @@ function runCli(nodes, flag, settings = {}) {
   );
   try {
     return spawnSync(process.execPath, [SERVER, flag], {
-      env: { ...process.env, CONFIG: configPath },
+      env: { ...process.env, CONFIG: configPath, ...env },
       encoding: 'utf8',
       // A CLI that lingers would block this process for good; cap it so it fails instead.
       timeout: 15000,
@@ -261,6 +261,23 @@ describe('node API', () => {
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stderr, /can be read by others/);
     assert.match(res.stderr, /alerts\.webhook/);
+  });
+
+  test('--check stays quiet about a file the caller says is a template, not a config in use', () => {
+    // install.sh checks the checkout before installing it, and the copy it installs 0640 is the
+    // one that matters, so it says so instead of the warning inferring anything from the path.
+    const nodes = [{ id: 'a', name: 'a', kind: 'server', tier: 3 }];
+    const settings = { alerts: { webhook: 'https://example.invalid/hook' } };
+    const template = runCli(nodes, '--check', settings, { NETWATCH_CONFIG_TEMPLATE: '1' });
+    assert.equal(template.status, 0, template.stderr);
+    assert.doesNotMatch(template.stderr, /can be read by others/);
+    assert.match(template.stdout, /ok, 1 node/);
+
+    // Only the explicit value silences it: the file is still checked for everything else.
+    const other = runCli(null, '--check', settings, { NETWATCH_CONFIG_TEMPLATE: 'no' });
+    assert.equal(other.status, 1, other.stdout);
+    assert.match(other.stderr, /"nodes" must be an array/);
+    assert.match(other.stderr, /can be read by others/);
   });
 
   describe('add', () => {

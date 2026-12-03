@@ -444,9 +444,13 @@ has "K warns when the checkout is older than what runs" "$out" "was running 2.0.
 # ---------------------------------------------------------------- L: --uninstall
 
 # Everything install.sh wrote has to come back out, including the account: a leftover nologin
-# user is what anyone cleaning up by hand forgets.
+# user is what anyone cleaning up by hand forgets. The account is removed first so this is the
+# install's own account, homed where this install puts it, rather than one an earlier section
+# made in another directory — uninstall only takes away the account it recognises.
 reset_stub
 rm -rf /srv/nw-rm /etc/nw-rm.env "$UNIT"
+userdel monitor 2>/dev/null || true
+groupdel monitor 2>/dev/null || true
 out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-rm ENV_FILE=/etc/nw-rm.env SERVICE_USER=monitor \
   SERVICE_GROUP=monitor PORT=8088 bash "$copy_ok/install.sh" 2>&1)
 is "L install exits" "$?" 0
@@ -466,6 +470,30 @@ else
   ok "L removed the service user"
 fi
 has "L says it is gone" "$out" "netwatch is uninstalled"
+
+# ---------------------------------------------------------------- M: an account it did not create
+
+# SERVICE_USER can name an account that was already on the host. Uninstall removes what install.sh
+# made, so an account that only shares the name is reported and left in place — with its group,
+# which taking away would break it.
+reset_stub
+rm -rf /srv/nw-foreign "$UNIT"
+groupadd --system monitor
+useradd --system --gid monitor --home-dir /home/monitor --shell /usr/sbin/nologin monitor
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-foreign SERVICE_USER=monitor SERVICE_GROUP=monitor \
+  bash "$copy_ok/install.sh" --uninstall 2>&1)
+rc=$?
+is "M uninstall over an account it did not create exits" "$rc" 0
+if id -u monitor >/dev/null 2>&1; then ok "M kept the account that was here first"; else bad "M removed a foreign account"; fi
+has "M says it is leaving that account alone" "$out" "not removing user monitor"
+has "M says what install.sh's own account looks like" "$out" "/srv/nw-foreign"
+hasnt "M does not claim to have removed it" "$out" "removed user monitor"
+if getent group monitor >/dev/null 2>&1; then ok "M kept the group that account still uses"; else bad "M removed a group in use"; fi
+has "M still reports the uninstall" "$out" "netwatch is uninstalled"
+
+# --uninstall cleans up after itself, so leave this one the way it was found.
+userdel monitor 2>/dev/null || true
+groupdel monitor 2>/dev/null || true
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
