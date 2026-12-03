@@ -25,6 +25,10 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
+      # The demo config is what a fresh host installs and runs, so it is checked here rather
+      # than by the first person who installs it.
+      - name: The shipped config passes --check
+        run: node server.js --check
 
   install:
     runs-on: ubuntu-latest
@@ -52,6 +56,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+      # A tag is a release, and the version a host reads — the image tag, /opt/netwatch/VERSION
+      # and the dashboard — comes from package.json, so a mismatch is caught before publishing.
+      - name: The tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          expected="v$(node -p 'require("./package.json").version')"
+          if [ "$expected" != "$GITHUB_REF_NAME" ]; then
+            echo "the tag is $GITHUB_REF_NAME, but package.json says $expected" >&2
+            exit 1
+          fi
       - name: Build the image
         run: docker build -t netwatch .
       # The setcap line is the part a rebuild can silently lose, so it is asserted rather

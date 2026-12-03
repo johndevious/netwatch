@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
 const { Journal } = require('./lib/journal');
+const { SseHub } = require('./lib/sse');
 const { version: VERSION } = require('./package.json');
 
 const ROOT = __dirname;
@@ -46,8 +47,9 @@ if (process.argv.includes('--version')) {
 
 // The settings the monitor reads once, when it starts. A reload cannot apply a new value for
 // these, so it compares the file with what this process started on and says when they differ —
-// an env override never shows up as a change the file made.
-const STARTUP_SETTINGS = ['mode', 'pollMs', 'timeoutMs', 'alerts'];
+// an env override never shows up as a change the file made. pollMs and timeoutMs are not here:
+// a running loop adopts them through Monitor.reconfigure().
+const STARTUP_SETTINGS = ['mode', 'alerts'];
 function settingsOf(source) {
   const settings = {};
   for (const key of STARTUP_SETTINGS) settings[key] = JSON.stringify(source[key]);
@@ -101,21 +103,14 @@ const monitor = new Monitor(config, journal, {
   webhook: process.env.NETWATCH_WEBHOOK || null,
   community: process.env.NETWATCH_SNMP_COMMUNITY || '',
 });
-const clients = new Set();
+const hub = new SseHub();
 let broadcastTimer = null;
 let lastBroadcast = 0;
 
 function broadcast() {
   lastBroadcast = Date.now();
-  if (clients.size === 0) return;
-  const payload = `data: ${JSON.stringify(monitor.snapshot())}\n\n`;
-  for (const client of clients) {
-    try {
-      client.write(payload);
-    } catch {
-      clients.delete(client);
-    }
-  }
+  if (hub.size === 0) return;
+  hub.send(`data: ${JSON.stringify(monitor.snapshot())}\n\n`);
 }
 
 function scheduleBroadcast() {
@@ -750,8 +745,8 @@ function stream(req, res) {
   });
   res.write('retry: 2000\n\n');
   res.write(`data: ${JSON.stringify(monitor.snapshot())}\n\n`);
-  clients.add(res);
-  req.on('close', () => clients.delete(res));
+  hub.add(res);
+  req.on('close', () => hub.remove(res));
 }
 
 // A change has to look like the dashboard talking to itself: a JSON content-type (a form on
@@ -834,6 +829,12 @@ const server = http.createServer(async (req, res) => {
       const result = await monitor.alerts.test();
       return send(res, result.ok ? 200 : 502, result);
     }
+    // The same reload SIGHUP runs, so a hand edit is adopted without a shell — the report
+    // says what was taken or why it was not.
+    if (url.pathname === '/api/reload' && req.method === 'POST') {
+      const report = reloadConfig();
+      return send(res, report.ok ? 200 : 422, report);
+    }
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/hosts' && req.method === 'POST') return await addHost(req, res);
     if (url.pathname === '/api/nodes' && req.method === 'POST') return await addNode(req, res);
@@ -873,7 +874,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 const heartbeat = setInterval(() => {
-  for (const client of clients) client.write(': ping\n\n');
+  hub.ping(': ping\n\n');
 }, 15000);
 heartbeat.unref();
 
@@ -894,14 +895,14 @@ function reloadConfig() {
   } catch (err) {
     console.error(`netwatch: SIGHUP: could not read ${CONFIG_PATH}: ${err.message}`);
     console.error('netwatch: SIGHUP: keeping the config in use');
-    return;
+    return { ok: false, problems: [`${CONFIG_PATH}: ${err.message}`] };
   }
 
   const problems = configProblems(next);
   if (problems.length) {
     for (const problem of problems) console.error(`netwatch: config: ${problem}`);
     console.error(`netwatch: SIGHUP: ${CONFIG_PATH} not loaded; keeping the config in use`);
-    return;
+    return { ok: false, problems };
   }
 
   // The process keeps running on the mode it started with, but the file has moved on: the next
@@ -954,6 +955,9 @@ function reloadConfig() {
   if ('title' in next) config.title = next.title;
   else delete config.title;
 
+  // The loop's timings are numbers it can adopt; the mode and the alert settings are not.
+  monitor.reconfigure(next);
+
   const moved = [];
   if (added.length) moved.push(`added ${added.join(', ')}`);
   if (removed.length) moved.push(`removed ${removed.join(', ')}`);
@@ -970,6 +974,7 @@ function reloadConfig() {
 
   monitor.describeChange(`Reloaded ${CONFIG_PATH}: ${summary}`);
   scheduleBroadcast();
+  return { ok: true, added, removed, changed, stale };
 }
 
 process.on('SIGHUP', reloadConfig);

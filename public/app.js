@@ -949,6 +949,38 @@ function syncFormFields() {
     type === 'http' ? 'https://192.168.1.21/health' : type === 'tcp' ? '192.168.1.21' : '192.168.1.1';
 }
 
+// A hand-edited network.json is adopted by the same reload SIGHUP runs; the report says what
+// was taken, or why the file was refused.
+const reloadButton = $('reload-config');
+reloadButton.addEventListener('click', async () => {
+  const message = $('reload-msg');
+  reloadButton.disabled = true;
+  reloadButton.textContent = 'Reloading…';
+  try {
+    const res = await mutate('/api/reload', { method: 'POST' });
+    const report = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const moved = [];
+      if (report.added.length) moved.push(`added ${report.added.join(', ')}`);
+      if (report.removed.length) moved.push(`removed ${report.removed.join(', ')}`);
+      if (report.changed.length) moved.push(`changed ${report.changed.join(', ')}`);
+      message.textContent = `network.json reloaded — ${moved.length ? moved.join('; ') : 'no changes'}`;
+      message.className = 'notice warn';
+      await refresh();
+    } else {
+      message.textContent = `network.json not reloaded — ${(report.problems || ['could not read it']).join('; ')}`;
+      message.className = 'notice bad';
+    }
+  } catch (err) {
+    message.textContent = `network.json not reloaded — ${err.message}`;
+    message.className = 'notice bad';
+  } finally {
+    message.hidden = false;
+    reloadButton.disabled = false;
+    reloadButton.textContent = 'Reload config';
+  }
+});
+
 const testButton = $('test-alert');
 testButton.addEventListener('click', async () => {
   testButton.disabled = true;

@@ -184,6 +184,26 @@ describe('http checks', () => {
     assert.equal(wrong.runtime.error, 'body does not contain "unhealthy"');
   });
 
+  test('does not vouch for a body the cap cut off', async () => {
+    const body = `${'x'.repeat(70000)}needle`;
+    const server = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end(body);
+    });
+    const port = await listen(server);
+    try {
+      const url = `http://127.0.0.1:${port}/`;
+      const late = await runCheck({ type: 'http', url, expect: { contains: 'needle' } });
+      assert.equal(late.runtime.status, 'offline');
+      assert.match(late.runtime.error, /body does not contain/, 'past the cap is unknown, not absent');
+
+      const early = await runCheck({ type: 'http', url, expect: { contains: 'xxxxxxxx' } });
+      assert.equal(early.runtime.status, 'online', 'the part that was read is still checked');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   test('refuses a URL it cannot parse', async () => {
     const { runtime } = await runCheck({ type: 'http', url: 'not a url' });
 
@@ -607,5 +627,60 @@ describe('retry and status rules', () => {
       [true, true, false],
     );
     assert.equal(monitor.snapshot().nodes[0].uptime, 66.7);
+  });
+});
+
+describe('a running monitor', () => {
+  test('says so when the journal was written by another version', () => {
+    const journal = { load: () => ({ version: 2, nodes: {} }), save: () => {}, flush: () => {} };
+    const monitor = new Monitor({ title: 'Checks', mode: 'demo', nodes: [] }, journal, {});
+
+    assert.match(
+      monitor.events.map((event) => event.message).join(' | '),
+      /Ignored a journal in version 2/,
+      'a journal it cannot read is named, not silently dropped',
+    );
+  });
+
+  test('adopts a new poll interval without dropping the counters a host has', () => {
+    const monitor = monitorFor([
+      { id: 'a', name: 'a', check: { type: 'tcp', host: '127.0.0.1', port: 1 } },
+    ]);
+    const runtime = monitor.runtimes.get('a');
+    runtime.checks = 7;
+    runtime.status = 'online';
+
+    assert.equal(monitor.reconfigure({ pollMs: 1500, timeoutMs: 300 }), true);
+    assert.equal(monitor.pollMs, 1500);
+    assert.equal(monitor.timeoutMs, 300);
+    assert.equal(runtime.checks, 7, 'history is not a setting a reload resets');
+    assert.equal(runtime.status, 'online');
+    assert.ok(runtime.timer, 'the host is rescheduled on the new interval');
+    assert.match(monitor.events[0].message, /Now polling every 1500 ms/);
+    clearTimeout(runtime.timer);
+  });
+
+  test('runs at most 32 checks at once', async () => {
+    const nodes = Array.from({ length: 50 }, (_, index) => ({
+      id: `h${index}`,
+      name: `h${index}`,
+      check: { type: 'tcp', host: '127.0.0.1', port: 1 },
+    }));
+    const monitor = monitorFor(nodes);
+    let running = 0;
+    let most = 0;
+    monitor.check = async () => {
+      running += 1;
+      most = Math.max(most, running);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running -= 1;
+      return { ok: true, latency: 1, error: null };
+    };
+
+    await Promise.all([...monitor.runtimes.values()].map((runtime) => monitor.run(runtime)));
+
+    assert.equal(most, 32, 'a burst waits for a slot instead of opening every socket');
+    assert.equal(monitor.runtimes.size, 50);
+    for (const runtime of monitor.runtimes.values()) assert.equal(runtime.status, 'online');
   });
 });

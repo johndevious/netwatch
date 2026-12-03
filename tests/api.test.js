@@ -230,7 +230,7 @@ describe('node API', () => {
 
     // Edited the way an operator would: one host renamed, one gone, one added, a knob moved.
     const edited = server.readConfig();
-    edited.pollMs = 900;
+    edited.pollMs = 2000;
     edited.nodes = edited.nodes.filter((node) => node.id !== 'db-01');
     const renas = edited.nodes.find((node) => node.id === 'nas-01');
     renas.name = 'nas-01 renamed';
@@ -243,9 +243,10 @@ describe('node API', () => {
     });
     fs.writeFileSync(server.configPath, `${JSON.stringify(edited, null, 2)}\n`);
 
+    const reloads = () => (server.log().match(/SIGHUP: reloaded/g) || []).length;
     server.child.kill('SIGHUP');
     await waitFor(
-      async () => (await ids()).includes('cam-01') && server.log().includes('pollMs is read at startup'),
+      async () => (await ids()).includes('cam-01') && reloads() === 1,
       () => server.log(),
     );
 
@@ -262,12 +263,15 @@ describe('node API', () => {
       state.events.some((event) => event.message === 'Now checking nas-01 renamed at 10.1.2.3'),
       'a host re-pointed by hand is re-checked, not left on its old target',
     );
+    assert.ok(
+      state.events.some((event) => /Now polling every 2000 ms/.test(event.message)),
+      'a new poll interval is adopted by the running loop, not only named',
+    );
 
     // A reload cannot switch modes, but the mode it adopts has to survive the next dashboard
     // edit — otherwise that save quietly restores the mode the file was just edited away from.
     const live = { ...server.readConfig(), mode: 'live' };
     fs.writeFileSync(server.configPath, `${JSON.stringify(live, null, 2)}\n`);
-    const reloads = () => (server.log().match(/SIGHUP: reloaded/g) || []).length;
     server.child.kill('SIGHUP');
     await waitFor(() => reloads() === 2, () => server.log());
 
@@ -305,6 +309,81 @@ describe('node API', () => {
     server.child.kill('SIGHUP');
     await waitFor(async () => !(await ids()).includes('cam-01'), () => server.log());
     assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'cam-02']);
+  });
+
+  test('reloads a hand-edited config from the dashboard, and refuses a bad one', async () => {
+    const edited = server.readConfig();
+    edited.nodes.push({
+      id: 'ui-01',
+      name: 'ui-01',
+      parent: 'sw',
+      check: { type: 'tcp', host: '127.0.0.1', port: 8080 },
+    });
+    fs.writeFileSync(server.configPath, `${JSON.stringify(edited, null, 2)}\n`);
+
+    const res = await api(server, 'POST', '/api/reload');
+    assert.equal(res.status, 200, res.text);
+    assert.deepEqual(res.body, { ok: true, added: ['ui-01'], removed: [], changed: [], stale: [] });
+    const adopted = await api(server, 'GET', '/api/state');
+    assert.ok(adopted.body.nodes.some((node) => node.id === 'ui-01'));
+
+    fs.writeFileSync(server.configPath, JSON.stringify({ nodes: [{ id: 'bad' }] }));
+    const refused = await api(server, 'POST', '/api/reload');
+    assert.equal(refused.status, 422);
+    assert.equal(refused.body.ok, false);
+    assert.match(refused.body.problems.join(' '), /needs a name/);
+    const kept = await api(server, 'GET', '/api/state');
+    assert.ok(
+      kept.body.nodes.some((node) => node.id === 'ui-01'),
+      'a refused reload leaves the running config in place',
+    );
+  });
+
+  test('an edit that lands while a reload is adopting does not lose either', async () => {
+    const edited = server.readConfig();
+    edited.nodes.push({
+      id: 'hand-01',
+      name: 'hand-01',
+      parent: 'sw',
+      check: { type: 'tcp', host: '127.0.0.1', port: 8080 },
+    });
+    fs.writeFileSync(server.configPath, `${JSON.stringify(edited, null, 2)}\n`);
+
+    const { port } = new URL(server.base);
+    const body = JSON.stringify({ name: 'typed-01', address: '127.0.0.1', type: 'ping' });
+    const socket = net.connect(Number(port), '127.0.0.1');
+    await new Promise((resolve) => socket.once('connect', resolve));
+    let response = '';
+    socket.on('data', (chunk) => {
+      response += chunk;
+    });
+    const closed = new Promise((resolve) => socket.once('close', resolve));
+
+    socket.write(
+      `POST /api/hosts HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n`,
+    );
+    socket.write(body.slice(0, 10));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    server.child.kill('SIGHUP');
+    await waitFor(() => (server.log().match(/SIGHUP: reloaded/g) || []).length === 1, () => server.log());
+
+    socket.write(body.slice(10));
+    await closed;
+
+    assert.match(response, /HTTP\/1\.1 201/, 'the edit that arrived during the reload succeeded');
+    const answer = JSON.parse(response.slice(response.indexOf('\r\n\r\n') + 4));
+    assert.ok(
+      answer.nodes.some((node) => node.id === 'hand-01'),
+      'the edit was applied to the topology the reload had just installed',
+    );
+    const state = (await api(server, 'GET', '/api/state')).body;
+    const ids = state.nodes.map((node) => node.id);
+    assert.ok(ids.includes('hand-01'), 'the reload was applied');
+    assert.ok(ids.includes('typed-01'), 'and the edit landed on top of it');
+    const file = server.readConfig();
+    assert.ok(file.nodes.some((node) => node.id === 'hand-01'));
+    assert.ok(file.nodes.some((node) => node.id === 'typed-01'), 'both reached the file');
   });
 
   test('serves history per host, and 404s for one it does not have', async () => {
