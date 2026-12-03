@@ -26,10 +26,13 @@ function matrixVersions() {
   return entries.map(Number);
 }
 
+// The base is pinned by digest as well as tag, so the tag is what may move to a new Node line
+// and the digest is what keeps a cut version building the same image.
 function dockerfileTag() {
   const match = /^FROM\s+node:(\S+)/m.exec(read('Dockerfile'));
   assert.ok(match, 'no `FROM node:<tag>` line in the Dockerfile');
-  return { tag: match[1], major: Number((/^(\d+)/.exec(match[1]) || [])[1]) };
+  const [tag, digest = ''] = match[1].split('@');
+  return { tag, digest, major: Number((/^(\d+)/.exec(tag) || [])[1]) };
 }
 
 // install.sh refuses to run on anything older than its floor, so its comparison is a fifth claim
@@ -84,8 +87,13 @@ describe('the supported Node range is claimed consistently', () => {
   test('the image and its README line agree with the newest line the matrix tests', () => {
     const versions = matrixVersions();
     const top = Math.max(...versions);
-    const { tag, major } = dockerfileTag();
+    const { tag, digest, major } = dockerfileTag();
 
+    assert.equal(
+      digest.startsWith('sha256:') && digest.length === 71,
+      true,
+      'the Dockerfile base should be pinned by digest, or a tag cut today rebuilds differently tomorrow',
+    );
     assert.equal(
       major,
       top,

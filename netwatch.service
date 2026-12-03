@@ -25,6 +25,11 @@ Environment=HOST=0.0.0.0 PORT=3000
 # one that exited, and this is a monitor — nobody is watching it while it is broken.
 Restart=always
 RestartSec=5
+# Restart=always only sees an exit; a process whose event loop has wedged never exits. The server
+# pings this watchdog through systemd-notify, and systemd restarts it when the pings stop. That
+# helper is a child process, which NotifyAccess has to allow.
+WatchdogSec=90
+NotifyAccess=all
 
 # The ping check needs raw sockets; everything else runs unprivileged.
 AmbientCapabilities=CAP_NET_RAW

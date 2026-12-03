@@ -1090,4 +1090,47 @@ describe('node API', () => {
       assert.equal(res.status, 201, await res.text());
     });
   });
+
+  describe('what it says about itself', () => {
+    test('serves the same numbers as Prometheus text', async () => {
+      const res = await fetch(`${server.base}/metrics`);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type'), /text\/plain/);
+
+      // The first scrape can land before the first demo check has finished, and a host that has
+      // not answered yet carries no latency.
+      let text = await res.text();
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !/netwatch_up\{id="nas-01",host="nas-01"\} 1/.test(text)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        text = await (await fetch(`${server.base}/metrics`)).text();
+      }
+
+      assert.match(text, /^# TYPE netwatch_up gauge$/m);
+      assert.match(text, /netwatch_up\{id="nas-01",host="nas-01"\} 1/);
+      assert.match(text, /netwatch_latency_ms\{id="nas-01",host="nas-01"\}/);
+      assert.match(text, /netwatch_uptime_24h_ratio\{id="nas-01"/);
+      assert.match(text, /netwatch_last_check_timestamp_seconds \d+/);
+      assert.match(text, /netwatch_build_info\{version="[^"]+"\} 1/);
+    });
+
+    // Reads are open by design, so the port being reachable from the whole LAN is worth saying
+    // out loud rather than leaving to the README.
+    test('names a port that serves the LAN without a token', async () => {
+      const open = await startServer(baseNodes(), { HOST: '0.0.0.0' });
+      try {
+        const state = await api(open, 'GET', '/api/state');
+        assert.equal(state.body.openToLan, true);
+        assert.match(open.log(), /needs no token/);
+      } finally {
+        await open.stop();
+      }
+    });
+
+    test('does not call a loopback-only process exposed', async () => {
+      const state = await api(server, 'GET', '/api/state');
+      assert.equal(state.body.openToLan, false);
+      assert.doesNotMatch(server.log(), /needs no token/);
+    });
+  });
 });

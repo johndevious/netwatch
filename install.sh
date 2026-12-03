@@ -316,6 +316,7 @@ say "rendering $UNIT_FILE"
 unit_tmp=$(mktemp)
 if ! APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" SERVICE_USER="$SERVICE_USER" \
   SERVICE_GROUP="$SERVICE_GROUP" PORT="$PORT" \
+  HAS_NOTIFY="$(command -v systemd-notify || true)" \
   "$NODE" -e '
     const fs = require("node:fs");
     let text = fs.readFileSync(0, "utf8");
@@ -336,6 +337,14 @@ if ! APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" SERVICE_USER="$SERVICE_USER" \
     const port = /^(Environment=.*\bPORT=)\d+$/m;
     if (!port.test(text)) throw new Error("netwatch.service sets no PORT= in its Environment=");
     text = text.replace(port, (_, head) => `${head}${process.env.PORT}`);
+    // WatchdogSec kills a service that never pings, and the ping needs systemd-notify, which is
+    // part of systemd but can be split out. Installing a unit that would be restarted every 90
+    // seconds is worse than installing one without a watchdog, so the line goes when it cannot
+    // work — the install says so.
+    if (!process.env.HAS_NOTIFY) {
+      text = text.replace(/^WatchdogSec=.*\n/m, "");
+      process.stderr.write("install: warning: systemd-notify is not installed, so the unit has no watchdog\n");
+    }
     process.stdout.write(text);
   ' < "$SRC/netwatch.service" > "$unit_tmp"
 then

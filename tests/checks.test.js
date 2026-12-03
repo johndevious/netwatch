@@ -14,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { afterEach, describe, test } = require('node:test');
 
-const { Monitor, parsePingOutput } = require('../lib/monitor');
+const { Monitor, parsePingOutput, tlsDaysLeft } = require('../lib/monitor');
 
 const TIMEOUT_MS = 200;
 // httpCheck uses the global agent, whose keep-alive sockets would otherwise hold the test's
@@ -682,5 +682,92 @@ describe('a running monitor', () => {
     assert.equal(most, 32, 'a burst waits for a slot instead of opening every socket');
     assert.equal(monitor.runtimes.size, 50);
     for (const runtime of monitor.runtimes.values()) assert.equal(runtime.status, 'online');
+  });
+});
+
+// A nameserver on loopback, so a `dns` check is proven end to end instead of assumed: the
+// question is parsed far enough to find its end, and every A query is answered with one address.
+async function fakeNameserver(address) {
+  const server = track(dgram.createSocket('udp4'));
+  server.on('message', (query, remote) => {
+    let offset = 12;
+    while (query[offset] !== 0) offset += query[offset] + 1;
+    const questionEnd = offset + 5;
+    const head = Buffer.from(query.subarray(0, questionEnd));
+    head[2] = 0x81; // a response, recursion available
+    head[3] = 0x80;
+    head.writeUInt16BE(1, 4);
+    head.writeUInt16BE(1, 6);
+    head.writeUInt16BE(0, 8);
+    head.writeUInt16BE(0, 10);
+    const answer = Buffer.from([
+      0xc0, 0x0c, // the name the question asked for
+      0x00, 0x01, 0x00, 0x01, // A, IN
+      0x00, 0x00, 0x00, 0x3c, // 60 seconds
+      0x00, 0x04,
+      ...address.split('.').map(Number),
+    ]);
+    server.send(Buffer.concat([head, answer]), remote.port, remote.address);
+  });
+  const port = await new Promise((resolve) =>
+    server.bind(0, '127.0.0.1', () => resolve(server.address().port)),
+  );
+  return `127.0.0.1:${port}`;
+}
+
+describe('dns checks', () => {
+  test('reports a name that resolves, with a latency', async () => {
+    const nameserver = await fakeNameserver('10.1.2.3');
+    const { runtime } = await runCheck({ type: 'dns', host: 'nas.lan', server: nameserver });
+
+    assert.equal(runtime.status, 'online', runtime.error);
+    assert.equal(runtime.error, null);
+    assert.ok(runtime.latency != null, 'an answer carries a latency like any other check');
+  });
+
+  test('reports a wrong answer instead of accepting any answer', async () => {
+    const nameserver = await fakeNameserver('10.1.2.3');
+    const { runtime } = await runCheck({
+      type: 'dns',
+      host: 'nas.lan',
+      server: nameserver,
+      expect: '10.1.2.9',
+    });
+
+    assert.equal(runtime.status, 'offline');
+    assert.match(runtime.error, /resolved 10\.1\.2\.3 instead of 10\.1\.2\.9/);
+  });
+
+  test('gives up on a nameserver that never answers', async () => {
+    // A closed UDP port: nothing will ever reply, so the check has to end on its own.
+    const port = await freePort();
+    const { runtime } = await runCheck({ type: 'dns', host: 'nas.lan', server: `127.0.0.1:${port}` });
+
+    assert.equal(runtime.status, 'offline');
+    assert.ok(runtime.error, 'a silent nameserver is reported, not waited on forever');
+  });
+});
+
+describe('certificate expiry', () => {
+  const inDays = (days) => new Date(Date.now() + days * 86400000).toUTCString();
+
+  test('reads the expiry out of the certificate it was handed', () => {
+    assert.equal(tlsDaysLeft({ valid_to: inDays(30) }), 30);
+    assert.equal(tlsDaysLeft({ valid_to: inDays(-1) }), -1, 'an expired one reads negative');
+    assert.equal(tlsDaysLeft({}), null);
+    assert.equal(tlsDaysLeft(null), null);
+  });
+
+  test('shows a certificate near expiry as degraded, not down', () => {
+    const monitor = monitorFor([
+      { id: 'tls', name: 'tls', check: { type: 'http', url: 'https://127.0.0.1/' } },
+    ]);
+    const runtime = monitor.runtimes.get('tls');
+
+    monitor.apply(runtime, { ok: true, latency: 5, error: null, metrics: { tlsDaysLeft: 3 } });
+    assert.equal(runtime.status, 'degraded');
+
+    monitor.apply(runtime, { ok: true, latency: 5, error: null, metrics: { tlsDaysLeft: 60 } });
+    assert.equal(runtime.status, 'online');
   });
 });

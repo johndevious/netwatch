@@ -64,6 +64,49 @@ test('the README pulls the version package.json ships', () => {
   );
 });
 
+// The release path is one build, tested and then published. A second `docker build` before the
+// checks, or a `latest` pushed with the build, would quietly test something other than what a
+// host pulls — the failure this file exists to catch, one step further out.
+test('a tag publishes one build, and the checks run on that build', () => {
+  const workflow = read('.github/workflows/test.yml');
+  const at = (needle) => {
+    const index = workflow.indexOf(needle);
+    assert.ok(index >= 0, `the workflow no longer contains "${needle}"`);
+    return index;
+  };
+
+  const publish = at('Publish the image');
+  const ping = at('ping carries cap_net_raw and answers');
+  const latest = at('Point latest at the tested tag');
+  const gate = at('The pushed image pulls without credentials');
+
+  assert.ok(publish < ping, 'the tag build has to happen before the checks that judge it');
+  assert.ok(ping < latest, 'latest must not move until the checks have passed');
+  assert.ok(latest < gate, 'the anonymous pull check has to see every tag a release moves');
+
+  // The plain build is the branch path only, so a tag never builds twice.
+  const branchBuild = workflow.slice(at('Build the image'), publish);
+  assert.match(
+    branchBuild,
+    /if: \$\{\{ !startsWith\(github\.ref, 'refs\/tags\/v'\) \}\}/,
+    'Build the image must be skipped on a tag, or the checks may run on a second build',
+  );
+
+  // What the checks run on is the amd64 image pulled back out of the published index.
+  const published = workflow.slice(publish, ping);
+  assert.match(published, /docker pull --platform linux\/amd64/, 'the checks run on the published amd64 image');
+  assert.match(
+    published,
+    /docker tag "\$image:\$\{GITHUB_REF_NAME\}" netwatch/,
+    'that image is what the check steps run as netwatch',
+  );
+  assert.doesNotMatch(
+    published,
+    /--tag "\$image:latest"/,
+    'latest is created after the checks, not pushed with the build',
+  );
+});
+
 test('the other images the Docker section names are releases of that same one', () => {
   const readme = read('README.md');
   const image = pushedImage(read('.github/workflows/test.yml'), repository(readme));

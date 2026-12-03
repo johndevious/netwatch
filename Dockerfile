@@ -1,4 +1,6 @@
-FROM node:26-trixie-slim
+# Pinned by digest as well as tag: a version tag has to keep building the same image after it is
+# cut, and a floating base would quietly change what netwatch:1.1.8 means. Dependabot bumps it.
+FROM node:26-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 
 # The ping check shells out to the system ping, which node:slim does not ship. The server
 # runs unprivileged, so cap_net_raw goes on the ping binary instead of on the container root.

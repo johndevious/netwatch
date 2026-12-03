@@ -2,6 +2,7 @@
 
 const http = require('node:http');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
@@ -20,6 +21,10 @@ const HOST = process.env.HOST || '0.0.0.0';
 // Optional: when set, changing anything needs the same value in an Authorization header. The
 // dashboard asks for it once and keeps it for the tab; a curl has to pass it explicitly.
 const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
+// Loopback is the only bind address the rest of the network cannot reach. Anything else serves
+// host names, addresses and statuses to whoever can route to the port.
+const LOOPBACK_HOST = /^(?:127(?:\.\d+){1,3}|::1|localhost|\[::1\])$/i;
+const OPEN_TO_LAN = !TOKEN && !LOOPBACK_HOST.test(HOST);
 // install.sh sets this for the `--check` it runs against the checkout: that file is the template
 // it copies 0640 and checks again once installed, so it is not a config in use. A path that looks
 // like a checkout says nothing about whether the file is serving anything, so the caller says it.
@@ -107,10 +112,17 @@ const hub = new SseHub();
 let broadcastTimer = null;
 let lastBroadcast = 0;
 
+// The snapshot the monitor builds, plus what only this process knows about itself. Streamed
+// frames have to carry the same fields as /api/state, or a chip that state put on the page
+// would vanish on the next update.
+function stateFrame() {
+  return `data: ${JSON.stringify({ ...monitor.snapshot(), openToLan: OPEN_TO_LAN })}\n\n`;
+}
+
 function broadcast() {
   lastBroadcast = Date.now();
   if (hub.size === 0) return;
-  hub.send(`data: ${JSON.stringify(monitor.snapshot())}\n\n`);
+  hub.send(stateFrame());
 }
 
 function scheduleBroadcast() {
@@ -133,6 +145,40 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
     'content-length': Buffer.byteLength(payload),
   });
   res.end(payload);
+}
+
+// The numbers the dashboard draws, in the shape a Prometheus scrape already understands: a
+// monitor whose history ends at the last 24 hours is one nobody can trend or alert on. Reads are
+// open like the rest of them, so a scraper needs no token.
+function metricsText() {
+  const state = monitor.snapshot();
+  const escapeLabel = (value) =>
+    String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+  const ratio = (value) => (value == null ? 0 : value / 100);
+  const lines = [
+    '# HELP netwatch_up 1 when the host answered its last check.',
+    '# TYPE netwatch_up gauge',
+  ];
+
+  for (const node of state.nodes) {
+    if (!node.monitored) continue;
+    const labels = `id="${escapeLabel(node.id)}",host="${escapeLabel(node.name)}"`;
+    lines.push(`netwatch_up{${labels}} ${node.status === 'online' || node.status === 'degraded' ? 1 : 0}`);
+    if (node.latency != null) lines.push(`netwatch_latency_ms{${labels}} ${node.latency}`);
+    lines.push(`netwatch_uptime_ratio{${labels}} ${ratio(node.uptime)}`);
+    lines.push(`netwatch_uptime_24h_ratio{${labels}} ${ratio(node.uptime24)}`);
+    if (node.metrics && Number.isFinite(node.metrics.tlsDaysLeft)) {
+      lines.push(`netwatch_tls_expiry_days{${labels}} ${node.metrics.tlsDaysLeft}`);
+    }
+  }
+
+  lines.push('# HELP netwatch_last_check_timestamp_seconds When the last check finished.');
+  lines.push('# TYPE netwatch_last_check_timestamp_seconds gauge');
+  lines.push(`netwatch_last_check_timestamp_seconds ${(state.lastCheckAt || 0) / 1000}`);
+  lines.push('# HELP netwatch_build_info The version this process is running.');
+  lines.push('# TYPE netwatch_build_info gauge');
+  lines.push(`netwatch_build_info{version="${escapeLabel(VERSION)}"} 1`);
+  return `${lines.join('\n')}\n`;
 }
 
 async function readJson(req) {
@@ -271,8 +317,8 @@ function configProblems(raw) {
 
 function checkProblems(id, check) {
   const type = String(check.type || '');
-  if (!['tcp', 'ping', 'snmp', 'http'].includes(type)) {
-    return [`node "${id}" has check type "${type}", which is not tcp, ping, snmp or http`];
+  if (!['tcp', 'ping', 'snmp', 'http', 'dns'].includes(type)) {
+    return [`node "${id}" has check type "${type}", which is not tcp, ping, snmp, http or dns`];
   }
 
   const problems = [];
@@ -281,8 +327,15 @@ function checkProblems(id, check) {
   } else if (!HOST_PATTERN.test(String(check.host || ''))) {
     problems.push(`node "${id}" needs a hostname or IP address to check`);
   }
+  if (type === 'dns' && check.server != null && !HOST_PATTERN.test(String(check.server))) {
+    problems.push(`node "${id}" needs a nameserver address for its dns check`);
+  }
   const expect = check.expect;
-  if (expect && type !== 'http') {
+  if (expect && type === 'dns') {
+    if (typeof expect !== 'string' || !HOST_PATTERN.test(expect)) {
+      problems.push(`node "${id}" expects an address for its dns check`);
+    }
+  } else if (expect && type !== 'http') {
     problems.push(`node "${id}" has an expect block, which only http checks use`);
   } else if (expect && expect.status != null && !(Number.isInteger(expect.status) && expect.status >= 100 && expect.status <= 599)) {
     problems.push(`node "${id}" expects a status outside 100 to 599`);
@@ -383,6 +436,13 @@ function buildCheck(body) {
   if (type === 'ping') {
     if (!HOST_PATTERN.test(address)) return { error: 'Ping needs a hostname or IP address' };
     return { check: { type: 'ping', host: address, slowMs: slowMs || 120 } };
+  }
+
+  if (type === 'dns') {
+    if (!HOST_PATTERN.test(address)) return { error: 'DNS needs a hostname or IP address to look up' };
+    // No nameserver field in the form: a check that has to name its resolver is a hand edit,
+    // and this one asks the host's own.
+    return { check: { type: 'dns', host: address, slowMs: slowMs || 100 } };
   }
 
   if (type === 'snmp') {
@@ -744,7 +804,7 @@ function stream(req, res) {
     'x-accel-buffering': 'no',
   });
   res.write('retry: 2000\n\n');
-  res.write(`data: ${JSON.stringify(monitor.snapshot())}\n\n`);
+  res.write(stateFrame());
   hub.add(res);
   req.on('close', () => hub.remove(res));
 }
@@ -831,6 +891,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         version: VERSION,
         requiresToken: Boolean(TOKEN),
+        openToLan: OPEN_TO_LAN,
         ...monitor.snapshot(),
       });
     }
@@ -877,6 +938,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, monitor.snapshot());
     }
 
+    // Prometheus scrapes a plain path, and it only reads what /api/state already serves.
+    if (url.pathname === '/metrics') {
+      return send(res, 200, metricsText(), 'text/plain; version=0.0.4; charset=utf-8');
+    }
+
     if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return send(res, 405, { error: 'Method not allowed' });
@@ -897,6 +963,21 @@ server.listen(PORT, HOST, () => {
   console.log(`netwatch listening on http://${HOST}:${PORT}`);
   console.log(`config: ${CONFIG_PATH} (${config.mode || 'demo'} mode)`);
   console.log(`journal: ${JOURNAL_PATH}`);
+
+  const beatMs = Number(process.env.WATCHDOG_USEC) / 1000 / 3;
+  if (Number.isFinite(beatMs) && beatMs > 0) {
+    notifySystemd('WATCHDOG=1');
+    const beat = setInterval(() => notifySystemd('WATCHDOG=1'), Math.max(1000, Math.floor(beatMs)));
+    beat.unref();
+  }
+
+  // A monitor that hands the whole diagram to anyone who can reach the port should say so once,
+  // in the place the operator is already looking.
+  if (OPEN_TO_LAN) {
+    console.warn(
+      `netwatch: ${HOST}:${PORT} needs no token, so every host name, address and status is readable by anything that can reach it — set NETWATCH_TOKEN before this port is exposed beyond the LAN`,
+    );
+  }
 });
 
 // A hand-edited network.json takes effect on SIGHUP: the checks above decide whether it is
@@ -999,4 +1080,15 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     journal.flush();
     process.exit(0);
   });
+}
+
+// systemd's watchdog: with WatchdogSec set, the unit restarts a process that stops proving it is
+// alive, which Restart=always cannot see. Node has no unix datagram socket — dgram only speaks
+// udp4 and udp6 — so this goes through the helper systemd ships for it. Without a notify socket
+// nothing is spawned, so a foreground `node server.js` is unaffected.
+function notifySystemd(message) {
+  if (!process.env.NOTIFY_SOCKET) return;
+  const child = spawn('systemd-notify', [message], { stdio: 'ignore', windowsHide: true });
+  child.once('error', () => {});
+  child.unref();
 }

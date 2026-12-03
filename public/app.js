@@ -325,6 +325,8 @@ function renderChips(next) {
   if (next.mutedUntil && next.mutedUntil > next.now) {
     add(`muted · ${fmtLeft(next.mutedUntil - next.now)} left`, 'warn');
   }
+  // Served beyond loopback without a token, so the port is readable by the whole LAN.
+  if (next.openToLan) add('open to the LAN · no token', 'warn');
 }
 
 function renderParents(next) {
@@ -355,6 +357,7 @@ const CHECK_TYPES = [
   ['ping', 'Ping'],
   ['snmp', 'SNMP'],
   ['http', 'HTTP(S)'],
+  ['dns', 'DNS lookup'],
 ];
 
 const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
@@ -896,6 +899,14 @@ function renderNotice(next) {
       ? ` since ${new Date(alerts.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
       : '';
     text = `Alerts are failing${at} (${alerts.lastError}) — nothing is being delivered. Try a test alert once that is fixed.`;
+    tone = 'bad';
+  } else if (next.journal && next.journal.lastError) {
+    // The checks keep running and the page keeps updating while none of it reaches the disk, so
+    // this is the only place the history quietly stopping is visible.
+    const at = next.journal.lastErrorAt
+      ? ` since ${new Date(next.journal.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
+      : '';
+    text = `The journal cannot be written${at} (${next.journal.lastError}) — uptime and history are only in memory until that is fixed.`;
     tone = 'bad';
   }
 

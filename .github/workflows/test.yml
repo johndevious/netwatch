@@ -53,7 +53,8 @@ jobs:
       packages: write
     # The suite never touches the Dockerfile, so the image is built, inspected and
     # served here — a base image that moved under us should fail a job, not a deploy.
-    timeout-minutes: 10
+    # A tag builds arm64 under emulation, which takes far longer than the native build.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
       # A tag is a release, and the version a host reads — the image tag, /opt/netwatch/VERSION
@@ -89,6 +90,8 @@ jobs:
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --tag "$image:${GITHUB_REF_NAME}" \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
             --push \
             .
           # The checks below run on the amd64 image from that index, pulled back the way a host
