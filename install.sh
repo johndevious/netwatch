@@ -63,6 +63,11 @@ uninstall() {
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
     if reason=$(userdel "$SERVICE_USER" 2>&1); then
       say "removed user $SERVICE_USER"
+    # The service is stopped by now, but something can still hold the uid: a stray process that
+    # outlived it, or an id that was already in use on this host when the account was made.
+    # The account is still install.sh's to remove, so force it rather than leave it behind.
+    elif reason=$(userdel -f "$SERVICE_USER" 2>&1); then
+      say "removed user $SERVICE_USER (something still held its uid)"
     else
       printf 'install: warning: could not remove user %s (%s) — remove it with userdel\n' \
         "$SERVICE_USER" "${reason:-userdel failed}" >&2

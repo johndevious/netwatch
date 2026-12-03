@@ -118,7 +118,7 @@ d=$(mktemp -d) && git clone --depth 1 git@github.com:johndevious/netwatch.git "$
 That installs whatever `main` is at the moment, which is the opposite of a pinned build. For a specific release, check the tag out first — the version in its banner is the version that tag was cut at:
 
 ```bash
-git clone --depth 1 --branch v1.1.1 git@github.com:johndevious/netwatch.git netwatch
+git clone --depth 1 --branch v1.1.2 git@github.com:johndevious/netwatch.git netwatch
 sudo ./netwatch/install.sh
 ```
 
@@ -128,7 +128,7 @@ Removing it is the same script:
 sudo ./install.sh --uninstall
 ```
 
-That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the `netwatch` user and group. Copy the config out first if it took you a while to write.
+That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the `netwatch` user and group — forced, with a line saying so, if something still holds that uid after the service stops. Copy the config out first if it took you a while to write.
 
 ## Run in Docker
 
@@ -138,8 +138,8 @@ The image builds from this checkout, and every `v*` tag publishes it to GHCR:
 docker build -t netwatch .
 docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
 
-docker pull ghcr.io/johndevious/netwatch:1.1.1
-docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.1
+docker pull ghcr.io/johndevious/netwatch:1.1.2
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.2
 ```
 
 `network.json` and the journal live in `/data`, which is a volume: the image seeds it with the demo config on first run, and a container recreated with the same volume comes back with its config, history and mutes instead of starting over. The code is in `/app`. Everything in the environment table is a plain variable, so `docker run -e MODE=live …` works the same way the settings file does.
