@@ -56,11 +56,6 @@ looks_installed() {
   }
   IFS=: read -r _ _ uid _ _ home shell <<< "$entry" || return 1
   group=$(id -gn "$SERVICE_USER" 2>/dev/null) || group=
-  case "$uid" in '' | *[!0-9]*)
-    kept_reason="uid $uid is not a number"
-    return 1
-    ;;
-  esac
   if [ "$uid" -ge 1000 ]; then
     kept_reason="uid $uid is not a system uid"
     return 1
