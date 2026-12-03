@@ -497,6 +497,10 @@ dialog.confirm::backdrop {
   fill: none;
   stroke: #1f2f3c;
   stroke-width: 1.5;
+  /* The connectors to a fan of children are right-angled, so the corners are softened rather
+     than left as sharp mitres. */
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 
 .link-flow {
@@ -505,6 +509,8 @@ dialog.confirm::backdrop {
   stroke-width: 1.6;
   stroke-dasharray: 5 9;
   opacity: 0.9;
+  stroke-linejoin: round;
+  stroke-linecap: round;
 }
 
 .link.st-online .link-flow {
@@ -525,6 +531,36 @@ dialog.confirm::backdrop {
 .link.st-unknown .link-flow {
   stroke: #2c3d4a;
   animation: none;
+}
+
+/* The bus is shared by several hosts, so it stays neutral and only the stem into each card takes
+   that card's status. */
+.link.bus .link-flow {
+  opacity: 0.45;
+  animation-duration: 2.6s;
+}
+
+.link .stem-base {
+  fill: none;
+  stroke: #24384a;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.link.st-online .stem-base {
+  stroke: #2f8f74;
+}
+
+.link.st-degraded .stem-base {
+  stroke: #8a6a1f;
+}
+
+.link.st-offline .stem-base {
+  stroke: #8a3244;
+}
+
+.link.st-unknown .stem-base {
+  stroke: #2c3d4a;
 }
 
 @keyframes flow {

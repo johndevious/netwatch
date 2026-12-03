@@ -124,25 +124,89 @@ const tierOf = (node) => (Number.isFinite(node.tier) ? node.tier : 3);
 
 const statusRank = { offline: 0, degraded: 1, unknown: 2, online: 3 };
 
+// Distance between the wrapped rows inside one parent's block, and between two parents' blocks.
+const ROW_GAP = 32;
+const GROUP_GAP = 48;
+// How far the vertical connector sits left of the block it feeds.
+const TRUNK_INSET = 16;
+
+// How many cards wide one parent's block may be. A single switch with six hosts is three rows of
+// two rather than one line of six; several parents in a tier get narrower blocks so the tier does
+// not just start growing sideways again.
+function columnsFor(cards, groups) {
+  if (cards <= 1) return 1;
+  if (groups === 1) return Math.min(3, cards);
+  if (groups === 2) return 2;
+  return 1;
+}
+
+// Cards are grouped by the node they hang under and wrapped into rows, so the picture stays a
+// block of readable cards instead of a row that keeps getting wider. Each card remembers the x
+// of the connector that feeds its block, which is what the links are routed along.
 function computeLayout(nodes) {
   const tiers = [...new Set(nodes.map(tierOf))].sort((a, b) => a - b);
-  const rows = tiers.map((tier) => nodes.filter((node) => tierOf(node) === tier));
-  const widest = rows.reduce((max, row) => Math.max(max, row.length), 1);
-  const width = Math.max(760, widest * CARD_W + (widest - 1) * GAP_X + PAD * 2);
+  const plans = tiers.map((tier) => {
+    const inTier = nodes
+      .filter((node) => tierOf(node) === tier)
+      .sort(
+        (a, b) =>
+          String(a.parent || '').localeCompare(String(b.parent || '')) || a.name.localeCompare(b.name),
+      );
+    const byParent = new Map();
+    for (const node of inTier) {
+      const key = node.parent || '';
+      if (!byParent.has(key)) byParent.set(key, []);
+      byParent.get(key).push(node);
+    }
+    return [...byParent.values()].map((cards) => {
+      const cols = columnsFor(cards.length, byParent.size);
+      return { cards, cols, width: cols * CARD_W + (cols - 1) * GAP_X };
+    });
+  });
+
+  const widest = plans.reduce(
+    (max, groups) =>
+      Math.max(
+        max,
+        groups.reduce((sum, group) => sum + group.width, 0) + GROUP_GAP * (groups.length - 1),
+      ),
+    0,
+  );
+  const width = Math.max(760, widest + PAD * 2);
 
   const pos = new Map();
   let y = PAD;
-  for (const row of rows) {
-    const rowWidth = row.length * CARD_W + (row.length - 1) * GAP_X;
-    let x = (width - rowWidth) / 2;
-    for (const node of row) {
-      pos.set(node.id, { x, y, w: CARD_W, h: CARD_H });
-      x += CARD_W + GAP_X;
+  for (const groups of plans) {
+    const tierWidth =
+      groups.reduce((sum, group) => sum + group.width, 0) + GROUP_GAP * (groups.length - 1);
+    let x = (width - tierWidth) / 2;
+    let bottom = y + CARD_H;
+    for (const group of groups) {
+      const trunk = x - TRUNK_INSET;
+      group.cards.forEach((node, index) => {
+        const row = Math.floor(index / group.cols);
+        const column = index % group.cols;
+        const inRow = Math.min(group.cols, group.cards.length - row * group.cols);
+        const rowWidth = inRow * CARD_W + (inRow - 1) * GAP_X;
+        const cardX = x + (group.width - rowWidth) / 2 + column * (CARD_W + GAP_X);
+        const cardY = y + row * (CARD_H + ROW_GAP);
+        pos.set(node.id, { x: cardX, y: cardY, w: CARD_W, h: CARD_H, trunk });
+        bottom = Math.max(bottom, cardY + CARD_H);
+      });
+      x += group.width + GROUP_GAP;
     }
-    y += CARD_H + TIER_GAP;
+    y = bottom + TIER_GAP;
   }
 
   return { width, height: y - TIER_GAP + PAD, pos };
+}
+
+// One segment of a bus: neutral, since it carries several hosts at once.
+function busLine(d) {
+  return el('g', { class: 'link bus' }, [
+    el('path', { class: 'link-base', d }),
+    el('path', { class: 'link-flow', d }),
+  ]);
 }
 
 function sparkPath(history, width, height) {
@@ -221,10 +285,20 @@ function buildDiagram(next) {
   const nodeLayer = el('g', { class: 'node-layer' });
   svg.append(linkLayer, nodeLayer);
 
+  // A parent with one child keeps the soft curve; a parent fanning out to several gets a bus,
+  // drawn below, so the wrapped rows underneath stay readable.
+  const children = new Map();
+  for (const node of next.nodes) {
+    if (!node.parent) continue;
+    if (!children.has(node.parent)) children.set(node.parent, []);
+    children.get(node.parent).push(node);
+  }
+
   for (const node of next.nodes) {
     const parent = node.parent ? layout.pos.get(node.parent) : null;
     const self = layout.pos.get(node.id);
     if (!parent || !self) continue;
+    if ((children.get(node.parent) || []).length > 1) continue;
 
     const x1 = parent.x + parent.w / 2;
     const y1 = parent.y + parent.h;
@@ -239,6 +313,49 @@ function buildDiagram(next) {
     ]);
     linkLayer.appendChild(group);
     linkEls.set(node.id, group);
+  }
+
+  // One bus per parent that fans out: down out of the card, across to the connector beside its
+  // block, then a rail above each wrapped row with a short stem into every card. The rails sit in
+  // the gaps between rows, so no line ever runs over a card.
+  for (const [parentId, kids] of children) {
+    if (kids.length < 2) continue;
+    const parent = layout.pos.get(parentId);
+    if (!parent) continue;
+    const spots = kids.map((kid) => layout.pos.get(kid.id)).filter(Boolean);
+    if (!spots.length) continue;
+
+    const trunk = spots[0].trunk;
+    const lane = parent.y + parent.h + 14;
+    const rows = new Map();
+    for (const spot of spots) {
+      if (!rows.has(spot.y)) rows.set(spot.y, []);
+      rows.get(spot.y).push(spot);
+    }
+    const rowYs = [...rows.keys()].sort((a, b) => a - b);
+
+    linkLayer.appendChild(
+      busLine(
+        `M ${parent.x + parent.w / 2} ${parent.y + parent.h} V ${lane} H ${trunk} V ${rowYs[rowYs.length - 1] - 12}`,
+      ),
+    );
+    for (const [rowY, rowSpots] of rows) {
+      const right = Math.max(...rowSpots.map((spot) => spot.x + spot.w / 2));
+      linkLayer.appendChild(busLine(`M ${trunk} ${rowY - 12} H ${right}`));
+    }
+
+    for (const kid of kids) {
+      const spot = layout.pos.get(kid.id);
+      if (!spot) continue;
+      const group = el('g', { class: 'link' }, [
+        el('path', {
+          class: 'stem-base',
+          d: `M ${spot.x + spot.w / 2} ${spot.y - 12} V ${spot.y}`,
+        }),
+      ]);
+      linkLayer.appendChild(group);
+      linkEls.set(kid.id, group);
+    }
   }
 
   for (const node of next.nodes) {
