@@ -27,6 +27,7 @@
       <div class="chips" id="chips"></div>
       <div class="topbar-right">
         <button type="button" class="mute-btn" id="reload-config" title="Re-read network.json after editing it by hand">Reload config</button>
+        <button type="button" class="mode" id="mode-badge" title="Click to switch between simulated demo checks and live checks">Demo data</button>
         <div class="mute-box">
           <select id="mute-period" aria-label="Mute duration">
             <option value="15">15m</option>
@@ -36,13 +37,13 @@
           </select>
           <button type="button" class="mute-btn" id="mute-all" title="Silence all alerts for the selected period">Mute all</button>
         </div>
-        <span class="mode" id="mode-badge">Demo data</span>
         <span class="updated">updated <time id="updated">—</time></span>
       </div>
     </header>
 
     <p class="notice" id="notice" hidden></p>
     <p class="notice" id="reload-msg" hidden></p>
+    <p class="notice" id="action-msg" hidden></p>
 
     <main>
       <section class="panel diagram-panel">
@@ -65,62 +66,22 @@
           <div class="panel-head">
             <h2>Monitored hosts</h2>
             <div class="head-tools">
+              <button type="button" class="test-alert" id="add-host" title="Add a host to monitor">+ Host</button>
+              <button type="button" class="test-alert" id="alert-settings" title="Set the webhook alerts are posted to">Alerts</button>
               <button type="button" class="test-alert" id="test-alert" title="Send a test alert to the configured webhook">Test alert</button>
               <span class="count" id="host-count">—</span>
             </div>
           </div>
           <div class="hosts" id="hosts"></div>
-          <details class="add-box">
-            <summary>Add a node</summary>
-            <form class="add-form" id="add-form" autocomplete="off">
-              <div class="row">
-                <label>
-                  Type
-                  <select name="kind" id="kind-select">
-                    <option value="host">Host (checked)</option>
-                    <option value="switch">Switch</option>
-                    <option value="firewall">Firewall</option>
-                    <option value="cloud">Cloud / WAN</option>
-                  </select>
-                </label>
-                <label>Name <input name="name" placeholder="nas-02" maxlength="40" required /></label>
-              </div>
-              <label id="address-field">
-                Address
-                <input name="address" id="address-input" placeholder="192.168.1.21" required />
-              </label>
-              <div class="row" id="check-field">
-                <label>
-                  Check
-                  <select name="type" id="type-select">
-                    <option value="tcp">TCP port</option>
-                    <option value="ping">Ping (ICMP)</option>
-                    <option value="snmp">SNMP</option>
-                    <option value="http">HTTP(S)</option>
-                    <option value="dns">DNS lookup</option>
-                  </select>
-                </label>
-                <label id="port-field">
-                  Port <input name="port" type="number" min="1" max="65535" placeholder="22" required />
-                </label>
-                <label id="community-field" hidden>
-                  Community <input name="community" value="public" maxlength="64" />
-                </label>
-              </div>
-              <label id="detail-field" hidden>
-                Note <input name="detail" placeholder="48-port L2" maxlength="80" />
-              </label>
-              <label>Attach to <select name="parent" id="parent-select"></select></label>
-              <button type="submit">Add</button>
-              <p class="form-msg" id="form-msg"></p>
-            </form>
-          </details>
         </section>
 
         <section class="panel infra-panel">
           <div class="panel-head">
             <h2>Infrastructure</h2>
-            <span class="count" id="infra-count">—</span>
+            <div class="head-tools">
+              <button type="button" class="test-alert" id="add-infra" title="Add a switch, firewall or the WAN cloud">+ Infrastructure</button>
+              <span class="count" id="infra-count">—</span>
+            </div>
           </div>
           <div class="infra" id="infra"></div>
         </section>
@@ -134,6 +95,77 @@
         </section>
       </aside>
     </main>
+
+    <dialog id="add-dialog" class="confirm add-dialog">
+      <form class="add-form" id="add-form" autocomplete="off">
+        <h3>Add a node</h3>
+        <div class="row">
+          <label>
+            Type
+            <select name="kind" id="kind-select">
+              <option value="host">Host (checked)</option>
+              <option value="switch">Switch</option>
+              <option value="firewall">Firewall</option>
+              <option value="cloud">Cloud / WAN</option>
+            </select>
+          </label>
+          <label>Name <input name="name" placeholder="nas-02" maxlength="40" required /></label>
+        </div>
+        <label id="address-field">
+          Address
+          <input name="address" id="address-input" placeholder="192.168.1.21" required />
+        </label>
+        <div class="row" id="check-field">
+          <label>
+            Check
+            <select name="type" id="type-select">
+              <option value="tcp">TCP port</option>
+              <option value="ping">Ping (ICMP)</option>
+              <option value="snmp">SNMP</option>
+              <option value="http">HTTP(S)</option>
+              <option value="dns">DNS lookup</option>
+            </select>
+          </label>
+          <label id="port-field">
+            Port <input name="port" type="number" min="1" max="65535" placeholder="22" required />
+          </label>
+          <label id="community-field" hidden>
+            Community <input name="community" value="public" maxlength="64" />
+          </label>
+        </div>
+        <label id="detail-field" hidden>
+          Note <input name="detail" placeholder="48-port L2" maxlength="80" />
+        </label>
+        <label>Attach to <select name="parent" id="parent-select"></select></label>
+        <div class="confirm-actions">
+          <button type="button" class="ghost" id="add-cancel">Cancel</button>
+          <button type="submit">Add</button>
+        </div>
+        <p class="form-msg" id="form-msg"></p>
+      </form>
+    </dialog>
+
+    <dialog id="alerts-dialog" class="confirm">
+      <form id="alerts-form" autocomplete="off">
+        <h3>Alerts</h3>
+        <p id="alerts-state">—</p>
+        <label>
+          Webhook URL
+          <input name="webhook" id="webhook-input" type="url" placeholder="https://…" />
+        </label>
+        <label>
+          Quiet period (ms)
+          <input name="quietMs" id="quiet-ms" type="number" min="0" max="86400000" step="1000" value="60000" />
+        </label>
+        <p class="hint">Write-only: the URL can carry a token and this page is readable by anything that can reach the port, so it is never sent back. Leave the field blank to keep the one already set.</p>
+        <div class="confirm-actions">
+          <button type="button" class="ghost" id="alerts-cancel">Cancel</button>
+          <button type="button" class="ghost danger" id="alerts-off">Turn off</button>
+          <button type="submit">Save</button>
+        </div>
+        <p class="form-msg" id="alerts-msg"></p>
+      </form>
+    </dialog>
 
     <dialog id="remove-dialog" class="confirm">
       <form method="dialog">

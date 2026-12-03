@@ -20,6 +20,10 @@ const HOST = process.env.HOST || '0.0.0.0';
 // Optional: when set, changing anything needs the same value in an Authorization header. The
 // dashboard asks for it once and keeps it for the tab; a curl has to pass it explicitly.
 const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
+// An env webhook outranks the file, so the dashboard cannot set one while this is in play: it
+// would report success and deliver to the other URL.
+const ENV_WEBHOOK = (process.env.NETWATCH_WEBHOOK || '').trim();
+const ENV_MODE = (process.env.MODE || '').trim();
 // Loopback is the only bind address the rest of the network cannot reach. Anything else serves
 // host names, addresses and statuses to whoever can route to the port.
 const LOOPBACK_HOST = /^(?:127(?:\.\d+){1,3}|::1|localhost|\[::1\])$/i;
@@ -49,17 +53,6 @@ if (process.argv.includes('--version')) {
   return;
 }
 
-// The settings the monitor reads once, when it starts. A reload cannot apply a new value for
-// these, so it compares the file with what this process started on and says when they differ —
-// an env override never shows up as a change the file made. pollMs and timeoutMs are not here:
-// a running loop adopts them through Monitor.reconfigure().
-const STARTUP_SETTINGS = ['mode', 'alerts'];
-function settingsOf(source) {
-  const settings = {};
-  for (const key of STARTUP_SETTINGS) settings[key] = JSON.stringify(source[key]);
-  return settings;
-}
-
 let config;
 try {
   config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -75,11 +68,10 @@ if (!config || typeof config !== 'object' || Array.isArray(config)) {
 // Validation and a reload both read the file as written, before the env override and the array
 // fix-up below.
 const configWarnings = configProblems(config);
-const startedWith = settingsOf(config);
 
 // The mode a dashboard edit writes back: the one in the file, never the env override.
 let fileMode = config.mode;
-if (process.env.MODE) config.mode = process.env.MODE;
+if (ENV_MODE) config.mode = ENV_MODE;
 // The monitor only ever gets an array.
 if (!Array.isArray(config.nodes)) config.nodes = [];
 // Not a problem with the file, and not a reason to fail a start: the config works, it is just
@@ -104,7 +96,7 @@ if (process.argv.includes('--probe')) {
 
 const journal = new Journal(JOURNAL_PATH);
 const monitor = new Monitor(config, journal, {
-  webhook: process.env.NETWATCH_WEBHOOK || null,
+  webhook: ENV_WEBHOOK || null,
   community: process.env.NETWATCH_SNMP_COMMUNITY || '',
 });
 const hub = new SseHub();
@@ -258,6 +250,18 @@ function configProblems(raw) {
   if (!Array.isArray(raw.nodes)) problems.push('"nodes" must be an array');
   if (raw.mode && raw.mode !== 'demo' && raw.mode !== 'live') {
     problems.push(`mode "${raw.mode}" must be demo or live`);
+  }
+  // The webhook is checked here too, so a hand edit that reload would otherwise adopt cannot
+  // leave a monitor that believes it will deliver to a URL no transport can reach.
+  if (raw.alerts != null) {
+    const alerts = raw.alerts;
+    if (typeof alerts !== 'object' || Array.isArray(alerts)) {
+      problems.push('"alerts" must be an object');
+    } else if (typeof alerts.webhook === 'string' && alerts.webhook.trim() && !/^https?:\/\//i.test(alerts.webhook.trim())) {
+      problems.push('alerts.webhook must be an http or https URL');
+    } else if (alerts.webhook != null && typeof alerts.webhook !== 'string') {
+      problems.push('alerts.webhook must be an http or https URL');
+    }
   }
 
   const byId = new Map();
@@ -690,17 +694,22 @@ async function editNode(req, res, id) {
     changes.kind = kind;
   }
 
-  if (node.check && ('type' in body || 'address' in body)) {
-    const targetType = String(body.type || node.check.type || '').toLowerCase();
-    // A dns check's nameserver and expected answer have no field in the editor, so an edit keeps
-    // what the file already says — and drops them when the check becomes another type.
-    const keepDns = targetType === 'dns' && node.check.type === 'dns';
+  // A node on the diagram can start being checked from its own editor, and a checked host can
+  // stop: an empty type is the "no check" choice, and anything else builds the check a host edit
+  // builds. Either way the node keeps its place in the tree.
+  if ('type' in body && String(body.type || '') === '') {
+    if (node.check) changes.clearCheck = true;
+  } else if ('type' in body || 'address' in body) {
+    const targetType = String(body.type || (node.check && node.check.type) || '').toLowerCase();
+    // A dns check's nameserver and expected answer are only meaningful while the check stays a
+    // dns one, so an edit keeps what the file already says — and drops them when the type moves.
+    const keepDns = targetType === 'dns' && Boolean(node.check) && node.check.type === 'dns';
     // Keep settings the editor does not show, so changing a port cannot reset them.
     const built = buildCheck({
       ...body,
       ...(keepDns ? { server: body.server ?? node.check.server, expect: body.expect ?? node.check.expect } : {}),
-      community: body.community || node.check.community,
-      version: body.version || node.check.version,
+      community: body.community || (node.check && node.check.community),
+      version: body.version || (node.check && node.check.version),
     });
     if (built.error) return send(res, 400, { error: built.error });
     changes.check = built.check;
@@ -717,7 +726,8 @@ async function editNode(req, res, id) {
     if (changes.parent) node.parent = changes.parent;
     else delete node.parent;
   }
-  if ('check' in changes) node.check = changes.check;
+  if (changes.clearCheck) delete node.check;
+  else if ('check' in changes) node.check = changes.check;
 
   retier();
   try {
@@ -727,7 +737,14 @@ async function editNode(req, res, id) {
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
 
-  if ('check' in changes) monitor.updateNode(id, node.check);
+  if (changes.clearCheck) {
+    // The node stays on the diagram and stops being watched: the same pair a reload runs when a
+    // host loses its check in the file.
+    monitor.removeNode(id);
+    monitor.addNode(node);
+  } else if ('check' in changes) {
+    monitor.updateNode(id, node.check);
+  }
   // The editor always sends every field, so note only what actually differs.
   const notes = [];
   if (changes.name && changes.name !== before.name) notes.push(`renamed to ${node.name}`);
@@ -740,7 +757,9 @@ async function editNode(req, res, id) {
   if ('parent' in changes && changes.parent !== before.parent) {
     notes.push(`moved under ${parentLabel(changes.parent)}`);
   }
-  if ('check' in changes) {
+  if (changes.clearCheck) {
+    notes.push('no longer checked');
+  } else if ('check' in changes) {
     notes.push(`now checks ${node.check.host || node.check.url}${node.check.port ? `:${node.check.port}` : ''}`);
   }
   if (notes.length) monitor.describeChange(`${before.name} ${notes.join(', ')}`, id);
@@ -786,6 +805,74 @@ function removeNodeRoute(res, id, mode) {
   }
 
   for (const entry of removing) monitor.removeNode(entry);
+  return send(res, 200, monitor.snapshot());
+}
+
+// The demo a fresh install starts on is a file setting, so the dashboard changing it writes the
+// file and switches the running loop — a button that needed a restart would be half a feature.
+async function setModeRoute(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+  const mode = String(body.mode || '').toLowerCase();
+  if (mode !== 'demo' && mode !== 'live') return send(res, 400, { error: 'Mode must be demo or live' });
+  if (ENV_MODE) {
+    return send(res, 409, {
+      error: `MODE=${ENV_MODE} is set for this process — change it in /etc/default/netwatch, or wherever this one is started, instead`,
+    });
+  }
+  if (mode === monitor.mode) return send(res, 200, monitor.snapshot());
+
+  const before = { mode: config.mode, fileMode };
+  config.mode = mode;
+  fileMode = mode;
+  try {
+    saveConfig();
+  } catch (err) {
+    config.mode = before.mode;
+    fileMode = before.fileMode;
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+  monitor.setMode(mode);
+  return send(res, 200, monitor.snapshot());
+}
+
+// The dashboard sets the webhook but never reads it back: a URL in an alerting service often
+// carries a token, and reads are open to anything that can reach the port. So the form starts
+// blank, a blank field keeps what the file says, and an empty string clears it.
+async function setAlertsRoute(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+  if (ENV_WEBHOOK) {
+    return send(res, 409, {
+      error: 'NETWATCH_WEBHOOK is set for this process — change it where it is set instead',
+    });
+  }
+
+  const current = config.alerts || {};
+  const webhook = 'webhook' in body ? String(body.webhook || '').trim() : current.webhook;
+  let quietMs = current.quietMs;
+  if (body.quietMs != null && body.quietMs !== '') {
+    quietMs = Number(body.quietMs);
+    if (!Number.isInteger(quietMs) || quietMs < 0 || quietMs > 86400000) {
+      return send(res, 400, { error: 'Quiet period must be between 0 and 86400000 ms' });
+    }
+  }
+
+  // Validated before anything is written, so a rejected URL leaves the working webhook alone.
+  const problem = monitor.configureAlerts({ ...current, webhook, quietMs });
+  if (problem) return send(res, 400, { error: problem });
+
+  const before = config.alerts;
+  config.alerts = { ...current, webhook, quietMs: monitor.alerts.quietMs };
+  try {
+    saveConfig();
+  } catch (err) {
+    if (before === undefined) delete config.alerts;
+    else config.alerts = before;
+    monitor.configureAlerts(current);
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+  monitor.describeChange(webhook ? 'Alert webhook set' : 'Alert webhook cleared');
   return send(res, 200, monitor.snapshot());
 }
 
@@ -928,6 +1015,8 @@ const server = http.createServer(async (req, res) => {
       return send(res, report.ok ? 200 : 422, report);
     }
     if (url.pathname === '/api/stream') return stream(req, res);
+    if (url.pathname === '/api/mode' && req.method === 'POST') return await setModeRoute(req, res);
+    if (url.pathname === '/api/alerts' && req.method === 'POST') return await setAlertsRoute(req, res);
     if (url.pathname === '/api/hosts' && req.method === 'POST') return await addHost(req, res);
     if (url.pathname === '/api/nodes' && req.method === 'POST') return await addNode(req, res);
 
@@ -1010,8 +1099,8 @@ function reloadConfig() {
     return { ok: false, problems };
   }
 
-  // The process keeps running on the mode it started with, but the file has moved on: the next
-  // dashboard edit has to write the file's new mode back, not quietly restore the old one.
+  // The file's mode is what a later dashboard edit writes back, so it follows the file here even
+  // before the switch below runs.
   fileMode = next.mode;
 
   const wanted = new Map(next.nodes.map((node) => [node.id, node]));
@@ -1060,7 +1149,30 @@ function reloadConfig() {
   if ('title' in next) config.title = next.title;
   else delete config.title;
 
-  // The loop's timings are numbers it can adopt; the mode and the alert settings are not.
+  // Mode and the alert settings are adopted too, so a hand edit and a dashboard button are the
+  // same kind of change: nothing in the file waits for a restart that the UI's own button would
+  // not need. An env override still outranks the file and is never written back over it.
+  if (next.mode && next.mode !== monitor.mode) {
+    if (ENV_MODE) {
+      console.error(
+        `netwatch: SIGHUP: MODE=${ENV_MODE} pins this process to ${monitor.mode} mode — unset it and restart to use ${next.mode}`,
+      );
+    } else {
+      monitor.setMode(next.mode);
+      changed.push(`mode → ${next.mode}`);
+    }
+  }
+  if (!ENV_WEBHOOK && JSON.stringify(next.alerts || null) !== JSON.stringify(config.alerts || null)) {
+    const problem = monitor.configureAlerts(next.alerts || {});
+    if (problem) {
+      console.error(`netwatch: SIGHUP: alerts.webhook not adopted — ${problem}`);
+    } else {
+      config.alerts = next.alerts || {};
+      changed.push('alert settings');
+    }
+  }
+
+  // The loop's timings are numbers it can adopt last, once the mode decides the interval.
   monitor.reconfigure(next);
 
   const moved = [];
@@ -1070,16 +1182,9 @@ function reloadConfig() {
   const summary = moved.length ? moved.join(', ') : 'no changes';
   console.log(`netwatch: SIGHUP: reloaded ${CONFIG_PATH} — ${summary}`);
 
-  const stale = STARTUP_SETTINGS.filter((key) => JSON.stringify(next[key]) !== startedWith[key]);
-  if (stale.length) {
-    console.error(
-      `netwatch: SIGHUP: ${stale.join(', ')} ${stale.length === 1 ? 'is' : 'are'} read at startup — restart the service to apply ${stale.length === 1 ? 'it' : 'them'}`,
-    );
-  }
-
   monitor.describeChange(`Reloaded ${CONFIG_PATH}: ${summary}`);
   scheduleBroadcast();
-  return { ok: true, added, removed, changed, stale };
+  return { ok: true, added, removed, changed };
 }
 
 process.on('SIGHUP', reloadConfig);

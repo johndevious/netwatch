@@ -40,7 +40,7 @@ That guard is about cross-site requests, not about who is allowed in. Setting `N
 
 `network.json` holds the title, mode, poll interval, timeout and the node list. The diagram lays itself out from `tier` and `parent`, so the config is the whole topology. Dashboard edits are written back through `network.json.tmp` and a rename, so an interrupted save swaps in the old file rather than a half-written one — the same way the journal is written.
 
-A hand edit is picked up without dropping the service: `sudo systemctl reload netwatch`, or `kill -HUP <pid>` for a process started some other way. The reload runs the same checks `--check` runs and only adopts the file when they all pass — a file that fails them is reported on stderr and the config in use stays, so a typo cannot take the diagram down. Nodes, their names, parents and checks, and the title reload, and so do `pollMs` and `timeoutMs`: the loop reschedules its hosts on the new interval and keeps their counters. `mode` and `alerts` are read once at startup, so a change to one of those is named on stderr and waits for a restart. The mode the reloaded file carries is what later dashboard saves write back, so a hand edit is not undone by the next save — the process itself keeps running the mode it started with. `POST /api/reload` does the same reload from the dashboard's **Reload config** button, and answers with what was adopted, or with the problems that stopped it.
+A hand edit is picked up without dropping the service: `sudo systemctl reload netwatch`, or `kill -HUP <pid>` for a process started some other way. The reload runs the same checks `--check` runs and only adopts the file when they all pass — a file that fails them is reported on stderr and the config in use stays, so a typo cannot take the diagram down. Nodes, their names, parents and checks, the title, `pollMs`, `timeoutMs`, `mode` and the alert settings all change on a reload: the loop reschedules its hosts on the new interval and keeps their counters, and a mode change starts every host over, because numbers a simulation invented say nothing about a real device. An env `MODE` or `NETWATCH_WEBHOOK` still outranks the file and is never written back over it. `POST /api/reload` does the same reload from the dashboard's **Reload config** button, and answers with what was adopted, or with the problems that stopped it.
 
 ```json
 {
@@ -62,7 +62,7 @@ A hand edit is picked up without dropping the service: `sudo systemctl reload ne
 }
 ```
 
-A node without `check` is drawn but not monitored, which is how routers and switches that only carry the diagram are represented.
+A node without `check` is drawn but not monitored, which is how routers and switches that only carry the diagram are represented. A switch can carry a check too — its editor offers the same types — and adding one moves it into the monitored list, which is what watching the switch itself means.
 
 ### Check types
 
@@ -171,11 +171,13 @@ The container runs as the unprivileged `node` user, with `cap_net_raw` set on th
 - `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, and `sysName` fills in the SNMP name.
 - `"mode": "live"` runs the real TCP, HTTP, ping and SNMP checks against the configured addresses.
 
-`MODE=live node server.js` overrides the file for a one-off run. Hosts added, edited or removed from the dashboard are written back to `network.json`, so the file stays the source of truth in both modes.
+The **Demo data** badge in the header switches modes (`POST /api/mode`): it writes `mode` to `network.json` and the running loop changes at once, so the demo a fresh install starts on is one click from watching real devices, and one from going back. Every host starts over across a switch — its counters, sparkline and 24-hour buckets — because a simulated uptime is not evidence about a real device. The demo loop also polls faster, so `/api/state` reports the interval actually in use. An env `MODE` (`MODE=live node server.js`) still outranks the file, and the badge refuses to change a mode it could not make stick.
+
+Hosts added, edited or removed from the dashboard are written back to `network.json`, so the file stays the source of truth in both modes.
 
 Each host row has three actions: **edit** changes its check type, address and port in place; **mute** silences it for 30 minutes; **×** stops monitoring it and asks for confirmation first. Editing re-points the host at a different target, so its counters, sparkline and 24-hour buckets start over, while an untouched SNMP community survives the edit.
 
-The same form adds the rest of the tree: pick Switch, Firewall or Cloud/WAN and a name, and it appears in the **Infrastructure** panel with a parent dropdown. Rows in that panel (and the host editor) can be reparented at any time — the diagram re-tiers itself, and the alert grouping follows the new parents. Each infrastructure row also has an **edit** action: the same inline form the hosts use, for its name, kind and note, so a typo is a fix rather than a remove-and-re-add.
+The rest of the tree comes from the same dialog: **+ Host** opens it on a host and **+ Infrastructure** in the other panel header opens it on a switch; pick Switch, Firewall or Cloud/WAN, a name and a parent, and it appears in the **Infrastructure** panel with a parent dropdown. Rows in that panel (and the host editor) can be reparented at any time — the diagram re-tiers itself, and the alert grouping follows the new parents. Each infrastructure row also has an **edit** action: the same inline form the hosts use, for its name, kind, note and an optional check, so a typo is a fix rather than a remove-and-re-add and a switch you want to watch does not have to be entered twice.
 
 ![Editing an infrastructure node in place](docs/netwatch-edit-node.png) The add form's Attach-to list and the parent dropdowns leave out the node itself and anything below it, so the tree cannot be made circular.
 
@@ -218,6 +220,8 @@ The body:
   "at": "2026-12-02T02:10:00.000Z"
 }
 ```
+
+The webhook can also be set from the dashboard: **Alerts**, next to **Test alert**, writes `alerts.webhook` and `alerts.quietMs` into `network.json` and applies them to the running monitor (`POST /api/alerts`). The field is write-only — it starts blank, blank keeps the URL already set, and the value is never sent back to the browser, because a webhook URL can carry a token while `/api/state` is readable by anything that can reach the port. **Turn off** clears it. An env `NETWATCH_WEBHOOK` refuses the change rather than accepting one it would override.
 
 `event` is `down` for an outage and `up` for the recovery, and `test` for a test alert; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
 

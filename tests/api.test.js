@@ -224,6 +224,118 @@ describe('node API', () => {
     assert.equal(fs.statSync(server.configPath).mode & 0o777, 0o600);
   });
 
+  test('switches between demo and live from the dashboard, writing the mode to the file', async () => {
+    // Every test server starts with MODE=demo, which the file cannot beat: say so rather than
+    // accepting a switch that the next restart would undo.
+    const pinned = await api(server, 'POST', '/api/mode', { mode: 'live' });
+    assert.equal(pinned.status, 409);
+    assert.match(pinned.body.error, /MODE=demo is set/);
+
+    await server.stop();
+    server = await startServer(baseNodes(), { MODE: '' });
+
+    const refused = await api(server, 'POST', '/api/mode', { mode: 'prod' });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error, /demo or live/);
+
+    const started = await api(server, 'GET', '/api/state');
+    assert.equal(started.body.mode, 'demo');
+    assert.ok(started.body.nodes.some((node) => node.monitored), 'the demo config has hosts to switch');
+
+    const live = await api(server, 'POST', '/api/mode', { mode: 'live' });
+    assert.equal(live.status, 200, live.text);
+    assert.equal(live.body.mode, 'live');
+    assert.equal(server.readConfig().mode, 'live');
+    // A demo run invents its numbers, so they go instead of becoming a claim about real hosts.
+    assert.ok(
+      live.body.nodes.filter((node) => node.monitored).every((node) => node.status === 'unknown'),
+      'the simulated statuses are dropped on the way to live checks',
+    );
+
+    const back = await api(server, 'POST', '/api/mode', { mode: 'demo' });
+    assert.equal(back.status, 200, back.text);
+    assert.equal(back.body.mode, 'demo');
+    assert.equal(server.readConfig().mode, 'demo');
+
+    // The same switch by hand, which is what the reload path has to adopt too.
+    fs.writeFileSync(server.configPath, `${JSON.stringify({ ...server.readConfig(), mode: 'live' }, null, 2)}\n`);
+    const reloaded = await api(server, 'POST', '/api/reload');
+    assert.equal(reloaded.status, 200, reloaded.text);
+    assert.ok(reloaded.body.changed.includes('mode → live'), reloaded.text);
+    assert.equal((await api(server, 'GET', '/api/state')).body.mode, 'live');
+  });
+
+  test('sets the alert webhook from the dashboard without ever handing it back', async () => {
+    // Switching to live is how a stored webhook is shown to start delivering, and MODE=demo
+    // would refuse that switch.
+    await server.stop();
+    server = await startServer(baseNodes(), { MODE: '' });
+
+    const url = 'http://127.0.0.1:9/netwatch-secret-hook';
+    const saved = await api(server, 'POST', '/api/alerts', { webhook: url, quietMs: 5000 });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.body.alerts.configured, true);
+    assert.equal(saved.body.alerts.quietMs, 5000);
+    assert.equal(server.readConfig().alerts.webhook, url);
+    assert.equal(server.readConfig().alerts.quietMs, 5000);
+    assert.equal(saved.body.alerts.enabled, false, 'demo mode stores the URL and delivers nothing');
+
+    const state = await api(server, 'GET', '/api/state');
+    assert.equal(
+      JSON.stringify(state.body).includes('netwatch-secret-hook'),
+      false,
+      'the webhook can carry a token, so reads never carry it back',
+    );
+
+    // The same URL starts delivering once the checks are real, without a restart.
+    const live = await api(server, 'POST', '/api/mode', { mode: 'live' });
+    assert.equal(live.body.alerts.enabled, true);
+    await api(server, 'POST', '/api/mode', { mode: 'demo' });
+
+    // A save that leaves the field out keeps it, and a URL it cannot use leaves it alone rather
+    // than switching alerting off as a side effect.
+    const kept = await api(server, 'POST', '/api/alerts', { quietMs: 1000 });
+    assert.equal(kept.status, 200, kept.text);
+    assert.equal(server.readConfig().alerts.webhook, url);
+
+    const refused = await api(server, 'POST', '/api/alerts', { webhook: 'ftp://127.0.0.1/hook' });
+    assert.equal(refused.status, 400);
+    assert.equal(server.readConfig().alerts.webhook, url);
+
+    const cleared = await api(server, 'POST', '/api/alerts', { webhook: '' });
+    assert.equal(cleared.status, 200, cleared.text);
+    assert.equal(cleared.body.alerts.configured, false);
+    assert.equal(server.readConfig().alerts.webhook, '');
+
+    const badQuiet = await api(server, 'POST', '/api/alerts', { quietMs: -1 });
+    assert.equal(badQuiet.status, 400);
+  });
+
+  test('gives an infrastructure node a check, and takes it away again', async () => {
+    const added = await api(server, 'POST', '/api/nodes', { name: 'core-sw2', kind: 'switch', detail: 'lab' });
+    assert.equal(added.status, 201, added.text);
+    const id = added.body.nodes.find((node) => node.name === 'core-sw2').id;
+    assert.equal(find(added.body, id).monitored, false);
+
+    const checked = await api(server, 'PATCH', `/api/nodes/${id}`, { type: 'ping', address: '127.0.0.1' });
+    assert.equal(checked.status, 200, checked.text);
+    assert.equal(find(checked.body, id).monitored, true);
+    assert.equal(find(checked.body, id).check.type, 'ping');
+    assert.equal(find(checked.body, id).kind, 'switch', 'watching a switch does not make it a host');
+    assert.deepEqual(server.readConfig().nodes.find((node) => node.id === id).check, {
+      type: 'ping',
+      host: '127.0.0.1',
+      slowMs: 120,
+    });
+
+    // An empty type is the editor's "no check": the node keeps its place and stops being watched.
+    const cleared = await api(server, 'PATCH', `/api/nodes/${id}`, { type: '' });
+    assert.equal(cleared.status, 200, cleared.text);
+    assert.equal(find(cleared.body, id).monitored, false);
+    assert.equal(find(cleared.body, id).check, null);
+    assert.equal('check' in server.readConfig().nodes.find((node) => node.id === id), false);
+  });
+
   test('SIGHUP adopts a hand-edited config, and a bad file changes nothing', async () => {
     const ids = async () => (await api(server, 'GET', '/api/state')).body.nodes.map((node) => node.id);
     assert.deepEqual(await ids(), ['wan', 'fw', 'sw', 'nas-01', 'db-01']);
@@ -268,7 +380,7 @@ describe('node API', () => {
       'a new poll interval is adopted by the running loop, not only named',
     );
 
-    // A reload cannot switch modes, but the mode it adopts has to survive the next dashboard
+    // A reload adopts the mode too, and the mode it adopts has to survive the next dashboard
     // edit — otherwise that save quietly restores the mode the file was just edited away from.
     const live = { ...server.readConfig(), mode: 'live' };
     fs.writeFileSync(server.configPath, `${JSON.stringify(live, null, 2)}\n`);
@@ -285,8 +397,9 @@ describe('node API', () => {
     assert.equal(
       (await api(server, 'GET', '/api/state')).body.mode,
       'demo',
-      'the running mode waits for a restart',
+      'MODE=demo pins the running process, so the file cannot switch it',
     );
+    assert.match(server.log(), /MODE=demo pins this process/, 'and the pin is said out loud');
 
     // Kept while the file still holds the good config: the bad write below replaces it.
     const kept = server.readConfig();
@@ -323,7 +436,7 @@ describe('node API', () => {
 
     const res = await api(server, 'POST', '/api/reload');
     assert.equal(res.status, 200, res.text);
-    assert.deepEqual(res.body, { ok: true, added: ['ui-01'], removed: [], changed: [], stale: [] });
+    assert.deepEqual(res.body, { ok: true, added: ['ui-01'], removed: [], changed: [] });
     const adopted = await api(server, 'GET', '/api/state');
     assert.ok(adopted.body.nodes.some((node) => node.id === 'ui-01'));
 
@@ -828,9 +941,10 @@ describe('node API', () => {
     });
 
     test('ignores fields the node cannot take', async () => {
-      // An infra node has no check, and a monitored host has no kind to change.
-      refused(await api(server, 'PATCH', '/api/nodes/sw', { type: 'tcp', address: '127.0.0.1', port: 22 }), 400, 'Nothing to change');
+      // A monitored host has no kind to change, and naming no check field changes nothing on a
+      // node that has none either.
       refused(await api(server, 'PATCH', '/api/nodes/nas-01', { kind: 'switch' }), 400, 'Nothing to change');
+      refused(await api(server, 'PATCH', '/api/nodes/sw', { port: 22 }), 400, 'Nothing to change');
     });
 
     test('changes kind and note on an infrastructure node', async () => {

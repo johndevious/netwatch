@@ -124,7 +124,9 @@ body {
 }
 
 .mode {
+  font: inherit;
   font-size: 10.5px;
+  cursor: pointer;
   font-weight: 600;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -139,6 +141,15 @@ body {
   color: #a7f3d0;
   border-color: #1d4b3d;
   background: #0c2019;
+}
+
+.mode:hover {
+  border-color: #2f6d8a;
+}
+
+.mode:disabled {
+  cursor: default;
+  opacity: 0.65;
 }
 
 .updated {
@@ -328,14 +339,6 @@ main {
 .hosts-panel {
   flex: 1 1 50%;
   min-height: 240px;
-}
-
-/* The open add form is taller than the panel's half share (and than the narrow-screen
-   max-height), so give the panel its content height instead of letting overflow hide the
-   host list and the panel header. */
-.hosts-panel:has(.add-box[open]) {
-  flex: 1 0 auto;
-  max-height: none;
 }
 
 .events-panel {
@@ -897,53 +900,43 @@ dialog.confirm::backdrop {
   font-size: 12.5px;
 }
 
-/* ---------- add form ---------- */
-
-.add-box {
-  flex: 0 0 auto;
-  border-top: 1px solid var(--line);
-  background: #0a131a;
-}
-
-.add-box > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  cursor: pointer;
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-  color: var(--muted);
-  list-style: none;
-  user-select: none;
-}
-
-.add-box > summary::-webkit-details-marker {
-  display: none;
-}
-
-.add-box > summary::before {
-  content: "+";
-  width: 11px;
-  color: #2dd4bf;
-  font-size: 13px;
-  line-height: 1;
-}
-
-.add-box[open] > summary::before {
-  content: "−";
-}
-
-.add-box > summary:hover {
-  color: var(--text);
-}
+/* ---------- add and alert dialogs ---------- */
 
 .add-form {
   display: grid;
   gap: 8px;
-  padding: 0 12px 12px;
+}
+
+.confirm label {
+  display: grid;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
+.confirm input,
+.confirm select {
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #1e2c39;
+  background: #08111a;
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.confirm input:focus,
+.confirm select:focus {
+  outline: none;
+  border-color: #2f6d8a;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+}
+
+.confirm .hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--dim);
 }
 
 .add-form label {
@@ -953,7 +946,8 @@ dialog.confirm::backdrop {
   color: var(--dim);
 }
 
-.add-form .row {
+.add-form .row,
+.confirm .row {
   display: flex;
   gap: 8px;
 }
@@ -985,6 +979,12 @@ dialog.confirm::backdrop {
   outline: none;
   border-color: #2f6d8a;
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+}
+
+.add-dialog .add-form button.ghost {
+  border-color: var(--line);
+  background: #0d1a23;
+  color: var(--muted);
 }
 
 .add-form button {

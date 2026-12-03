@@ -300,8 +300,8 @@ function renderHeader(next) {
   badge.className = `mode ${next.mode}`;
   badge.title =
     next.mode === 'demo'
-      ? 'Checks are simulated. Set "mode": "live" in network.json to monitor real devices.'
-      : `Polling every ${Math.round(next.pollMs / 1000)}s`;
+      ? 'Checks are simulated — click to monitor the real devices in network.json'
+      : `Polling every ${Math.round(next.pollMs / 1000)}s — click to go back to demo data`;
 
   $('updated').textContent = new Date(next.now).toLocaleTimeString([], { hour12: false });
 }
@@ -733,7 +733,7 @@ function renderHosts(next) {
   renderList($('hosts'), hosts, rows, {
     signature: (host) => (host.id === editingId ? 'editor' : rowSig(host, next.now)),
     build: (host) => (host.id === editingId ? editorRow(host) : hostRow(host, next.now)),
-    empty: 'No hosts are being monitored yet. Add one below.',
+    empty: 'No hosts are being monitored yet — use + Host to add one.',
     // Moving the editor row would drop the caret, so order waits until it closes.
     reorder: !editing,
   });
@@ -781,7 +781,7 @@ function infraRow(node, next) {
   edit.type = 'button';
   edit.className = 'host-edit';
   edit.textContent = 'edit';
-  edit.title = `Change ${node.name}'s name, kind or note`;
+  edit.title = `Change ${node.name}'s name, kind, note or check`;
   edit.setAttribute('aria-label', edit.title);
 
   const remove = document.createElement('button');
@@ -795,7 +795,8 @@ function infraRow(node, next) {
   return row;
 }
 
-// Name, kind and note for an infra node; the row's own dropdown already moves it.
+// Name, kind, note and check for an infra node; the row's own dropdown already moves it. A switch
+// with a check moves to the monitored list, which is what "watch this switch" means.
 function infraEditorRow(node) {
   const name = document.createElement('input');
   name.name = 'name';
@@ -822,10 +823,67 @@ function infraEditorRow(node) {
   detail.maxLength = 80;
   detail.setAttribute('aria-label', 'Note');
 
+  const checking = document.createElement('select');
+  checking.name = 'type';
+  checking.setAttribute('aria-label', 'Check');
+  for (const [value, label] of [['', 'No check'], ...CHECK_TYPES]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    checking.appendChild(option);
+  }
+  checking.value = '';
+
+  const address = document.createElement('input');
+  address.name = 'address';
+  address.placeholder = '192.168.1.1';
+  address.setAttribute('aria-label', 'Address to check');
+
+  const port = document.createElement('input');
+  port.name = 'port';
+  port.type = 'number';
+  port.min = '1';
+  port.max = '65535';
+  port.placeholder = '22';
+  port.setAttribute('aria-label', 'Port');
+
+  const community = document.createElement('input');
+  community.name = 'community';
+  community.value = 'public';
+  community.maxLength = 64;
+  community.setAttribute('aria-label', 'SNMP community');
+
+  const syncCheck = () => {
+    const type = checking.value;
+    address.hidden = !type;
+    port.hidden = !needsPort(type);
+    port.required = type === 'tcp';
+    community.hidden = type !== 'snmp';
+    address.placeholder = type === 'http' ? 'https://192.168.1.1/' : '192.168.1.1';
+  };
+  syncCheck();
+  checking.addEventListener('change', syncCheck);
+
   return inlineEditor(node, {
     rowClass: `infra-row editing kind-${node.kind || 'node'}`,
-    fields: [name, kind, detail],
-    body: () => ({ name: name.value.trim(), kind: kind.value, detail: detail.value.trim() }),
+    fields: [name, kind, detail, checking, address, port, community],
+    body: () => {
+      const type = checking.value;
+      return {
+        name: name.value.trim(),
+        kind: kind.value,
+        detail: detail.value.trim(),
+        // An empty type is the "no check" choice: the node stays on the diagram unmonitored.
+        type,
+        ...(type
+          ? {
+              address: address.value.trim(),
+              port: needsPort(type) ? port.value : undefined,
+              community: type === 'snmp' ? community.value : undefined,
+            }
+          : {}),
+      };
+    },
     errorText: 'Could not update node',
     cancel: () => {
       infraEditing = null;
@@ -847,7 +905,7 @@ function renderInfra(next) {
   renderList($('infra'), nodes, infraRows, {
     signature: (node) => (node.id === infraEditing ? 'editor' : infraSig(node, next)),
     build: (node) => (node.id === infraEditing ? infraEditorRow(node) : infraRow(node, next)),
-    empty: 'No switches or firewalls yet — add one below.',
+    empty: 'No switches or firewalls yet — use + Infrastructure to add one.',
     reorder: !infraEditing,
   });
 
@@ -916,7 +974,7 @@ function renderNotice(next) {
 
   if (next.mode === 'live' && !alerts.enabled) {
     text =
-      'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK, or nothing will tell you when a host goes down.';
+      'Alerts are off — press Alerts in the hosts panel (or set alerts.webhook in network.json), or nothing will tell you when a host goes down.';
   } else if (alerts.lastError) {
     const at = alerts.lastErrorAt
       ? ` since ${new Date(alerts.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
@@ -1142,6 +1200,25 @@ $('infra').addEventListener('change', async (event) => {
   }
 });
 
+// One dialog, opened from either panel: the kind decides whether it asks for a check or for a
+// note, which is why it belongs to neither panel in particular.
+function openAdd(kind) {
+  const form = $('add-form');
+  form.reset();
+  $('kind-select').value = kind;
+  const message = $('form-msg');
+  message.textContent = '';
+  message.className = 'form-msg';
+  syncFormFields();
+  $('add-dialog').showModal();
+  const name = form.querySelector('input[name="name"]');
+  if (name) name.focus();
+}
+
+$('add-host').addEventListener('click', () => openAdd('host'));
+$('add-infra').addEventListener('click', () => openAdd('switch'));
+$('add-cancel').addEventListener('click', () => $('add-dialog').close());
+
 $('type-select').addEventListener('change', syncFormFields);
 $('kind-select').addEventListener('change', syncFormFields);
 syncFormFields();
@@ -1182,8 +1259,14 @@ $('add-form').addEventListener('submit', async (event) => {
     form.reset();
     syncFormFields();
     renderParents(payload);
-    message.className = 'form-msg ok';
-    message.textContent = kind === 'host' ? `Monitoring ${name}` : `Added ${name}`;
+    $('add-dialog').close();
+    const bar = $('action-msg');
+    bar.textContent = kind === 'host' ? `Monitoring ${name}` : `Added ${name}`;
+    bar.className = 'notice';
+    bar.hidden = false;
+    setTimeout(() => {
+      bar.hidden = true;
+    }, 6000);
   } catch (err) {
     message.className = 'form-msg err';
     message.textContent = err.message || 'Could not add node';
@@ -1191,4 +1274,98 @@ $('add-form').addEventListener('submit', async (event) => {
     button.disabled = false;
   }
 });
+// Mode is a file setting, and the server writes it while switching the running loop, so the demo
+// a fresh install starts on is one click from watching real devices — and one from going back.
+async function switchMode(mode) {
+  const badge = $('mode-badge');
+  const bar = $('action-msg');
+  badge.disabled = true;
+  try {
+    const res = await mutate('/api/mode', { method: 'POST', body: JSON.stringify({ mode }) });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not switch mode');
+    apply(payload);
+    bar.textContent =
+      mode === 'live'
+        ? 'Live checks are on — every configured address is contacted for real.'
+        : 'Back to demo data: the checks are simulated again.';
+    bar.className = mode === 'live' ? 'notice warn' : 'notice';
+  } catch (err) {
+    bar.textContent = err.message || 'Could not switch mode';
+    bar.className = 'notice bad';
+  } finally {
+    badge.disabled = false;
+    bar.hidden = false;
+    setTimeout(() => {
+      bar.hidden = true;
+    }, 6000);
+  }
+}
+
+$('mode-badge').addEventListener('click', () => {
+  const mode = state && state.mode === 'live' ? 'demo' : 'live';
+  if (mode === 'live' && !window.confirm('Switch to live checks? Every address in network.json is contacted for real from now on.')) {
+    return;
+  }
+  switchMode(mode);
+});
+
+// The webhook can be set from here but is never read back: it can carry a token, and the state
+// this page renders is readable by anything that can reach the port.
+function openAlerts() {
+  const alerts = (state && state.alerts) || {};
+  $('webhook-input').value = '';
+  $('webhook-input').placeholder = alerts.configured
+    ? 'a webhook is set — blank keeps it'
+    : 'https://ntfy.sh/netwatch';
+  $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
+  $('alerts-off').hidden = !alerts.configured;
+  $('alerts-state').textContent = alerts.configured
+    ? `A webhook is set. Alerts are ${alerts.enabled ? 'on' : 'off until the mode is live'}.`
+    : 'No webhook is set, so nothing is delivered.';
+  const message = $('alerts-msg');
+  message.textContent = '';
+  message.className = 'form-msg';
+  $('alerts-dialog').showModal();
+}
+
+async function saveAlerts(body, note) {
+  const message = $('alerts-msg');
+  message.className = 'form-msg';
+  message.textContent = 'Saving…';
+  try {
+    const res = await mutate('/api/alerts', { method: 'POST', body: JSON.stringify(body) });
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not save alerts');
+    apply(payload);
+    $('alerts-dialog').close();
+    const bar = $('action-msg');
+    bar.textContent = note;
+    bar.className = 'notice';
+    bar.hidden = false;
+    setTimeout(() => {
+      bar.hidden = true;
+    }, 6000);
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not save alerts';
+  }
+}
+
+$('alert-settings').addEventListener('click', openAlerts);
+$('alerts-cancel').addEventListener('click', () => $('alerts-dialog').close());
+
+$('alerts-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const typed = $('webhook-input').value.trim();
+  const raw = $('quiet-ms').value.trim();
+  const quietMs = raw === '' ? undefined : Number(raw);
+  saveAlerts(
+    { ...(typed ? { webhook: typed } : {}), ...(quietMs === undefined ? {} : { quietMs }) },
+    typed ? 'Webhook saved.' : 'Alert settings saved.',
+  );
+});
+
+$('alerts-off').addEventListener('click', () => saveAlerts({ webhook: '' }, 'Alerts turned off.'));
+
 boot();
