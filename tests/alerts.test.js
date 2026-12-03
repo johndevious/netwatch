@@ -8,6 +8,7 @@ const http = require('node:http');
 const { afterEach, describe, test } = require('node:test');
 
 const { Alerts } = require('../lib/alerts');
+const { Monitor } = require('../lib/monitor');
 
 // Alerts posts through the global agent, whose keep-alive sockets would otherwise hold the
 // test's own webhook server open at close().
@@ -163,5 +164,55 @@ describe('alerts', () => {
     assert.equal(hook.requests[0].body.event, 'test');
     assert.equal(hook.requests[0].body.id, 'netwatch');
     assert.match(hook.requests[0].body.message, /Test alert/);
+  });
+
+  // The failure a restart policy cannot see: the process is fine, the checks are not running,
+  // and every host keeps showing the status it had. One message per silent stretch.
+  test('alerts on itself when no check has completed for long enough', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      { mode: 'live', pollMs: 5000, nodes: [{ id: 'a', name: 'a', kind: 'server', tier: 3 }], alerts: { webhook: hook.url, quietMs: 0 } },
+      null,
+      {},
+    );
+
+    monitor.lastCheckAt = Date.now() - monitor.blindMs - 5000;
+    monitor.checkBlindness();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'blind');
+    assert.equal(hook.requests[0].body.id, 'netwatch');
+    assert.match(hook.requests[0].body.message, /no check for/);
+
+    // Still silent: the stretch has already been reported.
+    monitor.checkBlindness();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1);
+
+    // A completed check re-arms it, so the next silence is a new one.
+    monitor.lastCheckAt = Date.now() - monitor.blindMs - 5000;
+    monitor.blindAlertedAt = null;
+    monitor.checkBlindness();
+    await waitFor(() => hook.requests.length === 2);
+  });
+
+  // The dashboard shows this: a webhook that has been failing for a week looks exactly like a
+  // webhook with nothing to report unless the last outcome is kept somewhere.
+  test('records a failed delivery, and clears it once one gets through', async () => {
+    const hook = await webhook((attempt) => (attempt <= 3 ? 500 : 200));
+    const alerts = new Alerts({ webhook: hook.url }, true);
+
+    const failed = await alerts.send(alert());
+    assert.equal(failed.ok, false);
+    assert.equal(alerts.status.failures, 1);
+    assert.equal(alerts.status.lastError, 'HTTP 500');
+    assert.ok(alerts.status.lastErrorAt > 0);
+    assert.equal(alerts.status.lastDeliveredAt, null);
+
+    const ok = await alerts.send(alert('up'));
+    assert.equal(ok.ok, true);
+    assert.equal(alerts.status.failures, 0);
+    assert.equal(alerts.status.lastError, null);
+    assert.equal(alerts.status.lastErrorAt, null);
+    assert.ok(alerts.status.lastDeliveredAt > 0);
   });
 });

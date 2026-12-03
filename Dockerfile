@@ -13,11 +13,18 @@ COPY package.json ./
 COPY server.js ./
 COPY lib ./lib
 COPY public ./public
-COPY network.json ./
 
-# The journal is written beside the config, so the app directory has to belong to the user
-# the server runs as.
-RUN chown -R node:node /app
+# Config and journal live together in one volume, not beside the code: mounting a volume over
+# /app would hide the application, and a container recreated without one would come back on the
+# demo config with no history. Seeded from the image on first run, then left alone.
+COPY network.json /data/network.json
+ENV CONFIG=/data/network.json \
+    JOURNAL=/data/netwatch.journal.json
+
+# The journal is written beside the config, so both directories have to belong to the user the
+# server runs as.
+RUN chown -R node:node /app /data
+VOLUME /data
 
 USER node
 

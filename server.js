@@ -1,6 +1,7 @@
 'use strict';
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { Monitor } = require('./lib/monitor');
@@ -15,6 +16,9 @@ const JOURNAL_PATH = path.resolve(
 );
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
+// Optional: when set, changing anything needs the same value in an Authorization header. The
+// dashboard asks for it once and keeps it for the tab; a curl has to pass it explicitly.
+const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
 const MAX_BODY = 16384;
 const HOST_PATTERN = /^[A-Za-z0-9._:%-]{1,253}$/;
 const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
@@ -30,6 +34,12 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
+// Packaging asks for the version without a config file, so this answers before anything is read.
+if (process.argv.includes('--version')) {
+  console.log(VERSION);
+  return;
+}
+
 let config;
 try {
   config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -44,13 +54,18 @@ const fileNodes = config.nodes;
 config.nodes = Array.isArray(fileNodes) ? fileNodes : [];
 
 const configWarnings = configProblems();
+// Not a problem with the file, and not a reason to fail a start: the config works, it is just
+// readable by people who have no business seeing the webhook token in it.
+const secretWarnings = exposedSecrets();
 if (process.argv.includes('--check')) {
   for (const problem of configWarnings) console.error(`${CONFIG_PATH}: ${problem}`);
+  for (const problem of secretWarnings) console.error(`${CONFIG_PATH}: ${problem}`);
   if (configWarnings.length) process.exitCode = 1;
   else console.log(`${CONFIG_PATH}: ok, ${config.nodes.length} node${config.nodes.length === 1 ? '' : 's'}`);
   return;
 }
 for (const problem of configWarnings) console.error(`netwatch: config: ${problem}`);
+for (const problem of secretWarnings) console.error(`netwatch: config: ${problem}`);
 
 if (process.argv.includes('--probe')) {
   probeConfig().then((failed) => {
@@ -122,8 +137,50 @@ async function readJson(req) {
 // by rename so an interrupted save cannot leave a half-written topology behind.
 function saveConfig() {
   const body = `${JSON.stringify({ ...config, mode: fileMode }, null, 2)}\n`;
-  fs.writeFileSync(`${CONFIG_PATH}.tmp`, body);
-  fs.renameSync(`${CONFIG_PATH}.tmp`, CONFIG_PATH);
+  const temp = `${CONFIG_PATH}.tmp`;
+  // A fresh temp file is created with the process umask and the rename carries that mode over,
+  // which would quietly undo an operator's chmod on every dashboard edit. The file keeps the
+  // mode it has; one that does not exist yet starts private to the service account.
+  let mode = 0o640;
+  try {
+    mode = fs.statSync(CONFIG_PATH).mode & 0o777;
+  } catch {
+    // First write, or a path that vanished: 0640 is the right default either way.
+  }
+  fs.writeFileSync(temp, body, { mode });
+  fs.chmodSync(temp, mode);
+  fs.renameSync(temp, CONFIG_PATH);
+}
+
+// A webhook URL can carry a token and an SNMP community is a password of its own, so a config
+// others can read is worth saying out loud. install.sh writes it 0640; an older install has it
+// 0644, and this is how that shows up.
+function exposedSecrets() {
+  const found = [];
+  const webhook = (config.alerts || {}).webhook;
+  if (typeof webhook === 'string' && webhook.trim()) found.push('alerts.webhook');
+  for (const node of config.nodes || []) {
+    const check = node.check || {};
+    if (typeof check.community === 'string' && check.community) {
+      found.push(`${node.name || node.id}'s SNMP community`);
+    }
+  }
+  if (!found.length) return [];
+  // The template in a checkout is what gets installed, and install.sh copies it 0640 itself: a
+  // warning about the file in front of you would be about a file that is not in use yet.
+  if (path.resolve(CONFIG_PATH) === path.join(ROOT, 'network.json')) return [];
+
+  let mode;
+  try {
+    mode = fs.statSync(CONFIG_PATH).mode & 0o777;
+  } catch {
+    return [];
+  }
+  // The service group is meant to read it; the world is not.
+  if (!(mode & 0o004)) return [];
+  return [
+    `${found.join(', ')} can be read by others in ${CONFIG_PATH} (${mode.toString(8)}) — chmod 640 it, or move the value to NETWATCH_WEBHOOK / NETWATCH_SNMP_COMMUNITY`,
+  ];
 }
 
 // Everything the file can get wrong, phrased so the fix is obvious. `--check` exits on these;
@@ -635,6 +692,29 @@ function removeNodeRoute(res, id, mode) {
   return send(res, 200, monitor.snapshot());
 }
 
+function history(res, url) {
+  const wanted = url.searchParams.get('host');
+  const snapshot = monitor.snapshot();
+  const nodes = wanted
+    ? snapshot.nodes.filter((node) => node.id === wanted || node.name === wanted)
+    : snapshot.nodes;
+  if (!nodes.length) return send(res, 404, { error: `No host matches ${wanted}` });
+
+  return send(res, 200, {
+    now: snapshot.now,
+    hosts: nodes.map((node) => ({
+      id: node.id,
+      name: node.name,
+      status: node.status,
+      uptime: node.uptime,
+      uptime24: node.uptime24,
+      mutedUntil: node.mutedUntil,
+      buckets: node.buckets,
+      history: node.history,
+    })),
+  });
+}
+
 function stream(req, res) {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
@@ -651,6 +731,16 @@ function stream(req, res) {
 // A change has to look like the dashboard talking to itself: a JSON content-type (a form on
 // another site cannot send one without a preflight) and an Origin that matches this host.
 function mutationProblem(req) {
+  if (TOKEN) {
+    const header = req.headers.authorization || '';
+    const given = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    const a = Buffer.from(given);
+    const b = Buffer.from(TOKEN);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { status: 401, error: 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>' };
+    }
+  }
+
   const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') {
     return { status: 415, error: 'Mutations require content-type: application/json' };
@@ -701,7 +791,16 @@ const server = http.createServer(async (req, res) => {
 
     // The version rides along with the state so a host can say which build it is on: re-running
     // install.sh is the upgrade path, and this is how you tell what it left behind.
-    if (url.pathname === '/api/state') return send(res, 200, { version: VERSION, ...monitor.snapshot() });
+    if (url.pathname === '/api/state') {
+      return send(res, 200, {
+        version: VERSION,
+        requiresToken: Boolean(TOKEN),
+        ...monitor.snapshot(),
+      });
+    }
+    // One host's recent history, or every host's: what the dashboard already receives, without
+    // the diagram, for a script that wants the numbers rather than a picture.
+    if (url.pathname === '/api/history') return history(res, url);
     if (url.pathname === '/api/alerts/test' && req.method === 'POST') {
       if (!monitor.alerts.enabled) {
         return send(res, 400, { error: 'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK' });

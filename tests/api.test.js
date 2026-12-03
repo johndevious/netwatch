@@ -56,7 +56,7 @@ async function waitForReady(base, log) {
 
 // Every test gets its own config and journal in a temp directory; network.json is never
 // read by the server under test and never written.
-async function startServer(nodes = baseNodes()) {
+async function startServer(nodes = baseNodes(), env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-test-'));
   const configPath = path.join(dir, 'network.json');
   const journalPath = path.join(dir, 'journal.json');
@@ -75,6 +75,7 @@ async function startServer(nodes = baseNodes()) {
       CONFIG: configPath,
       JOURNAL: journalPath,
       MODE: 'demo',
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -114,11 +115,11 @@ async function startServer(nodes = baseNodes()) {
   };
 }
 
-async function api(server, method, pathname, body) {
-  const headers = method === 'GET' ? undefined : { 'content-type': 'application/json' };
+async function api(server, method, pathname, body, extra = {}) {
+  const headers = method === 'GET' ? extra : { 'content-type': 'application/json', ...extra };
   const res = await fetch(`${server.base}${pathname}`, {
     method,
-    headers,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
   });
   const text = await res.text();
@@ -174,6 +175,92 @@ describe('node API', () => {
     const res = await api(server, 'GET', '/api/state');
     assert.equal(res.status, 200);
     assert.equal(res.body.version, require('../package.json').version);
+  });
+
+  test('--version answers without a config file, for packaging and dead hosts', () => {
+    const res = spawnSync(process.execPath, [SERVER, '--version'], {
+      cwd: os.tmpdir(),
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), require('../package.json').version);
+  });
+
+  test('reports alert delivery health and how long since a check finished', async () => {
+    const res = await api(server, 'GET', '/api/state');
+
+    assert.equal(res.status, 200);
+    assert.equal(res.body.alerts.enabled, false, 'demo mode delivers nothing');
+    assert.equal(res.body.alerts.failures, 0);
+    assert.equal(res.body.alerts.lastError, null);
+    assert.ok('lastCheckAt' in res.body, 'state carries when a check last finished');
+    assert.equal(res.body.requiresToken, false);
+  });
+
+  test('keeps the mode network.json already had when a change rewrites it', async () => {
+    // The write goes through a temp file and a rename, which would otherwise hand the config the
+    // process umask — quietly undoing an operator's chmod on the first dashboard edit.
+    fs.chmodSync(server.configPath, 0o600);
+
+    const res = await api(server, 'POST', '/api/hosts', {
+      name: 'cache-09',
+      address: '127.0.0.1',
+      type: 'ping',
+    });
+
+    assert.equal(res.status, 201, res.text);
+    assert.equal(fs.statSync(server.configPath).mode & 0o777, 0o600);
+  });
+
+  test('serves history per host, and 404s for one it does not have', async () => {
+    const one = await api(server, 'GET', '/api/history?host=nas-01');
+    assert.equal(one.status, 200);
+    assert.equal(one.body.hosts.length, 1);
+    assert.equal(one.body.hosts[0].id, 'nas-01');
+    assert.ok(Array.isArray(one.body.hosts[0].history));
+
+    const byName = await api(server, 'GET', '/api/history?host=db-01');
+    assert.equal(byName.status, 200, 'a name is enough to find the host');
+
+    const all = await api(server, 'GET', '/api/history');
+    assert.equal(all.status, 200);
+    assert.ok(all.body.hosts.length >= 5);
+
+    refused(await api(server, 'GET', '/api/history?host=ghost'), 404, 'No host matches ghost');
+  });
+
+  test('a token makes every change need the header, and reads stay open', async () => {
+    const guarded = await startServer(baseNodes(), { NETWATCH_TOKEN: 'swordfish' });
+    const message = 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>';
+    try {
+      const state = await api(guarded, 'GET', '/api/state');
+      assert.equal(state.status, 200);
+      assert.equal(state.body.requiresToken, true);
+
+      refused(await api(guarded, 'POST', '/api/mute', { minutes: 5 }), 401, message);
+      refused(
+        await api(guarded, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer wrong' }),
+        401,
+        message,
+      );
+
+      const ok = await api(guarded, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer swordfish' });
+      assert.ok(ok.status < 300, ok.text);
+    } finally {
+      await guarded.stop();
+    }
+  });
+
+  test('--check warns when a secret sits in a config others can read', () => {
+    const res = runCli([{ id: 'a', name: 'a', kind: 'server', tier: 3 }], '--check', {
+      alerts: { webhook: 'https://example.invalid/hook' },
+    });
+
+    // A warning is not a problem with the file: install.sh upgrades on a zero exit.
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stderr, /can be read by others/);
+    assert.match(res.stderr, /alerts\.webhook/);
   });
 
   describe('add', () => {

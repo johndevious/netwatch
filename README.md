@@ -16,6 +16,8 @@ Then open <http://localhost:3000>. The page receives state over SSE, so it updat
 
 `node server.js --probe` runs every configured check once, live, and prints one line per host — the answer and latency, or the error — then exits non-zero if any host failed. It opens no port and sends no alerts, so it answers "did I point this at the right thing" before a daemon exists.
 
+`node server.js --version` prints the build's version and exits before any config is read, which is the one question a host whose service will not start can still answer.
+
 Environment overrides:
 
 | Variable | Default | Purpose |
@@ -27,10 +29,11 @@ Environment overrides:
 | `JOURNAL` | `netwatch.journal.json` next to the config | Journal path |
 | `NETWATCH_WEBHOOK` | config `alerts.webhook` | Webhook override, so the URL can stay out of the file |
 | `NETWATCH_SNMP_COMMUNITY` | `public` | Default community for SNMP checks that do not set one |
+| `NETWATCH_TOKEN` | — | When set, changes must send `Authorization: Bearer <token>`; reads stay open |
 
 Every change — add, edit, move, remove, mute, test alert — has to send `content-type: application/json`, and a change whose `Origin` names another site is refused with 403. That stops a page on some other site from rewiring the monitor through a form post. Reads stay open: `GET /api/state`, the event stream and the dashboard files need nothing.
 
-That guard is about cross-site requests, not about who is allowed in. The server has no login of its own, so put it behind a Cloudflare Tunnel with Cloudflare Access (or an equivalent proxy that authenticates users) before exposing it beyond the LAN.
+That guard is about cross-site requests, not about who is allowed in. Setting `NETWATCH_TOKEN` in the settings file adds the other half — every change must then also carry `Authorization: Bearer <token>`, and the dashboard asks for it once per tab — but reads stay open, so it is a lock on the buttons, not on the wall. Before exposing the port beyond the LAN, put it behind a Cloudflare Tunnel with Cloudflare Access (or an equivalent proxy that authenticates users).
 
 ## Configuration
 
@@ -98,7 +101,9 @@ On a host with systemd, `install.sh` does the whole install: it checks `network.
 
 Settings the unit needs — `MODE`, `CONFIG`, `JOURNAL`, `NETWATCH_WEBHOOK`, `NETWATCH_SNMP_COMMUNITY` — belong in `/etc/default/netwatch`, which the unit reads and `install.sh` creates once and never rewrites, so they survive an upgrade that replaces the unit. It is created `0640`, owned by `root` and the service group, because a webhook URL in there can carry a token; an existing file that is world-readable is tightened to `0640` on the next run, while one that is already stricter is left alone. `HOST` and `PORT` are deliberately not set there: `install.sh` renders them into the unit and then waits for the service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
 
-The banner `install.sh` prints ends with the version the service reports, and `GET /api/state` carries the same `version` — the one in `package.json`, which matches the `v*` tag that was installed — so `curl -s http://127.0.0.1:3000/api/state` answers "which build is on this host" after an upgrade.
+The banner `install.sh` prints ends with the version the service reports, and `GET /api/state` carries the same `version` — the one in `package.json`, which matches the `v*` tag that was installed — so `curl -s http://127.0.0.1:3000/api/state` answers "which build is on this host" after an upgrade. The version the host was serving before the restart is read first, so an upgrade says what it replaced (`was 1.0.0`) and a checkout older than the running build warns about the downgrade instead of looking like a normal upgrade. The installed version is also written to `/opt/netwatch/VERSION`, which still reads when the service does not start.
+
+`network.json` is installed `0640` for the same reason the settings file is: it can hold `alerts.webhook` and SNMP communities, and the service account is the only reader it needs. A config that others can read is not changed behind the operator's back — the install says which setting is exposed and how to close it.
 
 ```bash
 sudo ./install.sh
@@ -109,6 +114,37 @@ From a machine that can clone the repo, the same thing in one line:
 ```bash
 d=$(mktemp -d) && git clone --depth 1 git@github.com:johndevious/netwatch.git "$d" && sudo "$d/install.sh"; rm -rf "$d"
 ```
+
+That installs whatever `main` is at the moment, which is the opposite of a pinned build. For a specific release, check the tag out first — the version in its banner is the version that tag was cut at:
+
+```bash
+git clone --depth 1 --branch v1.1.0 git@github.com:johndevious/netwatch.git netwatch
+sudo ./netwatch/install.sh
+```
+
+Removing it is the same script:
+
+```bash
+sudo ./install.sh --uninstall
+```
+
+That stops and disables the service and removes the unit, `/opt/netwatch` — `network.json` and the journal are inside it — the settings file and the `netwatch` user and group. Copy the config out first if it took you a while to write.
+
+## Run in Docker
+
+The image builds from this checkout, and every `v*` tag publishes it to GHCR:
+
+```bash
+docker build -t netwatch .
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
+
+docker pull ghcr.io/johndevious/netwatch:1.1.0
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.0
+```
+
+`network.json` and the journal live in `/data`, which is a volume: the image seeds it with the demo config on first run, and a container recreated with the same volume comes back with its config, history and mutes instead of starting over. The code is in `/app`. Everything in the environment table is a plain variable, so `docker run -e MODE=live …` works the same way the settings file does.
+
+The container runs as the unprivileged `node` user, with `cap_net_raw` set on the `ping` binary rather than on the process — which is why the image installs `iputils-ping` and `libcap2-bin`.
 
 ## Demo vs live mode
 
@@ -144,6 +180,8 @@ Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offl
 - Alerts are live-mode only. Demo checks never send them, so a simulated outage cannot page anyone.
 - A failed POST is retried twice with a short backoff (0.5 s, then 1.5 s) before it is logged as lost, so a webhook that is restarting or briefly unreachable does not drop the alert. Checks never wait on delivery: the whole thing is fire-and-forget.
 - `POST /api/alerts/test` — the **Test alert** button on the dashboard — sends a `test` payload and reports what the webhook answered, so you can confirm the setup without unplugging anything. It returns 400 when no webhook is configured.
+- A webhook that keeps failing does not fail silently. After the three attempts the last error and its time stay on record, `GET /api/state` reports them under `alerts` (`enabled`, `lastDeliveredAt`, `lastError`, `lastErrorAt`, `failures`), and the dashboard shows a bar across the top saying nothing is being delivered. One successful delivery — a test alert counts — clears it. An install with no webhook at all says that in the same bar instead.
+- If no check completes for five poll intervals (a minute at the default), netwatch alerts on itself: one `"event": "blind"` message per silent stretch, saying it is running but not watching. That is the failure a restart policy cannot see, because nothing exited.
 
 The body:
 
@@ -181,6 +219,7 @@ Per-host uptime counters, the last status and latency, and the event log are sav
 - Latency and availability are also kept as rolling 5-minute buckets covering 24 hours. The `% 24h` figure on each host card is computed from them, and the sparkline is drawn from them until fresh samples fill the in-memory window after a restart.
 - The recent sparkline samples themselves are in memory only, so a restart briefly shows the coarser bucket view instead of nothing.
 - An unreadable journal is reported on stderr and ignored, and the server starts with a clean slate. Delete the file for the same effect.
+- The same numbers are available without the UI: `GET /api/history` returns every host's recent samples and 24-hour buckets, `GET /api/history?host=nas-01` one host by id or name, and 404 for a host it does not have. For a longer window the journal is plain JSON — copy `netwatch.journal.json` and keep it, which is the whole export.
 
 The file is ignored by git.
 
@@ -192,7 +231,7 @@ npm test
 
 `node:test` runs every `*.test.js` under `tests/`, so there is nothing to install and a new suite needs no registration. `tests/install.test.sh` is a shell harness and has a CI job of its own:
 
-- `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite.
+- `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite. The same suite covers the version and alert-status fields on `/api/state`, `/api/history`, the token gate, `--version`, and that an edit keeps the mode `network.json` already had.
 - `tests/support.test.js` reads the CI matrix, `engines`, this README and the Dockerfile base and fails when they disagree about which Node lines are supported.
-- `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on and the mode of the settings file are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.
+- `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on, the mode of the settings file and of the config, the version file, the warning about a readable config, the upgrade/downgrade line and `--uninstall` are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.
 - `tests/checks.test.js` tests the checkers themselves, which the API suite never reaches because it runs in demo mode: a throwaway TCP listener and a local HTTP server for connect, refusal and status codes, a fake `ping` script on `PATH` for reply parsing and the usual failure messages, a fake SNMP agent on UDP for the metrics, error status, objectless and malformed replies, plus the timeout, the retry-once-before-offline rule and the slow threshold. All of it is loopback, so it needs no network access and no privileges.

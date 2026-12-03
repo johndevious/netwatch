@@ -1118,3 +1118,21 @@ dialog.confirm::backdrop {
     flex-wrap: wrap;
   }
 }
+
+/* The one place the page admits it is not watching: alerts off, or a webhook that keeps
+   failing. Kept above <main> so it reads as a state of the whole page, not of one panel. */
+.notice {
+  margin: 0;
+  padding: 10px 24px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.1);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.3);
+}
+
+.notice.bad {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.12);
+  border-bottom-color: rgba(248, 113, 113, 0.35);
+}

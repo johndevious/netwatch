@@ -3,10 +3,12 @@
 # Installs Netwatch as a systemd service: the app under /opt/netwatch, a `netwatch` system
 # user, and netwatch.service enabled to start at boot.
 #
-#   sudo ./install.sh
+#   sudo ./install.sh              install or upgrade, reporting the version it replaced
+#   sudo ./install.sh --uninstall  remove everything it installed
 #
 # Re-running upgrades the code and restarts the service. An existing network.json and journal
-# are left in place, so an upgrade never resets a monitor that is already configured.
+# are left in place, so an upgrade never resets a monitor that is already configured; both are
+# removed by --uninstall, so copy them first if they matter.
 #
 # APP_DIR, UNIT_FILE, ENV_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden,
 # for packaging and for tests.
@@ -23,6 +25,65 @@ NODE=${NODE:-/usr/bin/node}
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: sudo ./install.sh [--uninstall | --help]
+
+Installs Netwatch as a systemd service, or upgrades the one that is already here. Re-running
+keeps network.json, the journal and the service settings file.
+
+  --uninstall  stop and disable the service, and remove the unit, the app directory (including
+               network.json and the journal), the settings file and the netwatch user
+
+APP_DIR, UNIT_FILE, ENV_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden for
+packaging, and to point --uninstall at a non-default install.
+EOF
+}
+
+uninstall() {
+  [ "$(id -u)" -eq 0 ] || die "needs root: sudo ./install.sh --uninstall"
+
+  if [ -f "$UNIT_FILE" ]; then
+    systemctl disable --now netwatch.service >/dev/null 2>&1 || true
+    rm -f -- "$UNIT_FILE"
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    say "removed $UNIT_FILE"
+  fi
+  if [ -d "$APP_DIR" ]; then
+    say "removing $APP_DIR — network.json and the journal are inside it"
+    rm -rf -- "$APP_DIR"
+  fi
+  if [ -e "$ENV_FILE" ]; then
+    rm -f -- "$ENV_FILE"
+    say "removed $ENV_FILE"
+  fi
+  # A leftover nologin account is exactly what someone cleaning up by hand forgets, and it is
+  # the half of this that leaves a trace in /etc/passwd years later.
+  if id -u "$SERVICE_USER" >/dev/null 2>&1; then
+    if userdel "$SERVICE_USER" 2>/dev/null; then
+      say "removed user $SERVICE_USER"
+    else
+      printf 'install: warning: could not remove user %s — remove it with userdel\n' "$SERVICE_USER" >&2
+    fi
+  fi
+  if getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
+    groupdel "$SERVICE_GROUP" 2>/dev/null || true
+  fi
+  say "netwatch is uninstalled"
+  exit 0
+}
+
+case "${1:-}" in
+  '') ;;
+  --help | -h)
+    usage
+    exit 0
+    ;;
+  --uninstall) uninstall ;;
+  *) die "unknown option: $1 — try --help" ;;
+  ["$1"]*) die "install.sh takes no arguments; try --help" ;;
+esac
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 SRC=$PWD
@@ -69,10 +130,46 @@ install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC/server.js" "$SRC/pa
 install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC"/lib/*.js "$APP_DIR/lib/"
 install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC"/public/* "$APP_DIR/public/"
 
+# The version that was installed, where a host can find it without a working service: the unit's
+# ExecStart, a dead process or a stopped unit all still have this file to read.
+netwatch_version=$("$NODE" -p 'require("./package.json").version')
+version_tmp=$(mktemp)
+printf '%s\n' "$netwatch_version" > "$version_tmp"
+install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$version_tmp" "$APP_DIR/VERSION"
+rm -f "$version_tmp"
+
+differs() { [ -n "$1" ] && [ "$1" != "$2" ]; }
+
 if [ -f "$APP_DIR/network.json" ]; then
   say "keeping the existing $APP_DIR/network.json"
 else
-  install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC/network.json" "$APP_DIR/"
+  # The config can carry a webhook URL with a token and SNMP communities, so it is not
+  # world-readable: only the account the service runs as reads it, and it has to write the file
+  # itself when the dashboard changes something.
+  install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0640 "$SRC/network.json" "$APP_DIR/"
+fi
+
+# A host installed before that change has this file 0644, so say what is exposed rather than
+# assume an upgrade made it private.
+secrets=$("$NODE" -e '
+  const fs = require("node:fs");
+  const file = process.argv[1];
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  const secrets = [];
+  if (typeof (config.alerts || {}).webhook === "string" && config.alerts.webhook.trim()) {
+    secrets.push("alerts.webhook");
+  }
+  for (const node of config.nodes || []) {
+    if (node.check && node.check.community) secrets.push(`${node.name || node.id}\u2019s SNMP community`);
+  }
+  const mode = fs.statSync(file).mode & 0o777;
+  if (secrets.length && mode & 0o004) {
+    process.stdout.write(`${secrets.join(", ")} can be read by others in ${file} (${mode.toString(8)})\n`);
+  }
+' "$APP_DIR/network.json" 2>/dev/null) || secrets=
+if [ -n "$secrets" ]; then
+  printf 'install: warning: %s' "$secrets" >&2
+  printf 'install: chmod 640 %s, or move those values to NETWATCH_WEBHOOK / NETWATCH_SNMP_COMMUNITY\n' "$APP_DIR/network.json" >&2
 fi
 
 # ping is the one check that depends on the host rather than on the config: a missing binary, a
@@ -142,6 +239,10 @@ else
 # JOURNAL=/opt/netwatch/netwatch.journal.json
 # NETWATCH_WEBHOOK=https://example.invalid/netwatch
 # NETWATCH_SNMP_COMMUNITY=public
+#
+# A token makes every change need `Authorization: Bearer <token>`; the dashboard asks for it once
+# and keeps it for the tab. Reads stay open, so put real authentication in front of the port.
+# NETWATCH_TOKEN=change-me
 EOF
   install -D -m 0640 -o root -g "$SERVICE_GROUP" "$env_tmp" "$ENV_FILE"
   rm -f "$env_tmp"
@@ -192,6 +293,18 @@ install -m 0644 "$unit_tmp" "$UNIT_FILE"
 rm -f "$unit_tmp"
 say "installed $UNIT_FILE"
 
+# What the service is running before the restart replaces it. Without this, an upgrade prints
+# exactly the same banner as a fresh install and a downgrade is completely silent.
+running=$(
+  systemctl is-active --quiet netwatch.service 2>/dev/null \
+    && PORT="$PORT" "$NODE" -e '
+      fetch(`http://127.0.0.1:${process.env.PORT}/api/state`)
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
+        .then((state) => process.stdout.write(String(state.version || "")))
+        .catch(() => process.exit(1));
+    ' 2>/dev/null
+) || running=
+
 systemctl daemon-reload
 systemctl enable netwatch.service >/dev/null
 systemctl restart netwatch.service
@@ -213,6 +326,28 @@ for _ in $(seq 1 15); do
     ' 2>/dev/null); then
     printf '\nNetwatch is serving on http://127.0.0.1:%s\n\n' "$PORT"
     printf '  version  %s\n' "$serving"
+    if differs "$running" "$serving"; then
+      printf '  was      %s\n' "$running"
+      direction=$(RUNNING="$running" SERVING="$serving" "$NODE" -e '
+        const parse = (value) => String(value).split("-")[0].split(".").map(Number);
+        const from = parse(process.env.RUNNING);
+        const to = parse(process.env.SERVING);
+        let result = 0;
+        for (let i = 0; i < 3; i += 1) {
+          const a = from[i] || 0;
+          const b = to[i] || 0;
+          if (a !== b) {
+            result = a > b ? 1 : -1;
+            break;
+          }
+        }
+        process.stdout.write(result > 0 ? "downgrading" : "upgrading");
+      ')
+      if [ "$direction" = downgrading ]; then
+        printf 'install: warning: %s was running %s — this checkout is %s\n' \
+          "$UNIT_FILE" "$running" "$serving" >&2
+      fi
+    fi
     printf '  config   %s/network.json\n' "$APP_DIR"
     printf '  journal  %s/netwatch.journal.json\n' "$APP_DIR"
     printf '  unit     %s\n\n' "$UNIT_FILE"

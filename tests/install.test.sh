@@ -229,6 +229,9 @@ else
 fi
 has "A reports the new settings file" "$out" "created /etc/default/netwatch"
 has "A prints the version the service reports" "$out" "version  $VERSION"
+is "A installs the config private" "$(stat -c %a /opt/netwatch/network.json)" 640
+is "A records the version it installed" "$(cat /opt/netwatch/VERSION)" "$VERSION"
+hasnt "A stays quiet about its own private config" "$out" "can be read by others"
 
 # ---------------------------------------------------------------- B: every override set
 
@@ -377,6 +380,87 @@ out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-tight SERVICE_USER=monitor SERVICE_GROU
   ENV_FILE=/etc/netwatch-tight bash "$copy_ok/install.sh" 2>&1)
 is "H leaves a stricter file at" "$(stat -c %a /etc/netwatch-tight)" 600
 hasnt "H does not claim to have tightened that one" "$out" "tightened /etc/netwatch-tight"
+
+# ---------------------------------------------------------------- J: a config others can read
+
+# network.json can carry a webhook token and SNMP communities, so a host installed before that
+# mattered has it called out instead of quietly upgraded.
+reset_stub
+rm -rf /srv/nw-readable "$UNIT"
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-readable SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8086 \
+  bash "$copy_ok/install.sh" 2>&1)
+is "J install exits" "$?" 0
+hasnt "J says nothing about a fresh private config" "$out" "can be read by others"
+
+chmod 0644 /srv/nw-readable/network.json
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-readable SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8086 \
+  bash "$copy_ok/install.sh" 2>&1)
+rc=$?
+is "J still exits when the config is too readable" "$rc" 0
+has "J warns that it can be read by others" "$out" "can be read by others"
+has "J names the setting that is exposed" "$out" "SNMP community"
+has "J says how to fix it" "$out" "chmod 640 /srv/nw-readable/network.json"
+
+# ---------------------------------------------------------------- K: upgrade and downgrade
+
+# Re-running install.sh is the whole upgrade path, so it has to report what it replaced — the
+# running version is read before the restart, which is the only moment it is still the old one.
+reset_stub
+rm -rf /srv/nw-up "$UNIT"
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-up SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8087 \
+  bash "$copy_ok/install.sh" 2>&1)
+is "K first install exits" "$?" 0
+hasnt "K says nothing about a previous version on a fresh install" "$out" "was      "
+
+"$NODE" -e '
+  const file = process.argv[1];
+  const pkg = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  pkg.version = "1.0.9";
+  require("node:fs").writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+' /srv/nw-up/package.json
+PATH="$H/stub-bin:$PATH" systemctl restart netwatch.service
+
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-up SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8087 \
+  bash "$copy_ok/install.sh" 2>&1)
+is "K upgrade exits" "$?" 0
+has "K reports the version it replaced" "$out" "was      1.0.9"
+has "K reports the version now running" "$out" "version  $VERSION"
+
+# The other direction is a checkout of an older tag on a host that has moved on, which should
+# say so instead of looking like a normal upgrade.
+"$NODE" -e '
+  const file = process.argv[1];
+  const pkg = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  pkg.version = "2.0.0";
+  require("node:fs").writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+' /srv/nw-up/package.json
+PATH="$H/stub-bin:$PATH" systemctl restart netwatch.service
+
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-up SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8087 \
+  bash "$copy_ok/install.sh" 2>&1)
+is "K downgrade exits" "$?" 0
+has "K warns when the checkout is older than what runs" "$out" "was running 2.0.0"
+
+# ---------------------------------------------------------------- L: --uninstall
+
+# Everything install.sh wrote has to come back out, including the account: a leftover nologin
+# user is what anyone cleaning up by hand forgets.
+reset_stub
+rm -rf /srv/nw-rm /etc/nw-rm.env "$UNIT"
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-rm ENV_FILE=/etc/nw-rm.env SERVICE_USER=monitor \
+  SERVICE_GROUP=monitor PORT=8088 bash "$copy_ok/install.sh" 2>&1)
+is "L install exits" "$?" 0
+has "L documents --uninstall" "$(PATH="$H/bin-ping" bash "$copy_ok/install.sh" --help 2>&1)" "--uninstall"
+
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-rm ENV_FILE=/etc/nw-rm.env SERVICE_USER=monitor \
+  SERVICE_GROUP=monitor bash "$copy_ok/install.sh" --uninstall 2>&1)
+rc=$?
+is "L uninstall exits" "$rc" 0
+if [ -e /srv/nw-rm ]; then bad "L left the app directory behind"; else ok "L removed the app directory, config and journal"; fi
+if [ -e /etc/nw-rm.env ]; then bad "L left the settings file behind"; else ok "L removed the settings file"; fi
+if [ -e "$UNIT" ]; then bad "L left the unit behind"; else ok "L removed the unit"; fi
+if id -u monitor >/dev/null 2>&1; then bad "L left the service user behind"; else ok "L removed the service user"; fi
+has "L says it is gone" "$out" "netwatch is uninstalled"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

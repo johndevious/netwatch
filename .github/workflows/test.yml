@@ -3,6 +3,8 @@ name: test
 on:
   push:
     branches: [main]
+    # A tag is a release: the same suite runs, and the image job below publishes from it.
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -40,6 +42,11 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
+    # Tagged builds are pushed to GHCR, so a host can pull the build its version refers to
+    # instead of building from a checkout; branch runs only prove the image still builds.
+    permissions:
+      contents: read
+      packages: write
     # The suite never touches the Dockerfile, so the image is built, inspected and
     # served here — a base image that moved under us should fail a job, not a deploy.
     timeout-minutes: 10
@@ -74,3 +81,15 @@ jobs:
           echo "api/state never answered"
           docker logs netwatch
           exit 1
+      # A tag is a release, so the build the version refers to is pullable instead of
+      # something each host has to compile for itself. Branch runs stop at the checks above.
+      - name: Publish the image
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/netwatch"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag netwatch "$image:${GITHUB_REF_NAME}"
+          docker tag netwatch "$image:latest"
+          docker push "$image:${GITHUB_REF_NAME}"
+          docker push "$image:latest"

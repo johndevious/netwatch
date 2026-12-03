@@ -21,9 +21,38 @@ let state = null;
 let editing = null;
 let infraEditing = null;
 
-// Every change is JSON — the server refuses anything else; access is settled in front of it.
-function mutate(url, options = {}) {
-  return fetch(url, { ...options, headers: { 'content-type': 'application/json' } });
+// A host can require a token for changes (NETWATCH_TOKEN); it is asked for once and kept for
+// this tab, since the page itself is public and has nowhere safe to store it.
+let token = '';
+try {
+  token = sessionStorage.getItem('netwatch-token') || '';
+} catch {
+  // Storage disabled: the prompt will simply come back on the next change.
+}
+
+// Every change is JSON — the server refuses anything else.
+async function mutate(url, options = {}) {
+  const attempt = () =>
+    fetch(url, {
+      ...options,
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+  const res = await attempt();
+  if (res.status !== 401) return res;
+
+  const typed = window.prompt('This host requires a token (NETWATCH_TOKEN):');
+  if (!typed) return res;
+  token = typed.trim();
+  try {
+    sessionStorage.setItem('netwatch-token', token);
+  } catch {
+    // Not persisting it is better than not sending it.
+  }
+  return attempt();
 }
 
 const ICONS = {
@@ -848,6 +877,31 @@ function apply(next) {
   renderHosts(next);
   renderInfra(next);
   renderEvents(next);
+  renderNotice(next);
+}
+
+// The one place the page admits it is not watching: alerts off entirely, or a webhook that keeps
+// failing. Both are otherwise invisible until the day something goes down.
+function renderNotice(next) {
+  const el = $('notice');
+  const alerts = next.alerts || {};
+  let text = '';
+  let tone = 'warn';
+
+  if (next.mode === 'live' && !alerts.enabled) {
+    text =
+      'Alerts are off — set alerts.webhook in network.json or NETWATCH_WEBHOOK, or nothing will tell you when a host goes down.';
+  } else if (alerts.lastError) {
+    const at = alerts.lastErrorAt
+      ? ` since ${new Date(alerts.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
+      : '';
+    text = `Alerts are failing${at} (${alerts.lastError}) — nothing is being delivered. Try a test alert once that is fixed.`;
+    tone = 'bad';
+  }
+
+  el.hidden = !text;
+  el.textContent = text;
+  el.className = `notice ${tone}`;
 }
 
 async function refresh() {

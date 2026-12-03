@@ -2,6 +2,10 @@
 Description=Netwatch network monitor
 After=network-online.target
 Wants=network-online.target
+# A unit that keeps dying should be reported as broken rather than restarted forever: five
+# starts a minute leaves systemd free to give up and say so.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -14,7 +18,9 @@ EnvironmentFile=-/etc/default/netwatch
 # Set by install.sh, which renders this line and then waits for the service on that port; a
 # HOST or PORT in the file above would be overridden here.
 Environment=HOST=0.0.0.0 PORT=3000
-Restart=on-failure
+# Always, not on-failure: a process that is running but no longer answering is just as broken as
+# one that exited, and this is a monitor — nobody is watching it while it is broken.
+Restart=always
 RestartSec=5
 
 # The ping check needs raw sockets; everything else runs unprivileged.
@@ -24,6 +30,17 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectClock=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+LockPersonality=true
+# Checks are TCP, UDP (SNMP), ICMP and plain files: no netlink, no Bluetooth, nothing else.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/opt/netwatch
 
 [Install]
