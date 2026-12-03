@@ -90,6 +90,8 @@ A `dns` check asks a nameserver for a name, which is the failure a `tcp` check o
 { "type": "dns", "host": "nas.lan", "server": "192.168.1.5", "expect": "192.168.1.20" }
 ```
 
+Neither `server` nor `expect` has a field in the dashboard: they are hand edits, and saving a change to the host there keeps both, exactly as it keeps a hand-written `http` block. Turning the check into another type is the one edit that drops them.
+
 Without `server` the host's own resolver is asked, which is what the dashboard's **DNS lookup** type adds. A check that has to name its resolver is a hand edit, and reloads like any other.
 
 An `https` check also reads the certificate it was served: with 14 days or less to expiry the host is shown as degraded rather than online, because a renewal is still possible and an outage is not. `tlsWarnDays` on the check moves that threshold; the remaining days appear as `netwatch_tls_expiry_days` in `/metrics`.
