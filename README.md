@@ -4,6 +4,10 @@ Network monitor with a live server diagram. No dependencies and no build step �
 
 ![The Netwatch dashboard: a live diagram above monitored hosts, infrastructure and the event log](docs/netwatch-dashboard.png)
 
+Each parent's hosts are drawn as a wrapped block rather than one long row, so a switch with five hosts under it is three across and then two, at every width. Narrow the window and the panels stack; the diagram keeps the wrap instead of stretching:
+
+![The dashboard at 540 px: the panels stack and the diagram stays three-plus-two](docs/netwatch-narrow.png)
+
 ## Run
 
 ```bash
@@ -188,6 +192,10 @@ Removing a node opens a dialog: with nothing attached it is a plain removal, and
 
 Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offline or comes back:
 
+![The Alerts dialog: a write-only webhook, the quiet period and the SMTP settings for email](docs/netwatch-alerts.png)
+
+The dialog shows what is set without handing it back: the webhook URL is never sent to the page, so a blank field means "keep the one in the file".
+
 ```json
 "alerts": {
   "webhook": "http://192.168.1.5:8080/netwatch",
@@ -286,6 +294,8 @@ The file is ignored by git.
 ## Config history
 
 Every save from the dashboard — a host added, a check edited, the webhook set, the mode switched — keeps the file it replaced in `netwatch-history/` beside the config. **History** in the top bar lists the last ten, newest first, each with the title, node count and mode it would bring back, and **Restore** puts one back.
+
+![The History dialog: each earlier version with the title, node count and mode it would bring back](docs/netwatch-history.png)
 
 - Listing is `GET /api/config/history`; restoring is `POST /api/config/restore` with `{"name": "2026-12-03T21-30-00-123Z-000.json"}`. The name has to be one this process wrote, so a path is not a config version.
 - A version goes through the same checks `--check` runs before it replaces anything, so a copy naming a mail relay this process has no password for is refused with the reason rather than adopted.
