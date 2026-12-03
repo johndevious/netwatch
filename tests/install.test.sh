@@ -459,7 +459,12 @@ is "L uninstall exits" "$rc" 0
 if [ -e /srv/nw-rm ]; then bad "L left the app directory behind"; else ok "L removed the app directory, config and journal"; fi
 if [ -e /etc/nw-rm.env ]; then bad "L left the settings file behind"; else ok "L removed the settings file"; fi
 if [ -e "$UNIT" ]; then bad "L left the unit behind"; else ok "L removed the unit"; fi
-if id -u monitor >/dev/null 2>&1; then bad "L left the service user behind"; else ok "L removed the service user"; fi
+if id -u monitor >/dev/null 2>&1; then
+  bad "L left the service user behind"
+  printf '%s\n' "$out" >&2
+else
+  ok "L removed the service user"
+fi
 has "L says it is gone" "$out" "netwatch is uninstalled"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

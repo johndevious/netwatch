@@ -61,10 +61,11 @@ uninstall() {
   # A leftover nologin account is exactly what someone cleaning up by hand forgets, and it is
   # the half of this that leaves a trace in /etc/passwd years later.
   if id -u "$SERVICE_USER" >/dev/null 2>&1; then
-    if userdel "$SERVICE_USER" 2>/dev/null; then
+    if reason=$(userdel "$SERVICE_USER" 2>&1); then
       say "removed user $SERVICE_USER"
     else
-      printf 'install: warning: could not remove user %s — remove it with userdel\n' "$SERVICE_USER" >&2
+      printf 'install: warning: could not remove user %s (%s) — remove it with userdel\n' \
+        "$SERVICE_USER" "${reason:-userdel failed}" >&2
     fi
   fi
   if getent group "$SERVICE_GROUP" >/dev/null 2>&1; then
