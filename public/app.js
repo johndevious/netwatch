@@ -1442,4 +1442,104 @@ $('alerts-form').addEventListener('submit', (event) => {
 $('alerts-off').addEventListener('click', () => saveAlerts({ webhook: '' }, 'Alerts turned off.'));
 $('email-off').addEventListener('click', () => saveAlerts({ email: null }, 'Email alerts removed.'));
 
+// Every save keeps the file it replaced, so the way back is a list rather than a shell. The
+// names are the server's; the page only ever echoes one it was given.
+function historyTime(iso) {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? iso : at.toLocaleString();
+}
+
+async function openHistory() {
+  const message = $('history-msg');
+  message.textContent = '';
+  message.className = 'form-msg';
+  $('history-list').textContent = 'Loading…';
+  $('history-dialog').showModal();
+  await fillHistory();
+}
+
+async function fillHistory() {
+  const list = $('history-list');
+  const message = $('history-msg');
+  let versions = [];
+  try {
+    const res = await fetch('/api/config/history');
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not read the history');
+    versions = payload.versions || [];
+  } catch (err) {
+    list.textContent = '';
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not read the history';
+    return;
+  }
+
+  list.textContent = '';
+  if (!versions.length) {
+    const empty = document.createElement('li');
+    empty.className = 'history-empty';
+    empty.textContent = 'No earlier versions yet — one is kept each time this dashboard saves.';
+    list.append(empty);
+    return;
+  }
+
+  for (const version of versions) {
+    const item = document.createElement('li');
+    const when = document.createElement('time');
+    when.dateTime = version.savedAt;
+    when.textContent = historyTime(version.savedAt);
+    const detail = document.createElement('span');
+    detail.className = 'history-detail';
+    const bits = [];
+    if (version.title) bits.push(version.title);
+    if (version.nodes != null) bits.push(`${version.nodes} node${version.nodes === 1 ? '' : 's'}`);
+    if (version.mode) bits.push(version.mode);
+    detail.textContent = bits.join(' · ') || version.name;
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.className = 'mute-btn';
+    restore.textContent = 'Restore';
+    restore.addEventListener('click', () => restoreVersion(version, restore));
+    item.append(when, detail, restore);
+    list.append(item);
+  }
+}
+
+async function restoreVersion(version, button) {
+  if (!window.confirm(`Replace network.json with the version from ${historyTime(version.savedAt)}? The current file is kept in this list.`)) {
+    return;
+  }
+  const message = $('history-msg');
+  message.className = 'form-msg';
+  message.textContent = 'Restoring…';
+  button.disabled = true;
+  try {
+    const res = await mutate('/api/config/restore', {
+      method: 'POST',
+      body: JSON.stringify({ name: version.name }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const reason = payload.error || (payload.problems || []).join('; ') || `the server answered ${res.status}`;
+      throw new Error(reason);
+    }
+    if (payload.state) apply(payload.state);
+    $('history-dialog').close();
+    const bar = $('action-msg');
+    bar.textContent = `Restored network.json from ${historyTime(version.savedAt)}.`;
+    bar.className = 'notice';
+    bar.hidden = false;
+    setTimeout(() => {
+      bar.hidden = true;
+    }, 6000);
+    await refresh();
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not restore that version';
+    button.disabled = false;
+  }
+}
+
+$('config-history').addEventListener('click', openHistory);
+
 boot();

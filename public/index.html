@@ -27,6 +27,7 @@
       <div class="chips" id="chips"></div>
       <div class="topbar-right">
         <button type="button" class="mute-btn" id="reload-config" title="Re-read network.json after editing it by hand">Reload config</button>
+        <button type="button" class="mute-btn" id="config-history" title="Put back a version of network.json from before an edit">History</button>
         <button type="button" class="mode" id="mode-badge" title="Click to switch between simulated demo checks and live checks">Demo data</button>
         <div class="mute-box">
           <select id="mute-period" aria-label="Mute duration">
@@ -201,6 +202,18 @@
           <button type="submit">Save</button>
         </div>
         <p class="form-msg" id="alerts-msg"></p>
+      </form>
+    </dialog>
+
+    <dialog id="history-dialog" class="add-dialog history-dialog">
+      <form method="dialog">
+        <h3>Earlier versions</h3>
+        <p class="hint" id="history-hint">Every save from this dashboard keeps the file it replaced. Restoring adopts that version and keeps the current file in this list, so it can be undone the same way.</p>
+        <ul class="history-list" id="history-list"></ul>
+        <div class="confirm-actions">
+          <button type="submit" value="cancel" class="ghost">Close</button>
+        </div>
+        <p class="form-msg" id="history-msg"></p>
       </form>
     </dialog>
 

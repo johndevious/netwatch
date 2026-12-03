@@ -201,9 +201,9 @@ Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offl
 - `windowMs` (default: the poll interval, capped at 30 s; `0` sends immediately) is how long a transition waits for siblings to fail before grouping. Recovery messages use the same window.
 - A host alerts when it is reported offline and again when it comes back. A host that only dips into degraded stays quiet, and the first check after a start is never treated as a recovery.
 - Alerts are live-mode only. Demo checks never send them, so a simulated outage cannot page anyone.
-- A failed POST is retried twice with a short backoff (0.5 s, then 1.5 s) before it is logged as lost, so a webhook that is restarting or briefly unreachable does not drop the alert. Checks never wait on delivery: the whole thing is fire-and-forget.
+- A failed POST is retried twice with a short backoff (0.5 s, then 1.5 s), and then kept. The alert waits in a short outbox and is tried again after 30 s, 2 minutes, 5 minutes and 15 minutes, one alert at a time. Checks never wait on delivery, and a relay that restarts for a minute costs a delay instead of the page. The outbox is written to the journal, so a netwatch that restarts still owes what it owed. An alert nobody could take within an hour is dropped and the log says so; an email the server already accepted is never asked for again, because that would page twice for one outage. A queue that comes back while the process is in demo mode waits instead of arriving — the checks are not real, so nothing is delivered. `alerts.queued` in `/api/state` says how many are waiting, and `dropped` how many were given up on.
 - `POST /api/alerts/test` — the **Test alert** button on the dashboard — sends a `test` payload and reports what the webhook answered, so you can confirm the setup without unplugging anything. It returns 400 when no webhook is configured.
-- A webhook that keeps failing does not fail silently. After the three attempts the last error and its time stay on record, `GET /api/state` reports them under `alerts` (`enabled`, `lastDeliveredAt`, `lastError`, `lastErrorAt`, `failures`), and the dashboard shows a bar across the top saying nothing is being delivered. One successful delivery — a test alert counts — clears it. An install with no webhook at all says that in the same bar instead.
+- A webhook that keeps failing does not fail silently. After the three attempts the last error and its time stay on record and a copy of the alert waits in the outbox; `GET /api/state` reports both under `alerts` (`enabled`, `queued`, `oldestQueuedAt`, `dropped`, `lastDeliveredAt`, `lastError`, `lastErrorAt`, `failures`), and the dashboard shows a bar across the top saying nothing is being delivered. One successful delivery — a test alert counts — clears it. An install with no webhook at all says that in the same bar instead.
 - If no check completes for five poll intervals (a minute at the default), netwatch alerts on itself: one `"event": "blind"` message per silent stretch, saying it is running but not watching. That is the failure a restart policy cannot see, because nothing exited. The clock starts at boot too, so a monitor that never finishes a first check raises the same alert instead of looking quiet.
 
 The body:
@@ -247,7 +247,7 @@ A mailbox is the second way out. The **Alerts** dialog writes the relay, its por
 - `user`, when set, needs `NETWATCH_SMTP_PASSWORD`; `--check` fails a block with one and not the other. A `password` written into `network.json` is reported as a problem and never read, because every dashboard edit rewrites that file and every backup copies it.
 - One message goes to every address in `to` (up to ten). A recipient the server refuses is named in the log without hiding the others.
 - Email shares the webhook's `quietMs`: a flapping host sends one message per window, not one per channel per window. Beyond that the two are independent, so a webhook that is down does not stop the mail, and the dashboard's notice names whichever channel is failing.
-- Delivery retries twice with the same backoff — but only while the message has not been handed over. Once the server has the body, a retry could deliver the same outage twice, so that failure is recorded instead.
+- Delivery retries twice with the same backoff — but only while the message has not been handed over. Once the server has the body, a retry could deliver the same outage twice, so that failure is recorded instead and the outbox does not queue the message for another try.
 - A test alert goes to every configured channel and reports each one, so it cannot say "sent" while the other way out is broken.
 - The password is the one field the dialog does not have: it is read from `NETWATCH_SMTP_PASSWORD` in the settings file, which `install.sh` creates `0640`, and it is never written, returned or logged. A block that names a user and finds that empty is refused with a message rather than started unauthenticated.
 - The address list is part of `/api/state` so the dialog can show what is set, which means anything that can reach the port can read it — the same as the host names and addresses the dashboard already publishes. The password is not in that state in any form.
@@ -271,6 +271,7 @@ Per-host uptime counters, the last status and latency, and the event log are sav
 
 - Writes are debounced to once every 5 s and go through a temp file plus rename, so an interrupted write cannot leave a half-written journal.
 - The journal is flushed on `SIGINT`/`SIGTERM`; a `kill -9` can lose up to the last 5 s.
+- The alert outbox and the per-host quiet windows are in the journal too, so a restart neither forgets an alert it still owes nor pages again for a host that already alerted inside its window. They are flushed immediately rather than on the debounce — waiting 5 s is exactly what a crash would punish.
 - Latency and availability are also kept as rolling 5-minute buckets covering 24 hours. The `% 24h` figure on each host card is computed from them, and the sparkline is drawn from them until fresh samples fill the in-memory window after a restart.
 - The recent sparkline samples themselves are in memory only, so a restart briefly shows the coarser bucket view instead of nothing.
 - An unreadable journal is reported on stderr and ignored, and the server starts with a clean slate. Delete the file for the same effect.
@@ -279,6 +280,19 @@ Per-host uptime counters, the last status and latency, and the event log are sav
 - A write that fails — a full disk, a `/data` volume that did not mount — is kept rather than only printed: `/api/state` reports `journal.lastError`, `journal.lastSavedAt` and `journal.lastErrorAt`, and the dashboard says the history is only in memory until it is fixed. The checks keep running either way, which is exactly why the disk going quiet needs to be visible.
 
 The file is ignored by git.
+
+## Config history
+
+Every save from the dashboard — a host added, a check edited, the webhook set, the mode switched — keeps the file it replaced in `netwatch-history/` beside the config. **History** in the top bar lists the last ten, newest first, each with the title, node count and mode it would bring back, and **Restore** puts one back.
+
+- Listing is `GET /api/config/history`; restoring is `POST /api/config/restore` with `{"name": "2026-12-03T21-30-00-123Z-000.json"}`. The name has to be one this process wrote, so a path is not a config version.
+- A version goes through the same checks `--check` runs before it replaces anything, so a copy naming a mail relay this process has no password for is refused with the reason rather than adopted.
+- The file that comes back is adopted the way a reload adopts one: the diagram, the loop, the title, the mode and the alert settings all follow it, without a restart.
+- The file being replaced is kept first, so a restore is undone by restoring the entry it created.
+- Copies hold whatever the config holds — a webhook URL, an SNMP community — so they are written `0600` in a `0700` directory. Back up `network.json` and `netwatch-history/` together, or neither.
+- Ten is the cap, oldest dropped first. Hand edits are not saves: `kill -HUP` and **Reload config** adopt a file without keeping a copy of what they replaced.
+
+The directory is ignored by git.
 
 ## Tests
 
@@ -291,6 +305,7 @@ npm test
 - `tests/api.test.js` drives a real server over HTTP. Every test starts its own server against a scratch config and journal in a temp directory, on a port it picks at runtime, so `network.json` is never read by the server under test nor written by the suite. The same suite covers the version and alert-status fields on `/api/state`, `/api/history`, `/metrics`, the `openToLan` flag, the token gate, `--version`, that an edit keeps the mode `network.json` already had, and that SIGHUP adopts a hand-edited config while a file that fails the checks leaves the running one in place.
 - `tests/dashboard.test.js` reads `public/app.js` and `public/index.html` without a browser: the script has to compile, every element id it looks up has to exist in the page, and every `dataset` key it reads has to be one it also writes. It is the only check on the dashboard itself, since nothing in CI loads it.
 - `tests/journal.test.js` proves a save is coalesced: two saves inside the delay leave the file untouched until `flush()` writes the newest — which is what a shutdown and an upgrade rely on.
+- `tests/alerts.test.js` covers delivery against a local webhook and a fake relay, including the outbox: an alert the webhook kept refusing is queued, a second `Alerts` restored from the first one's state sends it, a quiet window survives the same round trip, only the channel that failed stays queued, and an alert older than the hour is dropped rather than sent. A `Monitor` started on the journal another `Monitor` wrote comes back with the same queue and the same quiet window.
 - `tests/sse.test.js` drives the stream through a fake socket: a full socket skips frames and is written only the newest snapshot when it drains, so one stalled tab cannot queue the whole history.
 - `tests/support.test.js` reads the CI matrix, `engines`, this README and the Dockerfile base and fails when they disagree about which Node lines are supported.
 - `tests/install.test.sh` — `sudo bash tests/install.test.sh` — runs `install.sh` itself in a throwaway root: a fake `/etc`, scratch `/opt` and `/srv`, and a `systemctl` stub that starts the server from the unit that was just installed. The unit rendered from a non-default `APP_DIR`, user, group and port, the user and group it creates, the config an upgrade keeps, the port the readiness probe waits on, the mode of the settings file and of the config, the version file, the warning about a readable config, the upgrade/downgrade line and `--uninstall` — including an account that was not the one `install.sh` created being left in place — are all asserted; run as root it also checks the resulting ownership on disk. It has its own CI job, because it needs root and mounts its own `/etc` and network namespace.

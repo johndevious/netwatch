@@ -1504,3 +1504,91 @@ describe('node API', () => {
     });
   });
 });
+
+// A dashboard edit is a file write, so the file it replaced is kept and the way back is a button.
+describe('config history', () => {
+  test('keeps the version it replaced, lists it, and restores it', async () => {
+    const server = await startServer(baseNodes(), {}, { alerts: { quietMs: 61000 } });
+    try {
+      const before = fs.statSync(server.configPath).mode & 0o777;
+      const saved = await api(server, 'POST', '/api/alerts', { quietMs: 5000 });
+      assert.equal(saved.status, 200);
+      assert.equal(server.readConfig().alerts.quietMs, 5000);
+
+      const listed = await api(server, 'GET', '/api/config/history');
+      assert.equal(listed.status, 200);
+      assert.equal(listed.body.versions.length, 1);
+      const [version] = listed.body.versions;
+      assert.equal(version.nodes, 5);
+      assert.equal(version.title, 'Scratch');
+      assert.equal(version.mode, 'demo');
+      assert.equal(version.bytes > 0, true);
+
+      const restored = await api(server, 'POST', '/api/config/restore', { name: version.name });
+      assert.equal(restored.status, 200, JSON.stringify(restored.body));
+      assert.equal(restored.body.restored, version.name);
+      assert.equal(server.readConfig().alerts.quietMs, 61000);
+      assert.equal(
+        restored.body.state.alerts.quietMs,
+        61000,
+        'the running monitor adopted the restored file',
+      );
+      // The restore kept the file it replaced, so undoing it is the same button again.
+      assert.equal((await api(server, 'GET', '/api/config/history')).body.versions.length, 2);
+      // A restore is a save too: the file keeps the mode the operator gave it.
+      assert.equal(fs.statSync(server.configPath).mode & 0o777, before);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('refuses a name it did not write, and a copy that no longer passes the checks', async () => {
+    const server = await startServer();
+    try {
+      assert.equal(
+        (await api(server, 'POST', '/api/config/restore', { name: '../network.json' })).status,
+        400,
+      );
+      assert.equal(
+        (await api(server, 'POST', '/api/config/restore', { name: 'network.json' })).status,
+        400,
+      );
+      assert.equal(
+        (await api(server, 'POST', '/api/config/restore', { name: '2026-12-03T21-30-00-000Z-000.json' })).status,
+        404,
+      );
+
+      const dir = path.join(server.dir, 'netwatch-history');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, '2026-12-03T21-30-01-000Z-000.json'),
+        '{"nodes": "not an array"}\n',
+      );
+      const bad = await api(server, 'POST', '/api/config/restore', {
+        name: '2026-12-03T21-30-01-000Z-000.json',
+      });
+      assert.equal(bad.status, 422);
+      assert.match(bad.body.problems.join('; '), /"nodes" must be an array/);
+      assert.equal(server.readConfig().nodes.length, 5, 'the config in use is untouched');
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('keeps ten versions and lets the older ones go', async () => {
+    const server = await startServer();
+    try {
+      for (let n = 1; n <= 12; n += 1) {
+        assert.equal((await api(server, 'POST', '/api/alerts', { quietMs: 1000 * n })).status, 200);
+      }
+
+      const listed = await api(server, 'GET', '/api/config/history');
+      assert.equal(listed.body.versions.length, 10);
+      // The newest save is still the one the list must not have lost.
+      assert.equal(server.readConfig().alerts.quietMs, 12000);
+      assert.equal(listed.body.versions[0].mode, 'demo');
+    } finally {
+      await server.stop();
+    }
+  });
+});

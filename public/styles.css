@@ -937,6 +937,61 @@ dialog.confirm::backdrop {
   width: min(520px, 94vw);
 }
 
+/* Ten versions of a topology, each one line, so the list scrolls rather than the dialog. */
+.history-dialog form {
+  width: min(560px, 92vw);
+  max-width: 100%;
+}
+
+/* The rows are one line each, with the timestamp and the button fixed: a grid of minmax(0, 1fr)
+   is what keeps the middle cell from widening the dialog to fit its text. */
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  max-height: 48vh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.history-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.history-list button {
+  flex: 0 0 auto;
+}
+
+.history-list time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-detail {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-list .history-empty {
+  border-style: dashed;
+  color: var(--dim);
+}
+
 .alert-mail {
   display: grid;
   gap: 8px;
@@ -1177,6 +1232,10 @@ dialog.confirm::backdrop {
   }
 
   .topbar {
+    flex-wrap: wrap;
+  }
+
+  .topbar-right {
     flex-wrap: wrap;
   }
 }

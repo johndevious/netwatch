@@ -16,6 +16,12 @@ const CONFIG_PATH = path.resolve(process.env.CONFIG || path.join(ROOT, 'network.
 const JOURNAL_PATH = path.resolve(
   process.env.JOURNAL || path.join(path.dirname(CONFIG_PATH), 'netwatch.journal.json'),
 );
+// Every save from the dashboard keeps the file it replaced. Ten of them is enough to undo a
+// session, and the directory sits beside the config so one backup covers both. A copy that
+// cannot be written never fails the save it was protecting.
+const HISTORY_DIR = path.join(path.dirname(CONFIG_PATH), 'netwatch-history');
+const HISTORY_KEEP = 10;
+const HISTORY_NAME = /^\d{4}-\d{2}-\d{2}T[\d-]+Z-\d{3}\.json$/;
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
 // Optional: when set, changing anything needs the same value in an Authorization header. The
@@ -196,6 +202,84 @@ async function readJson(req) {
 // by rename so an interrupted save cannot leave a half-written topology behind.
 function saveConfig() {
   const body = `${JSON.stringify({ ...config, mode: fileMode }, null, 2)}\n`;
+  archiveConfig();
+  writeConfigFile(body);
+}
+
+// The current file, copied aside before a save or a restore replaces it. Named by ISO time with
+// the separators flattened, so the names sort in the order they were written.
+function archiveConfig() {
+  let text;
+  try {
+    text = fs.readFileSync(CONFIG_PATH);
+  } catch {
+    return null;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  try {
+    fs.mkdirSync(HISTORY_DIR, { recursive: true, mode: 0o700 });
+    // A counter with a fixed width, so two saves in the same millisecond still sort in the order
+    // they were written instead of arguing about where the dot goes.
+    let name = `${stamp}-000.json`;
+    for (let n = 1; fs.existsSync(path.join(HISTORY_DIR, name)); n += 1) {
+      name = `${stamp}-${String(n).padStart(3, '0')}.json`;
+    }
+    // The copy holds the same secrets the config does, so it is no more readable than it.
+    fs.writeFileSync(path.join(HISTORY_DIR, name), text, { mode: 0o600 });
+    pruneHistory();
+    return name;
+  } catch (err) {
+    console.error(`netwatch: could not keep a copy of the previous config (${err.message})`);
+    return null;
+  }
+}
+
+function historyNames() {
+  try {
+    return fs.readdirSync(HISTORY_DIR).filter((name) => HISTORY_NAME.test(name)).sort();
+  } catch {
+    return [];
+  }
+}
+
+function pruneHistory() {
+  const names = historyNames();
+  for (const name of names.slice(0, Math.max(0, names.length - HISTORY_KEEP))) {
+    try {
+      fs.unlinkSync(path.join(HISTORY_DIR, name));
+    } catch {
+      // A copy that will not go is not a reason to fail the save that is waiting.
+    }
+  }
+}
+
+// Newest first, with just enough of each file to recognise it in the dialog.
+function listHistory() {
+  const versions = [];
+  for (const name of historyNames().reverse()) {
+    const file = path.join(HISTORY_DIR, name);
+    try {
+      const stat = fs.statSync(file);
+      let title = '';
+      let nodes = null;
+      let mode = '';
+      try {
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+        title = typeof raw.title === 'string' ? raw.title : '';
+        nodes = Array.isArray(raw.nodes) ? raw.nodes.length : null;
+        mode = typeof raw.mode === 'string' ? raw.mode : '';
+      } catch {
+        // A copy that no longer parses is still worth listing by its name.
+      }
+      versions.push({ name, savedAt: stat.mtime.toISOString(), bytes: stat.size, title, nodes, mode });
+    } catch {
+      // Vanished between readdir and stat: it is simply not a version any more.
+    }
+  }
+  return versions.slice(0, HISTORY_KEEP);
+}
+
+function writeConfigFile(body) {
   const temp = `${CONFIG_PATH}.tmp`;
   // A fresh temp file is created with the process umask and the rename carries that mode over,
   // which would quietly undo an operator's chmod on every dashboard edit. The file keeps the
@@ -209,6 +293,46 @@ function saveConfig() {
   fs.writeFileSync(temp, body, { mode });
   fs.chmodSync(temp, mode);
   fs.renameSync(temp, CONFIG_PATH);
+}
+
+// A version from the dialog replaces the file and goes through the same adoption a reload uses,
+// so the diagram, the loop and the alert settings all agree with what was written. The file it
+// replaced is kept first, which makes a restore undoable by restoring again.
+async function restoreConfigRoute(req, res) {
+  const body = await readJson(req);
+  const name = String((body && body.name) || '');
+  // The name comes from a browser, so it may only name a file this process wrote.
+  if (!HISTORY_NAME.test(name)) return send(res, 400, { error: 'Not a config version this host kept' });
+
+  let text;
+  try {
+    text = fs.readFileSync(path.join(HISTORY_DIR, name), 'utf8');
+  } catch {
+    return send(res, 404, { error: 'That version is no longer on disk' });
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return send(res, 422, { problems: [`${name}: ${err.message}`] });
+  }
+  // The same checks --check runs, so a copy that was fine when it was written but names a relay
+  // this process no longer has a password for is refused with the reason.
+  const problems = configProblems(parsed);
+  if (problems.length) return send(res, 422, { problems });
+
+  archiveConfig();
+  try {
+    writeConfigFile(text);
+  } catch (err) {
+    return send(res, 500, { error: `Could not write config: ${err.message}` });
+  }
+
+  monitor.describeChange(`Restored ${CONFIG_PATH} from ${name}`);
+  const report = reloadConfig();
+  if (!report.ok) return send(res, 422, report);
+  return send(res, 200, { ...report, restored: name, versions: listHistory(), state: monitor.snapshot() });
 }
 
 // A webhook URL can carry a token and an SNMP community is a password of its own, so a config
@@ -1066,6 +1190,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/reload' && req.method === 'POST') {
       const report = reloadConfig();
       return send(res, report.ok ? 200 : 422, report);
+    }
+    // The versions a save replaced, newest first, and the way back to one of them.
+    if (url.pathname === '/api/config/history') return send(res, 200, { versions: listHistory() });
+    if (url.pathname === '/api/config/restore' && req.method === 'POST') {
+      return await restoreConfigRoute(req, res);
     }
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/mode' && req.method === 'POST') return await setModeRoute(req, res);

@@ -4,10 +4,14 @@
 // and how a failing webhook is retried.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
 const { afterEach, describe, test } = require('node:test');
 
 const { Alerts } = require('../lib/alerts');
+const { Journal } = require('../lib/journal');
 const { Monitor } = require('../lib/monitor');
 const { smtpServer } = require('./fake-smtp');
 
@@ -157,12 +161,13 @@ describe('alerts', () => {
     await waitFor(() => hook.requests.length === 1);
 
     await sleep(110); // gone-01 is past its window, so the next send may drop it
+    // The three calls below are one tick apart, so kept-01's window cannot close in between no
+    // matter how slow the delivery is.
     alerts.notify(alert('down', 'kept-01'));
     alerts.notify(alert('down', 'other-01')); // a send that sweeps while kept-01 is still fresh
-    await waitFor(() => hook.requests.length === 3);
-
     alerts.notify(alert('down', 'kept-01')); // still inside its window: nothing may be delivered
-    await sleep(30);
+    await waitFor(() => hook.requests.length === 3);
+    await sleep(50);
     assert.equal(hook.requests.length, 3, 'a fresh entry still suppresses after another key swept');
     // A host that leaves the config is nobody's to clean up, so the stale key has to go here.
     assert.equal(alerts.lastSent.has('gone-01:down'), false);
@@ -321,6 +326,126 @@ describe('alerts', () => {
 
   // The dashboard shows this: a webhook that has been failing for a week looks exactly like a
   // webhook with nothing to report unless the last outcome is kept somewhere.
+  // An outage that outlives the three quick attempts is not the end of the alert: it waits in a
+  // queue that is written down, so the restart that follows costs a delay rather than the page.
+  test('queues an alert it could not deliver and sends it after a restart', async () => {
+    const hook = await webhook((attempt) => (attempt <= 3 ? 500 : 200));
+    const first = new Alerts({ webhook: hook.url, quietMs: 60000 }, true);
+
+    first.notify(alert('down', 'nas-01'));
+    await waitFor(() => hook.requests.length === 3);
+    await waitFor(() => first.status.queued === 1 && first.pumping === false);
+    assert.equal(first.status.queued, 1);
+    assert.ok(first.status.oldestQueuedAt > 0);
+
+    // What the journal would hold, and what a restart reads back.
+    const saved = JSON.parse(JSON.stringify(first.state));
+    assert.equal(saved.quiet.length, 1);
+    assert.equal(saved.outbox.length, 1);
+
+    // Demo mode holds the queue rather than delivering it: the alerts were real, the process is
+    // not checking anything, and "demo mode sends nothing" stays true.
+    const paused = new Alerts({ webhook: hook.url, quietMs: 60000 }, false);
+    paused.restore(saved);
+    assert.equal(paused.status.queued, 1);
+    await paused.pump();
+    await sleep(50);
+    assert.equal(hook.requests.length, 3, 'nothing is delivered while the process is in demo');
+
+    const second = new Alerts({ webhook: hook.url, quietMs: 60000 }, true);
+    second.restore(saved);
+    assert.equal(second.status.queued, 1);
+
+    // Due now rather than at the persisted retry time, which is half a minute away.
+    for (const entry of second.outbox) entry.nextAt = 0;
+    await second.pump();
+
+    await waitFor(() => hook.requests.length === 4);
+    assert.equal(second.status.queued, 0);
+    assert.equal(hook.requests[3].body.id, 'nas-01');
+    assert.equal(hook.requests[3].body.event, 'down');
+  });
+
+  test('remembers the quiet window across a restart', async () => {
+    const hook = await webhook();
+    const first = new Alerts({ webhook: hook.url, quietMs: 60000 }, true);
+
+    first.notify(alert('down', 'nas-01'));
+    await waitFor(() => hook.requests.length === 1);
+
+    const second = new Alerts({ webhook: hook.url, quietMs: 60000 }, true);
+    second.restore(JSON.parse(JSON.stringify(first.state)));
+    second.notify(alert('down', 'nas-01')); // the same host and event, still inside the window
+    await sleep(80);
+
+    assert.equal(hook.requests.length, 1, 'a restart does not turn one outage into two pages');
+  });
+
+  test('queues only the channel that failed', async () => {
+    const hook = await webhook(() => 500);
+    const relay = await mailbox();
+    const alerts = new Alerts({ webhook: hook.url, quietMs: 0, email: emailBlock(relay.port) }, true);
+
+    alerts.notify(alert('down', 'nas-01'));
+    await waitFor(() => relay.received.length === 1 && alerts.status.queued === 1);
+    await waitFor(() => alerts.pumping === false);
+
+    assert.deepEqual(alerts.state.outbox[0].channels, { webhook: true, email: false });
+    assert.equal(relay.received.length, 1, 'the mail that got through is not sent again');
+  });
+
+  test('gives up on an alert nobody could take within the hour', async () => {
+    const hook = await webhook(() => 500);
+    const alerts = new Alerts({ webhook: hook.url }, true);
+
+    alerts.notify(alert('down', 'nas-01'));
+    await waitFor(() => alerts.status.queued === 1 && alerts.pumping === false);
+    const requests = hook.requests.length;
+
+    const [entry] = alerts.outbox;
+    entry.firstAt = Date.now() - 3600000 - 1000;
+    entry.nextAt = 0;
+    await alerts.pump();
+
+    assert.equal(alerts.status.queued, 0);
+    assert.equal(alerts.status.dropped, 1);
+    assert.equal(hook.requests.length, requests, 'a stale alert is not worth waking anyone for');
+  });
+
+  // The point of writing it down: the process that raised the alert is not the one that has to
+  // deliver it.
+  test('an undelivered alert outlives the monitor it was raised in', async () => {
+    const hook = await webhook(() => 500);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-alert-journal-'));
+    const file = path.join(dir, 'journal.json');
+    const config = {
+      mode: 'live',
+      pollMs: 5000,
+      nodes: [{ id: 'a', name: 'a', kind: 'server', tier: 3 }],
+      alerts: { webhook: hook.url, quietMs: 60000 },
+    };
+
+    try {
+      const first = new Monitor(config, new Journal(file), {});
+      first.alerts.notify(alert('down', 'a'));
+      await waitFor(() => first.alerts.status.queued === 1 && first.alerts.pumping === false);
+      first.persist(true);
+
+      const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.equal(saved.alerts.outbox.length, 1);
+      assert.equal(saved.alerts.quiet.length, 1);
+
+      const second = new Monitor(config, new Journal(file), {});
+      assert.equal(second.alerts.status.queued, 1, 'the queue came back with the counters');
+      assert.equal(second.alerts.lastSent.size, 1, 'and so did the quiet window');
+
+      second.alerts.outbox = [];
+      if (second.alerts.pumpTimer) clearTimeout(second.alerts.pumpTimer);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('records a failed delivery, and clears it once one gets through', async () => {
     const hook = await webhook((attempt) => (attempt <= 3 ? 500 : 200));
     const alerts = new Alerts({ webhook: hook.url }, true);
