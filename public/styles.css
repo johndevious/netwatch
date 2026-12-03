@@ -352,6 +352,14 @@ main {
   max-height: 260px;
 }
 
+/* An open editor is taller than the panel's share — the check fields and Save land below the
+   fold of a 260px scroll box — so the panel takes its content height while it is editing. */
+.infra-panel:has(.editing) {
+  flex: 1 0 auto;
+  max-height: none;
+}
+
+
 .infra {
   flex: 1;
   min-height: 80px;
@@ -860,6 +868,11 @@ dialog.confirm::backdrop {
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.12);
 }
 
+.host-edit-actions {
+  display: flex;
+  gap: 6px;
+}
+
 .host-edit-form button {
   padding: 4px 9px;
   border-radius: 7px;
@@ -905,6 +918,11 @@ dialog.confirm::backdrop {
 .add-form {
   display: grid;
   gap: 8px;
+}
+
+/* The dialog would otherwise shrink to its content and squeeze the two columns together. */
+.add-dialog form {
+  width: min(420px, 92vw);
 }
 
 .confirm label {

@@ -413,7 +413,12 @@ function inlineEditor(node, options) {
   label.className = 'host-edit-name';
   label.textContent = `Editing ${node.name}`;
 
-  form.append(...options.fields, save, cancel);
+  // Kept together so a wrapped row cannot leave Save on one line and Cancel on the next.
+  const actions = document.createElement('span');
+  actions.className = 'host-edit-actions';
+  actions.append(save, cancel);
+
+  form.append(...options.fields, actions);
   row.append(label, form, message);
   return row;
 }
@@ -426,7 +431,9 @@ function editorRow(host) {
   const type = document.createElement('select');
   type.name = 'type';
   type.setAttribute('aria-label', 'Check type');
-  for (const [value, label] of CHECK_TYPES) {
+  // "No check" is the way back to the diagram: the node keeps its place and stops being watched,
+  // which is how a switch that gained a check gives it up again.
+  for (const [value, label] of [['', 'No check'], ...CHECK_TYPES]) {
     const option = document.createElement('option');
     option.value = value;
     option.textContent = label;
@@ -469,7 +476,10 @@ function editorRow(host) {
 
   // SNMP falls back to 161 on the server, so only a TCP port is genuinely required.
   const sync = () => {
-    port.hidden = !needsPort(type.value);
+    const unmonitored = type.value === '';
+    address.hidden = unmonitored;
+    address.required = !unmonitored;
+    port.hidden = unmonitored || !needsPort(type.value);
     port.required = type.value === 'tcp';
     port.placeholder = type.value === 'snmp' ? '161' : '22';
     nameserver.hidden = type.value !== 'dns';
@@ -482,21 +492,24 @@ function editorRow(host) {
   return inlineEditor(host, {
     rowClass: 'host-row editing',
     fields: [type, address, port, nameserver, want, parent],
-    body: () => ({
-      type: type.value,
-      address: address.value.trim(),
-      port: needsPort(type.value) ? port.value : undefined,
-      parent: parent.value || null,
-      // A dns check names its own resolver; an empty one is sent as it is, which clears it.
-      server: type.value === 'dns' ? nameserver.value.trim() : undefined,
-      // A hand-written expect block survives an edit made in the dashboard.
-      expect:
-        type.value === 'http'
-          ? check.expect || undefined
-          : type.value === 'dns'
-            ? want.value.trim()
-            : undefined,
-    }),
+    body: () => {
+      if (type.value === '') return { type: '', parent: parent.value || null };
+      return {
+        type: type.value,
+        address: address.value.trim(),
+        port: needsPort(type.value) ? port.value : undefined,
+        parent: parent.value || null,
+        // A dns check names its own resolver; an empty one is sent as it is, which clears it.
+        server: type.value === 'dns' ? nameserver.value.trim() : undefined,
+        // A hand-written expect block survives an edit made in the dashboard.
+        expect:
+          type.value === 'http'
+            ? check.expect || undefined
+            : type.value === 'dns'
+              ? want.value.trim()
+              : undefined,
+      };
+    },
     errorText: 'Could not update host',
     cancel: () => {
       editing = null;
