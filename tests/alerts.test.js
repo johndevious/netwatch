@@ -285,7 +285,10 @@ describe('alerts', () => {
     const alerts = new Alerts({ webhook: hook.url, quietMs: 0, email: emailBlock(relay.port) }, true);
 
     alerts.notify(alert('down', 'nas-01'));
+    // The health is written after the last answer is read, so wait for that rather than for the
+    // third request to arrive — a slower runner would otherwise assert mid-flight.
     await waitFor(() => hook.requests.length === 3 && relay.received.length === 1);
+    await waitFor(() => alerts.status.lastError === 'HTTP 500');
 
     assert.equal(alerts.status.email.lastError, null);
     assert.ok(alerts.status.email.lastDeliveredAt > 0);
