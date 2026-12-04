@@ -355,6 +355,9 @@ describe('alerts', () => {
     // third request to arrive — a slower runner would otherwise assert mid-flight.
     await waitFor(() => hook.requests.length === 3 && relay.received.length === 1);
     await waitFor(() => alerts.status.lastError === 'HTTP 500');
+    // The relay has the body before the client has its answer, and the mailbox's health is
+    // written after that answer is read, so a slow runner can see the message arrive first.
+    await waitFor(() => alerts.status.email.lastDeliveredAt > 0);
 
     assert.equal(alerts.status.email.lastError, null);
     assert.ok(alerts.status.email.lastDeliveredAt > 0);
