@@ -136,10 +136,12 @@ From a machine that can clone the repo, the same thing in one line:
 d=$(mktemp -d) && git clone --depth 1 git@github.com:johndevious/netwatch.git "$d" && sudo "$d/install.sh"; rm -rf "$d"
 ```
 
-That installs whatever `main` is at the moment, which is the opposite of a pinned build. For a specific release, check the tag out first — the version in its banner is the version that tag was cut at:
+That installs whatever `main` is at the moment, which is the opposite of a pinned build. For a specific release, check the tag out first — the version in its banner is the version that tag was cut at. The first line clones only when `netwatch/` is not a checkout yet; the `fetch` and `checkout -f` then put that tag's files over whatever is there, so re-running it upgrades the directory instead of stopping because it already exists, and a hand-edited copy is overwritten rather than refused:
 
 ```bash
-git clone --depth 1 --branch v1.1.2 git@github.com:johndevious/netwatch.git netwatch
+test -d netwatch/.git || git clone --depth 1 git@github.com:johndevious/netwatch.git netwatch
+git -C netwatch fetch --depth 1 origin tag v1.1.7
+git -C netwatch checkout -f v1.1.7
 sudo ./netwatch/install.sh
 ```
 
