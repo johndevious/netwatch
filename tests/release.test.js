@@ -108,6 +108,23 @@ test('a tag publishes one build, and the checks run on that build', () => {
 
   assert.ok(publish < ping, 'the tag build has to happen before the checks that judge it');
   assert.ok(ping < gate, 'the anonymous pull check runs after the checks that judge the build');
+
+  // The amd64 entry of the index is what every other check runs on, so the arm64 half needs a
+  // step of its own — before the gate, so a broken arm64 image keeps latest where it is.
+  const arm64 = at('The arm64 image runs under emulation');
+  assert.ok(arm64 < gate, 'the arm64 run happens before the gate, not after latest has moved');
+  const arm64Step = workflow.slice(arm64, gate);
+  assert.match(
+    arm64Step,
+    /docker run --rm --platform linux\/arm64/,
+    'the arm64 image is run, not just pulled',
+  );
+  assert.match(arm64Step, /-p 127\.0\.0\.1::3000/, 'and started the way the amd64 check is');
+  assert.match(
+    arm64Step,
+    /node -p process\.arch/,
+    'the run has to prove it is the arm64 build rather than the amd64 one pulled by mistake',
+  );
   // The gate has to come first, not last: when it ran after `latest` moved, a release that could
   // not be pulled anonymously still left latest pointing at it, which is the one tag a host
   // follows without reading a version. This ordering is the whole fix, so it is asserted.

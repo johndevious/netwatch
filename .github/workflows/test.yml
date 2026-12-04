@@ -134,6 +134,45 @@ jobs:
           echo "api/state never answered"
           docker logs netwatch
           exit 1
+      # 1.1.8 shipped the first arm64 build and nothing had ever run one: the checks above pull the
+      # amd64 entry of the index, so the arm64 half was only proof that it compiled. qemu is
+      # already installed on a tag, so the same index is pulled for arm64 and started.
+      - name: The arm64 image runs under emulation
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker pull --platform linux/arm64 "$image:${GITHUB_REF_NAME#v}"
+          docker tag "$image:${GITHUB_REF_NAME#v}" netwatch-arm64
+          # The arm64 build, not the amd64 one pulled back by mistake: the checks above run the
+          # amd64 entry, so this is the only place either architecture is asked which it is.
+          arch=$(docker run --rm --platform linux/arm64 netwatch-arm64 node -p process.arch)
+          if [ "$arch" != "arm64" ]; then
+            echo "::error::the image pulled for linux/arm64 reports ${arch}"
+            exit 1
+          fi
+          # The capability is on the ping file in this image too. The ping itself is not run here:
+          # under binfmt the capability belongs to the emulated process's loader, not to the target
+          # binary, so a failure would say nothing about the image. The amd64 check above runs it.
+          docker run --rm --platform linux/arm64 netwatch-arm64 sh -c '
+            set -e
+            getcap "$(command -v ping)"
+            getcap "$(command -v ping)" | grep -q cap_net_raw
+          '
+          # Emulated startup is slow, so it gets a longer wait than the amd64 one.
+          docker run -d --name netwatch-arm64 --platform linux/arm64 -e MODE=demo -p 127.0.0.1::3000 netwatch-arm64
+          port=$(docker port netwatch-arm64 3000/tcp | cut -d: -f2)
+          for i in $(seq 1 90); do
+            if curl -fsS "http://127.0.0.1:${port}/api/state" > /dev/null; then
+              echo "the arm64 image answered api/state after ${i}s on port ${port}"
+              curl -fsS "http://127.0.0.1:${port}/" > /dev/null
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the arm64 image never answered api/state"
+          docker logs netwatch-arm64
+          exit 1
       # A push proves the bytes reached GHCR, not that a host can fetch them: a package that is
       # private and a name that is wrong both answer 401/403 from outside, so neither can be told
       # from a green publish. Ask the registry anonymously, the way a host would.
@@ -192,33 +231,53 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           repo="${image#ghcr.io/}"
           docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
-          token_status=$(curl -sS -o /tmp/ghcr-latest-token.json -w '%{http_code}' \
-            "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull")
-          if [ "$token_status" != 200 ]; then
-            echo "::error::ghcr.io/${repo} refused an anonymous token with HTTP ${token_status} while latest was being pointed at ${GITHUB_REF_NAME#v}"
-            cat /tmp/ghcr-latest-token.json || true
-            exit 1
-          fi
-          token=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/ghcr-latest-token.json", "utf8")).token')
-          manifest_status=$(curl -sS -o /tmp/ghcr-latest.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${token}" \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "https://ghcr.io/v2/${repo}/manifests/latest")
-          if [ "$manifest_status" != 200 ]; then
-            echo "::error::${image}:latest answered HTTP ${manifest_status} to an anonymous pull"
-            cat /tmp/ghcr-latest.json || true
-            exit 1
-          fi
-          node -e '
-            const { manifests = [] } = JSON.parse(
-              require("fs").readFileSync("/tmp/ghcr-latest.json", "utf8"),
-            );
-            const archs = manifests.map((m) => m?.platform?.architecture).filter(Boolean);
-            for (const arch of ["amd64", "arm64"]) {
-              if (!archs.includes(arch)) {
-                console.error(`::error::${process.argv[1]} has no ${arch} image (found ${archs.join(", ") || "none"})`);
-                process.exit(1);
+          # A pointer answers 404 for a moment after it is created, and latest has already moved by
+          # the time this runs: one transient answer must not fail a release whose image is
+          # published and pullable. So the check is retried a bounded number of times, each
+          # attempt saying why it was not answerable yet, and only the last one is an error.
+          reason=''
+          verify() {
+            token_status=$(curl -sS -o /tmp/ghcr-latest-token.json -w '%{http_code}' \
+              "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull")
+            if [ "$token_status" != 200 ]; then
+              reason="the registry refused an anonymous token with HTTP ${token_status}"
+              return 1
+            fi
+            token=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/ghcr-latest-token.json", "utf8")).token')
+            manifest_status=$(curl -sS -o /tmp/ghcr-latest.json -w '%{http_code}' \
+              -H "Authorization: Bearer ${token}" \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/${repo}/manifests/latest")
+            if [ "$manifest_status" != 200 ]; then
+              reason="latest answered HTTP ${manifest_status} to an anonymous pull"
+              return 1
+            fi
+            # A missing architecture is a reason to retry rather than an annotation, so an index
+            # that is still being completed does not leave an error on a run that passes.
+            reason=$(node -e '
+              const { manifests = [] } = JSON.parse(
+                require("fs").readFileSync("/tmp/ghcr-latest.json", "utf8"),
+              );
+              const archs = manifests.map((m) => m?.platform?.architecture).filter(Boolean);
+              for (const arch of ["amd64", "arm64"]) {
+                if (!archs.includes(arch)) {
+                  console.log(`${process.argv[1]} has no ${arch} image (found ${archs.join(", ") || "none"})`);
+                  process.exit(0);
+                }
               }
-            }
-          ' "${image}:latest"
+            ' "${image}:latest")
+            [ -z "$reason" ]
+          }
+          attempt=1
+          tries=5
+          while ! verify; do
+            if [ "$attempt" -ge "$tries" ]; then
+              echo "::error::${image}:latest did not answer an anonymous pull after ${tries} attempts: ${reason}"
+              cat /tmp/ghcr-latest.json || true
+              exit 1
+            fi
+            echo "latest is not answerable yet (${reason}); attempt ${attempt} of ${tries}, retrying in 3s"
+            attempt=$((attempt + 1))
+            sleep 3
+          done
           echo "${image}:latest points at ${GITHUB_REF_NAME#v} and pulls without credentials, for amd64 and arm64"
