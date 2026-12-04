@@ -44,6 +44,48 @@ jobs:
       - name: Run install.sh in a throwaway root
         run: sudo env "PATH=$PATH" bash tests/install.test.sh
 
+  browser:
+    runs-on: ubuntu-latest
+    # Every other check on the dashboard reads it as text, so a script that compiles and then
+    # throws on its first frame passes all of them. This job loads the page in Chromium against a
+    # demo-mode server: the diagram has to be drawn, a frame has to arrive over the stream, and
+    # nothing may reach the console as an error.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # Playwright is not a dependency of netwatch — the app installs nothing to run — so the
+      # browser and its driver live in this job only. --no-save leaves package.json alone, and
+      # tests/ci.test.js fails if one ever appears there.
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+      # required, not optional: the suite runs only when this is set, so the job asks for it — and
+      # a missing Playwright is then an error rather than a skip.
+      - name: Load the dashboard
+        env:
+          NETWATCH_BROWSER: required
+        run: |
+          set -o pipefail
+          node --test tests/browser.test.js | tee /tmp/browser.log
+          # A skipped suite exits 0, so the job proves it ran the test rather than trusting the
+          # exit code of a runner that had nothing to do.
+          ! grep -q 'SKIP' /tmp/browser.log
+
+  systemd:
+    runs-on: ubuntu-latest
+    # The unit's sandbox is text to every other test: the install harness renders the unit into a
+    # throwaway /etc with a stubbed systemctl, so no line of it runs. This boots real systemd in a
+    # container and has the installed service save a host, write its journal and answer a ping.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run the unit under systemd in a container
+        run: sudo bash tests/systemd.test.sh
+
   image:
     runs-on: ubuntu-latest
     # Tagged builds are pushed to GHCR, so a host can pull the build its version refers to
