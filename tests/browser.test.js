@@ -57,6 +57,16 @@ const NODES = [
 const NAMES = NODES.map((node) => node.name).sort();
 const MONITORED = NODES.filter((node) => node.check).length;
 
+// The server writes the config before it answers, but reading the file is the only way to see a
+// save that the page could be lying about, so it is polled rather than assumed to be instant.
+async function configSoon(file, wanted) {
+  for (let i = 0; i < 50; i += 1) {
+    if (wanted(fs.readFileSync(file, 'utf8'))) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const probe = net.createServer();
@@ -228,23 +238,23 @@ test(
         MONITORED + 1,
         'the host added through the dialog is not in the monitored list',
       );
-      assert.match(
-        fs.readFileSync(server.configPath, 'utf8'),
-        /"nas-02"/,
+      assert.ok(
+        await configSoon(server.configPath, (text) => text.includes('"nas-02"')),
         'the host added through the dialog never reached network.json',
       );
 
       // Muting is a write that changes what the row says about itself; the muted host is the one
-      // that has to be marked, not simply the first row that happens to be on screen.
-      await page.click('#hosts .host-row[data-id="nas-01"] .host-mute');
+      // that has to be marked, not simply the first row that happens to be on screen. Rows carry
+      // the node id ('nas'), which is the name the mute route takes — not the display name.
+      await page.click('#hosts .host-row[data-id="nas"] .host-mute');
       await page.waitForSelector('#hosts .host-row.is-muted', { timeout: 15000 });
       assert.deepEqual(
         await page.$$eval('#hosts .host-row.is-muted', (rows) => rows.map((row) => row.dataset.id)),
-        ['nas-01'],
+        ['nas'],
         'muting a host marked the wrong row',
       );
       assert.match(
-        await page.textContent('#hosts .host-row[data-id="nas-01"] .host-mute'),
+        await page.textContent('#hosts .host-row[data-id="nas"] .host-mute'),
         /^muted /,
         'a muted host still reads as one that can be muted',
       );
@@ -271,9 +281,8 @@ test(
         NAMES,
         'the restore did not put the previous topology back',
       );
-      assert.doesNotMatch(
-        fs.readFileSync(server.configPath, 'utf8'),
-        /"nas-02"/,
+      assert.ok(
+        await configSoon(server.configPath, (text) => !text.includes('"nas-02"')),
         'the restored network.json still names the host the save added',
       );
 
