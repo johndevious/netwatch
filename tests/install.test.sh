@@ -52,6 +52,10 @@ export STUB=$H/stub
 
 PASS=0
 FAIL=0
+# A run that stops early has still printed nothing wrong, so the checks themselves are counted. A
+# full run makes 111 of them, or 115 as root, where the four ownership checks also run; anything
+# under this floor means whole sections never ran.
+MIN_CHECKS=100
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$*"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$*"; }
 is() { if [ "$2" = "$3" ]; then ok "$1 = $3"; else bad "$1: expected [$3] got [$2]"; fi; }
@@ -59,8 +63,13 @@ is() { if [ "$2" = "$3" ]; then ok "$1 = $3"; else bad "$1: expected [$3] got [$
 # usually a line that says something slightly different, and the alternative is re-running the
 # whole job to find out.
 show() { printf '%s\n' "$1" | sed 's/^/    | /' >&2; }
-has() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else bad "$1 (missing: $3)"; show "$2"; fi; }
-hasnt() { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1 (present: $3)"; show "$2"; else ok "$1"; fi; }
+# Matched in the shell rather than by piping the text into grep. Two assertions on one string once
+# disagreed in CI — one found its text, the next did not — and a subprocess is the only thing that
+# could have read the same bytes differently: a reader that exits early fails its writer under this
+# script's pipefail (141, as with head), which is what grep -q does on its first match, so the
+# pipeline can report failure for text it printed. Nothing here forks, so the verdict is the text.
+has() { if [[ $2 == *"$3"* ]]; then ok "$1"; else bad "$1 (missing: $3)"; show "$2"; fi; }
+hasnt() { if [[ $2 == *"$3"* ]]; then bad "$1 (present: $3)"; show "$2"; else ok "$1"; fi; }
 line() { if grep -qx -- "$2" "$1"; then ok "$(basename "$1"): $2"; else bad "missing line [$2] in $1"; fi; }
 
 # ---------------------------------------------------------------- throwaway root and PATHs
@@ -473,7 +482,7 @@ line "$UNIT" "ReadWritePaths=/srv/nw-hard"
 cap_probe=$(cd /srv/nw-hard && CONFIG="$copy_ok/network.json" PATH="$H/bin-ping" \
   setpriv --inh-caps=+net_raw --ambient-caps=+net_raw --bounding-set=-all,+net_raw \
   "$NODE" server.js --probe 2>&1)
-if ! printf '%s\n' "$cap_probe" | grep -qF '✓ gateway (127.0.0.1)'; then
+if [[ $cap_probe != *'✓ gateway (127.0.0.1)'* ]]; then
   printf 'install test: the probe under a restricted capability set said:\n%s\nsetpriv: %s\n' \
     "$cap_probe" "$(setpriv --version 2>&1 | head -1)" >&2
 fi
@@ -586,6 +595,12 @@ has "M still reports the uninstall" "$out" "netwatch is uninstalled"
 # --uninstall cleans up after itself, so leave this one the way it was found.
 userdel -f monitor 2>/dev/null || true
 groupdel monitor 2>/dev/null || true
+
+# ---------------------------------------------------------------- did anything run at all
+
+if [ "$PASS" -lt "$MIN_CHECKS" ]; then
+  bad "only $PASS of the $MIN_CHECKS checks ran, so this did not test an install"
+fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
