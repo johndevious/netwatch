@@ -128,8 +128,12 @@ jobs:
         run: node --test tests/docs.test.js
       # A commit cannot be made from here — the job has no write access, by design — so the fresh
       # figures leave the job as an artifact to download and commit over docs/.
+      #
+      # v7 is the current major of this action. v4 and v5 both ran on Node 20, which is the runtime
+      # GitHub has deprecated under Actions; v6 moved the action to Node 24 by default, and v7 keeps
+      # the inputs this step uses (name, path, if-no-files-found) unchanged.
       - name: Upload the figures
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dashboard-figures
           path: |
