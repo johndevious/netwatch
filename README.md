@@ -8,7 +8,7 @@ Each parent's hosts are drawn as a wrapped block rather than one long row, so a 
 
 ![The dashboard at 540 px: the panels stack and the diagram keeps its size, scrolling instead of shrinking](docs/netwatch-narrow.png)
 
-The drawing is never scaled below its own size: a window with room to spare grows it, and one too small for it scrolls, so the names are the same size on a laptop as on a large screen.
+The drawing is never scaled below its own size: a window too small for it scrolls, and a window with room to spare grows the whole drawing, so a name is never smaller than the 13 px it is set in.
 
 ## Run
 

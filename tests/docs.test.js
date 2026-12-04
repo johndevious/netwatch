@@ -19,7 +19,7 @@ const { describe, test } = require('node:test');
 const DIR = path.join(__dirname, '..', 'docs');
 
 // Half a megabyte for everything, so a figure cannot creep back to truecolour unnoticed: the five
-// figures are 374 KB together, and one of them at 2x truecolour is 285 KB.
+// figures are 366 KB together, and one of them at 2x truecolour is 285 KB.
 const BUDGET = 512 * 1024;
 
 // Per figure: a width floor and a byte ceiling. The floor is the reviewed 2x width and half of it

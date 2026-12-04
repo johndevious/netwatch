@@ -80,6 +80,10 @@ async function startServer() {
       PORT: String(port),
       CONFIG: configPath,
       JOURNAL: journalPath,
+      // Pinned, not inherited: MODE outranks the config file (server.js applies it after reading
+      // one), so a shell with MODE=live exported would have the figures shot while every address
+      // in network.json was really probed. The figures are of the demo, always.
+      MODE: 'demo',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -177,14 +181,28 @@ async function shoot(browser, server, figure) {
       animations: 'disabled',
       caret: 'hide',
     });
-    const bytes = quantize(shot, path.join(DOCS, figure.file));
-    const height = figure.fullPage ? 'the whole page' : `${figure.height * SCALE} px tall`;
-    console.log(
-      `docs/${figure.file}: ${figure.width * SCALE} px wide, ${height} — ${Math.round(bytes / 1024)} KB`,
-    );
+    // Quantized into the temp directory, not into docs/: nothing in the checkout changes until
+    // every figure has been shot and quantized, see install().
+    const palette = path.join(server.dir, `palette-${figure.file}`);
+    return {
+      file: figure.file,
+      path: palette,
+      bytes: quantize(shot, palette),
+      width: figure.width * SCALE,
+      height: figure.fullPage ? 'the whole page' : `${figure.height * SCALE} px tall`,
+    };
   } finally {
     await page.close();
   }
+}
+
+// Puts a finished figure into docs/, through a staged file in the same directory so the rename is
+// atomic: a reader of docs/ never sees half a PNG, and a run that failed on the second figure
+// never leaves a new dashboard beside the old narrow page.
+function install(shot) {
+  const staged = path.join(DOCS, `.${shot.file}.staged`);
+  fs.copyFileSync(shot.path, staged);
+  fs.renameSync(staged, path.join(DOCS, shot.file));
 }
 
 async function main() {
@@ -200,7 +218,15 @@ async function main() {
       // Chromium's sandbox refuses to start as root, which is how a runner often runs.
       args: process.getuid?.() === 0 ? ['--no-sandbox'] : [],
     });
-    for (const figure of FIGURES) await shoot(browser, server, figure);
+    const shots = [];
+    for (const figure of FIGURES) shots.push(await shoot(browser, server, figure));
+    // Every figure is in hand, so the checkout may change now — both of them, together.
+    for (const shot of shots) {
+      install(shot);
+      console.log(
+        `docs/${shot.file}: ${shot.width} px wide, ${shot.height} — ${Math.round(shot.bytes / 1024)} KB`,
+      );
+    }
   } finally {
     if (browser) await browser.close();
     await server.stop();
