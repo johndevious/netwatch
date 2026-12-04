@@ -55,8 +55,12 @@ FAIL=0
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$*"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$*"; }
 is() { if [ "$2" = "$3" ]; then ok "$1 = $3"; else bad "$1: expected [$3] got [$2]"; fi; }
-has() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else bad "$1 (missing: $3)"; fi; }
-hasnt() { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1 (present: $3)"; else ok "$1"; fi; }
+# What an assertion was looking at, printed only when it fails: the text a command printed is
+# usually a line that says something slightly different, and the alternative is re-running the
+# whole job to find out.
+show() { printf '%s\n' "$1" | sed 's/^/    | /' >&2; }
+has() { if printf '%s' "$2" | grep -qF -- "$3"; then ok "$1"; else bad "$1 (missing: $3)"; show "$2"; fi; }
+hasnt() { if printf '%s' "$2" | grep -qF -- "$3"; then bad "$1 (present: $3)"; show "$2"; else ok "$1"; fi; }
 line() { if grep -qx -- "$2" "$1"; then ok "$(basename "$1"): $2"; else bad "missing line [$2] in $1"; fi; }
 
 # ---------------------------------------------------------------- throwaway root and PATHs
