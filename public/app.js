@@ -3,7 +3,7 @@
 const $ = (id) => document.getElementById(id);
 const NS = 'http://www.w3.org/2000/svg';
 
-const CARD_W = 184;
+const CARD_W = 248;
 const CARD_H = 104;
 const GAP_X = 36;
 const TIER_GAP = 76;
@@ -313,7 +313,7 @@ function buildDiagram(next) {
     height: wrap ? wrap.clientHeight : 700,
   };
   const layout = layoutFor(next.nodes, box);
-  // One layout unit is one CSS pixel, so the 13px names are drawn at 13px. A panel with room to
+  // One layout unit is one CSS pixel, so the 16px names are drawn at 16px. A panel with room to
   // spare grows the whole drawing; a panel that is too small does not shrink it — the wrap
   // scrolls, and the names stay readable.
   const fit = Math.min(box.width / layout.width, box.height / layout.height);

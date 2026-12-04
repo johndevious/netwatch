@@ -328,7 +328,7 @@ main {
   padding: 6px;
 }
 
-/* The diagram is never drawn smaller than its own size — a card stays 184px and a name 13px — so a
+/* The diagram is never drawn smaller than its own size — a card stays 248px and a name 16px — so a
    panel too small for it scrolls rather than shrinking the labels to fit. `margin: auto` centres a
    drawing that fits, and unlike justify-content on the parent it leaves the far edge of one that
    does not reachable. */
@@ -584,25 +584,25 @@ dialog.confirm::backdrop {
 
 .node-name {
   fill: #e6edf3;
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
 }
 
 .node-sub {
   fill: #8298aa;
-  font-size: 10.5px;
+  font-size: 12px;
   font-family: var(--mono);
 }
 
 .node-latency {
   fill: #a5b9ca;
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--mono);
 }
 
 .node-tag {
   fill: #5b7082;
-  font-size: 9.5px;
+  font-size: 10.5px;
   letter-spacing: 0.09em;
   text-transform: uppercase;
 }
