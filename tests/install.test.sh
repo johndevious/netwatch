@@ -464,8 +464,12 @@ line "$UNIT" "ReadWritePaths=/srv/nw-hard"
 
 # Everything dropped except CAP_NET_RAW, which is exactly what the unit hands the service; the
 # ping the monitor spawns inherits it from the ambient set. This copy's ping check is loopback.
-cap_probe=$(cd /srv/nw-hard && PATH="$H/bin-ping" setpriv --bounding-set=-all,+net_raw \
-  --inh-caps=+net_raw --ambient-caps=+net_raw "$NODE" server.js --probe 2>&1)
+cap_probe=$(cd /srv/nw-hard && PATH="$H/bin-ping" setpriv --inh-caps=+net_raw \
+  --ambient-caps=+net_raw --bounding-set=-all,+net_raw "$NODE" server.js --probe 2>&1)
+if ! printf '%s\n' "$cap_probe" | grep -qF '✓ gateway (127.0.0.1)'; then
+  printf 'install test: the probe under a restricted capability set said:\n%s\nsetpriv: %s\n' \
+    "$cap_probe" "$(setpriv --version 2>&1 | head -1)" >&2
+fi
 has "N a ping check answers with only CAP_NET_RAW" "$cap_probe" "✓ gateway (127.0.0.1)"
 # The other hosts are TCP, HTTP and SNMP to a network this namespace does not have, so they are
 # expected to fail; what matters is that the ping is not among them.
