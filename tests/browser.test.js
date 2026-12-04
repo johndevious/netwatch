@@ -111,7 +111,15 @@ async function startServer() {
         return {
           base,
           dir,
-          stop: () => child.kill('SIGTERM'),
+          // Resolves once the process is gone, not when the signal is sent: it writes its
+          // journal on the way out, and removing the directory under a live writer leaves it
+          // non-empty.
+          stop: () =>
+            new Promise((resolve) => {
+              if (child.exitCode !== null || child.signalCode !== null) return resolve();
+              child.once('close', resolve);
+              child.kill('SIGTERM');
+            }),
         };
       }
     } catch {
@@ -195,8 +203,10 @@ test(
       assert.deepEqual(errors, [], `console errors:\n${errors.join('\n')}`);
     } finally {
       if (browser) await browser.close();
-      server.stop();
-      fs.rmSync(server.dir, { recursive: true, force: true });
+      await server.stop();
+      // A write that lands between the last file being removed and the directory itself still
+      // answers ENOTEMPTY, so the retries are part of the removal rather than a re-test.
+      fs.rmSync(server.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   },
 );
