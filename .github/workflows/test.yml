@@ -76,12 +76,17 @@ jobs:
           NETWATCH_BROWSER: required
         run: |
           set -o pipefail
-          if ! node --test tests/browser.test.js | tee /tmp/browser.log; then
-            # The failed assertion is at the end of a log nobody opens; an annotation is what the
-            # run shows. GitHub keeps ten per step, which is the size of the window below.
+          if ! node --test --test-reporter=tap tests/browser.test.js | tee /tmp/browser.log; then
+            # The failed assertion is in a log nobody opens; an annotation is what the run shows,
+            # and GitHub keeps ten per step — the size of the window below. TAP is asked for by
+            # name so the block it is cut from has the same shape whatever reporter is default,
+            # and the lines that only say where the test is are dropped to leave room for the
+            # message and the values that differed.
+            report=$(grep -m1 -A 12 '^not ok' /tmp/browser.log | grep -Ev '^  (duration_ms|type|location|failureType|code):')
+            [ -n "$report" ] || report=$(tail -10 /tmp/browser.log)
             while IFS= read -r line; do
               echo "::error::${line//%/%25}"
-            done < <(tail -10 /tmp/browser.log)
+            done <<< "$report"
             exit 1
           fi
           # A skipped suite exits 0, so the job proves it ran the test rather than trusting the

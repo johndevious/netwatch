@@ -20,7 +20,8 @@ describe('the checks that need more than node --test run in CI', () => {
   test('the dashboard is loaded in a browser', () => {
     assert.match(
       workflow,
-      /node --test tests\/browser\.test\.js/,
+      // Reporter flags may come and go; the suite being on the command line may not.
+      /node --test .*tests\/browser\.test\.js/,
       'no CI step runs tests/browser.test.js',
     );
     assert.match(
