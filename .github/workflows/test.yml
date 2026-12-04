@@ -50,7 +50,11 @@ jobs:
     # throws on its first frame passes all of them. This job loads the page in Chromium against a
     # demo-mode server: the diagram has to be drawn, a frame has to arrive over the stream, and
     # nothing may reach the console as an error.
-    timeout-minutes: 10
+    #
+    # The ceiling sits above the install step's, which sits above the deadlines inside that step: a
+    # runner without Chromium's dependencies has spent minutes in apt-get, and the job must not be
+    # the thing that cuts a healthy download off.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -60,12 +64,18 @@ jobs:
       # browser and its driver live in this job only. --no-save leaves package.json alone, and
       # tests/ci.test.js fails if one ever appears there.
       - name: Install Playwright and Chromium
-        # This half of the job is network-bound, and it has sat here for the job's whole ten minutes
+        # This half of the job is network-bound, and it has sat here for the job's whole ceiling
         # before now: the suite never ran and the cancel named no command. Each install carries its
         # own deadline instead, so a stall comes back as a failed step with the log tail, minutes
-        # early, rather than as a cancelled job. The step deadline is the backstop for anything else
-        # in here going quiet.
-        timeout-minutes: 7
+        # early, rather than as a cancelled job.
+        #
+        # The Chromium deadline was 240 s, and a runner image without Chromium's dependencies in it
+        # spent all of it in apt-get and was killed with the download halfway through — a red job
+        # for a commit that changed nothing. It is 480 s now, twice what the slow run cost. This
+        # step's 11 minutes sit above the sum of both deadlines (120 + 480 s), so a slow install
+        # always reports itself, and the step deadline stays the backstop for anything else in here
+        # going quiet.
+        timeout-minutes: 11
         run: |
           # Both commands append to one log, which is printed only when one of them fails.
           if ! timeout 120 npm install --no-save playwright > /tmp/playwright-install.log 2>&1; then
@@ -75,7 +85,7 @@ jobs:
           # A browser download is hundreds of lines that say nothing when it works, and it would
           # bury the test result at the head of this job's log, so it is only printed when it
           # fails — where it is the whole story. -k 10 leaves a stuck child no time to outlive it.
-          if ! timeout -k 10 240 npx playwright install --with-deps chromium >> /tmp/playwright-install.log 2>&1; then
+          if ! timeout -k 10 480 npx playwright install --with-deps chromium >> /tmp/playwright-install.log 2>&1; then
             tail -40 /tmp/playwright-install.log
             exit 1
           fi

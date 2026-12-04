@@ -40,7 +40,7 @@ describe('the checks that need more than node --test run in CI', () => {
       'the browser job would pass on a suite that skipped itself',
     );
     // The install is the network-bound half of this job, and it has stalled long enough for the
-    // job's own timeout to cancel it — which reports that something took ten minutes and nothing
+    // job's own timeout to cancel it — which reports that something took the whole ceiling and nothing
     // about what. Each install command has to carry a deadline of its own so the log is printed.
     assert.match(
       workflow,
