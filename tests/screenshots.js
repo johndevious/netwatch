@@ -117,45 +117,32 @@ async function startServer() {
   throw new Error(`the server never answered /api/state:\n${output}`);
 }
 
-// ImageMagick, whichever name it answers to: the GitHub runner ships it, and 256 colours in a
-// palette is the format the reviewed figures are in. Nothing is installed from here.
-function quantizer() {
-  for (const name of ['magick', 'convert']) {
-    const probe = spawnSync(name, ['-version'], { stdio: 'ignore' });
-    if (!probe.error && probe.status === 0) return name;
-  }
-  return null;
-}
-
-// Writes the palette PNG at `to` and returns its size. Two spellings of the same request, because
-// ImageMagick 6 wants the PNG8: pseudo-format and ImageMagick 7 also takes the colour type define;
-// whichever one answers is then checked, rather than trusted.
+// pngquant writes the 8-bit palette PNG the figures ship as. ImageMagick can write one too, and
+// the same 2880 px screen came out of it at 388 KB against a 150 KB ceiling: its palette and
+// dithering are aimed at photographs, not a flat dark UI. So this is the tool, and its absence is
+// an error rather than a figure the README would pull over the network.
 function quantize(from, to) {
-  const name = quantizer();
-  if (!name) {
+  const probe = spawnSync('pngquant', ['--version'], { stdio: 'ignore' });
+  if (probe.error || probe.status !== 0) {
+    throw new Error('pngquant is not on PATH; the figures have to be 8-bit palette PNGs (apt-get install pngquant)');
+  }
+  const result = spawnSync('pngquant', ['--force', '--strip', '--output', to, from], {
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) {
     throw new Error(
-      'no ImageMagick (magick or convert) on PATH, and the figures have to be 8-bit palette PNGs: ' +
-        'install imagemagick, or the README will pull truecolour screenshots from docs/',
+      `pngquant could not write ${path.basename(to)}: ${(result.stderr || '').trim().split('\n').pop()}`,
     );
   }
-  const attempts = [
-    [from, '-colors', '256', `PNG8:${to}`],
-    [from, '-colors', '256', '-define', 'png:color-type=3', to],
-  ];
-  let last = 'no attempt ran';
-  for (const args of attempts) {
-    const result = spawnSync(name, args, { encoding: 'utf8' });
-    if (result.status !== 0) {
-      last = (result.stderr || result.stdout || '').trim().split('\n').pop();
-      continue;
-    }
-    // The same two header bytes tests/docs.test.js reads: bit depth and colour type, where 3 is a
-    // palette. Checking them here fails the step with the reason instead of the test with a hint.
-    const bytes = fs.readFileSync(to);
-    if (bytes[0] === 0x89 && bytes[24] === 8 && bytes[25] === 3) return fs.statSync(to).size;
-    last = `it wrote bit depth ${bytes[24]}, colour type ${bytes[25]}`;
+  // The same two header bytes tests/docs.test.js reads: bit depth and colour type, where 3 is a
+  // palette. Checking them here fails the step with the reason instead of the test with a hint.
+  const bytes = fs.readFileSync(to);
+  if (bytes[0] !== 0x89 || bytes[24] !== 8 || bytes[25] !== 3) {
+    throw new Error(
+      `pngquant wrote bit depth ${bytes[24]} and colour type ${bytes[25]}, which is not the reviewed 8-bit palette`,
+    );
   }
-  throw new Error(`could not write ${path.basename(to)} as an 8-bit palette PNG: ${last}`);
+  return fs.statSync(to).size;
 }
 
 async function shoot(browser, server, figure) {

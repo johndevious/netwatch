@@ -110,16 +110,16 @@ jobs:
       - name: Install the figure quantizer
         # The figures have to come out as 8-bit palette PNGs — a 2x truecolour dashboard alone is
         # 285 KB, and the README pulls the whole of docs/ over the network — and the runner image
-        # no longer ships ImageMagick, which is what does the quantizing. Bounded like every other
-        # install here, so a slow mirror fails the step with the log rather than the job with a
-        # cancel and no story. The job's first run failed on this by name, which is how it was
-        # found: the re-shoot below said there was no magick or convert on PATH.
+        # ships neither quantizer. pngquant is the one that keeps the size: ImageMagick wrote the
+        # same screen at 388 KB against a 150 KB ceiling, because its palette is aimed at
+        # photographs. Bounded like every other install here, so a slow mirror fails the step with
+        # the log rather than the job with a cancel and no story.
         run: |
-          if command -v magick > /dev/null || command -v convert > /dev/null; then
+          if command -v pngquant > /dev/null; then
             exit 0
           fi
-          if ! timeout -k 10 240 bash -c 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends imagemagick' > /tmp/imagemagick.log 2>&1; then
-            tail -40 /tmp/imagemagick.log
+          if ! timeout -k 10 240 bash -c 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends pngquant' > /tmp/pngquant.log 2>&1; then
+            tail -40 /tmp/pngquant.log
             exit 1
           fi
       - name: Re-shoot the dashboard figures
