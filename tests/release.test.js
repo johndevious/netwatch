@@ -52,6 +52,32 @@ test('the README pulls the image the publish job pushes', () => {
   assert.equal(pull[1], image, `the publish job pushes ${image}, but the README pulls ${pull[1]}`);
 });
 
+// The tag is built from the git tag, and one `#v` is the whole difference between `:1.1.8` and
+// `:v1.1.8` — a name that exists and one that does not. Reading the expression is the only way
+// to know which the job pushes: comparing the README to package.json alone cannot see it.
+function publishedTagRule(workflow) {
+  const step = workflow.slice(workflow.indexOf('Publish the image'));
+  const match = step.match(/--tag "\$image:\$\{GITHUB_REF_NAME(#v)?\}"/);
+  assert.ok(match, 'the publish step tags the image from GITHUB_REF_NAME');
+  return { stripsV: Boolean(match[1]) };
+}
+
+test('the README pulls the tag the release publishes', () => {
+  const readme = read('README.md');
+  const version = JSON.parse(read('package.json')).version;
+  const expected = publishedTagRule(read('.github/workflows/test.yml')).stripsV
+    ? version
+    : `v${version}`;
+  const pull = dockerSection(readme).match(/docker pull (ghcr\.io\/[^\s:]+):([^\s`]+)/);
+  assert.ok(pull, 'the Docker section shows a pull with a version');
+
+  assert.equal(
+    pull[2],
+    expected,
+    `the publish job pushes :${expected}, but the README pulls :${pull[2]}`,
+  );
+});
+
 test('the README pulls the version package.json ships', () => {
   const readme = read('README.md');
   const version = JSON.parse(read('package.json')).version;
@@ -97,7 +123,7 @@ test('a tag publishes one build, and the checks run on that build', () => {
   assert.match(published, /docker pull --platform linux\/amd64/, 'the checks run on the published amd64 image');
   assert.match(
     published,
-    /docker tag "\$image:\$\{GITHUB_REF_NAME\}" netwatch/,
+    /docker tag "\$image:\$\{GITHUB_REF_NAME#v\}" netwatch/,
     'that image is what the check steps run as netwatch',
   );
   assert.doesNotMatch(

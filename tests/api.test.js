@@ -1482,6 +1482,13 @@ describe('node API', () => {
       assert.match(text, /netwatch_uptime_24h_ratio\{id="nas-01"/);
       assert.match(text, /netwatch_last_check_timestamp_seconds \d+/);
       assert.match(text, /netwatch_build_info\{version="[^"]+"\} 1/);
+      // Delivery health travels with the numbers: a queue that is filling and a journal that is
+      // not reaching the disk are what a scraper would otherwise report as a healthy monitor.
+      assert.match(text, /^# TYPE netwatch_alerts_queued gauge$/m);
+      assert.match(text, /netwatch_alerts_queued \d+/);
+      assert.match(text, /netwatch_alerts_dropped_total \d+/);
+      assert.match(text, /netwatch_alerts_last_delivery_timestamp_seconds \d+/);
+      assert.match(text, /netwatch_journal_last_saved_timestamp_seconds \d+/);
     });
 
     // Reads are open by design, so the port being reachable from the whole LAN is worth saying

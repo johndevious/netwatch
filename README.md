@@ -119,7 +119,7 @@ The image is `node:26-trixie-slim` (pinned by digest, so the same version keeps 
 
 On a host with systemd, `install.sh` does the whole install: it checks `network.json`, copies the app to `/opt/netwatch`, creates the `netwatch` user, installs `netwatch.service`, enables it at boot and waits for `/api/state` to answer. When the config has `ping` checks it probes them once, live, and warns — without failing — about the ones that do not answer, which is the difference between `ping` being installed and `ping` working: a missing binary, one without `CAP_NET_RAW`, or a host that is simply down. It needs root and a Node 22+ at `/usr/bin/node` (a node installed elsewhere is linked there). Re-running it upgrades the code and restarts the service, keeping the existing `network.json` and journal. `APP_DIR`, `UNIT_FILE`, `ENV_FILE`, `SERVICE_USER`, `SERVICE_GROUP`, `PORT` and `NODE` can be set in its environment, which is how packaging installs it somewhere other than `/opt/netwatch` and how `--uninstall` is pointed at such an install.
 
-Settings the unit needs — `MODE`, `CONFIG`, `JOURNAL`, `NETWATCH_WEBHOOK`, `NETWATCH_SNMP_COMMUNITY` — belong in `/etc/default/netwatch`, which the unit reads and `install.sh` creates once and never rewrites, so they survive an upgrade that replaces the unit. It is created `0640`, owned by `root` and the service group, because a webhook URL in there can carry a token; an existing file that is world-readable is tightened to `0640` on the next run, while one that is already stricter is left alone. `HOST` and `PORT` are deliberately not set there: the unit itself pins `HOST=0.0.0.0`, and `install.sh` renders the port into that line and then waits for the service on it, so moving it is `sudo PORT=8081 ./install.sh`. A settings file that sets either is reported, because the unit's own line would override it.
+Settings the unit needs — `MODE`, `CONFIG`, `JOURNAL`, `NETWATCH_WEBHOOK`, `NETWATCH_SMTP_PASSWORD`, `NETWATCH_SNMP_COMMUNITY`, `NETWATCH_TOKEN` — belong in `/etc/default/netwatch`, which the unit reads and `install.sh` creates once and never rewrites, so they survive an upgrade that replaces the unit. It is created `0640`, owned by `root` and the service group, because a webhook URL in there can carry a token; an existing file that is world-readable is tightened to `0640` on the next run, while one that is already stricter is left alone. `HOST` and `PORT` are deliberately not set there: the unit itself pins `HOST=0.0.0.0`, and `install.sh` renders the port into that line and then waits for the service on it, so moving it is `sudo PORT=8081 ./install.sh`. A settings file that sets either is reported, because the unit's own line would override it.
 
 The banner `install.sh` prints ends with the version the service reports, and `GET /api/state` carries the same `version` — the one in `package.json`, which matches the `v*` tag that was installed — so `curl -s http://127.0.0.1:3000/api/state` answers "which build is on this host" after an upgrade. The version the host was serving before the restart is read first, so an upgrade says what it replaced (`was 1.0.0`) and a checkout older than the running build warns about the downgrade instead of looking like a normal upgrade. The installed version is also written to `/opt/netwatch/VERSION`, which still reads when the service does not start.
 
@@ -139,8 +139,8 @@ That installs whatever `main` is at the moment, which is the opposite of a pinne
 
 ```bash
 test -d netwatch/.git || git clone --depth 1 git@github.com:johndevious/netwatch.git netwatch
-git -C netwatch fetch --depth 1 origin tag v1.1.7
-git -C netwatch checkout -f v1.1.7
+git -C netwatch fetch --depth 1 origin tag v1.1.8
+git -C netwatch checkout -f v1.1.8
 sudo ./netwatch/install.sh
 ```
 
@@ -160,8 +160,8 @@ The image builds from this checkout, and every `v*` tag publishes it to GHCR und
 docker build -t netwatch .
 docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
 
-docker pull ghcr.io/johndevious/netwatch:1.1.7
-docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.7
+docker pull ghcr.io/johndevious/netwatch:1.1.8
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.1.8
 ```
 
 `1.1.6` and earlier went out before that name was fixed, so their images sit one path deeper and stay pullable there: `docker pull ghcr.io/johndevious/netwatch/netwatch:1.1.6`. Either way the package is private by default, so a pull needs `docker login ghcr.io` until its visibility is changed in the package settings; without a login it answers 401 whatever the name.
@@ -287,7 +287,7 @@ Per-host uptime counters, the last status and latency, and the event log are sav
 - The recent sparkline samples themselves are in memory only, so a restart briefly shows the coarser bucket view instead of nothing.
 - An unreadable journal is reported on stderr and ignored, and the server starts with a clean slate. Delete the file for the same effect.
 - The same numbers are available without the UI: `GET /api/history` returns every host's recent samples and the newest 40 of its 5-minute buckets — the 24-hour figures are computed from all 288 — `GET /api/history?host=nas-01` one host by id or name, and 404 for a host it does not have. For a longer window the journal is plain JSON — copy `netwatch.journal.json` and keep it, which is the whole export.
-- `GET /metrics` serves the same numbers as Prometheus text: `netwatch_up`, `netwatch_latency_ms`, `netwatch_uptime_ratio`, `netwatch_uptime_24h_ratio`, `netwatch_tls_expiry_days` for hosts that reported a certificate, `netwatch_last_check_timestamp_seconds` and `netwatch_build_info`. It reads like the rest of the API, so an existing Prometheus scrapes it with no exporter and no token.
+- `GET /metrics` serves the same numbers as Prometheus text: `netwatch_up`, `netwatch_latency_ms`, `netwatch_uptime_ratio`, `netwatch_uptime_24h_ratio`, `netwatch_tls_expiry_days` for hosts that reported a certificate, `netwatch_last_check_timestamp_seconds` and `netwatch_build_info`. The delivery side travels with them — `netwatch_alerts_queued`, `netwatch_alerts_dropped_total`, `netwatch_alerts_last_delivery_timestamp_seconds` and `netwatch_journal_last_saved_timestamp_seconds` — because every check answering while the alerts pile up or the journal stops reaching the disk is the one failure a scrape would otherwise call healthy. It reads like the rest of the API, so an existing Prometheus scrapes it with no exporter and no token.
 - A write that fails — a full disk, a `/data` volume that did not mount — is kept rather than only printed: `/api/state` reports `journal.lastError`, `journal.lastSavedAt` and `journal.lastErrorAt`, and the dashboard says the history is only in memory until it is fixed. The checks keep running either way, which is exactly why the disk going quiet needs to be visible.
 
 The file is ignored by git.

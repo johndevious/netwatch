@@ -60,3 +60,23 @@ test('every data hook app.js reads is one it writes', () => {
 
   assert.deepEqual([...readHooks].filter((key) => !writtenHooks.has(key)).sort(), []);
 });
+
+// A dialog is only as good as the route behind it, and a renamed route leaves the page dead
+// with no error until someone clicks the button. Every path the page sends — literal or the
+// fixed part of a template — has to be a path server.js still matches, which it can only do as
+// a quoted string.
+const sentPaths = new Set(
+  [...app.matchAll(/(['"`])(\/api\/[^'"`]*?)(?=\$\{|\1)/g)].map((match) =>
+    match[2].replace(/\?.*$/, '').replace(/\/$/, ''),
+  ),
+);
+const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+
+test('every path the page sends is one the server routes', () => {
+  assert.ok(sentPaths.size >= 10, `app.js should send its dialogs somewhere, found ${sentPaths.size}`);
+
+  assert.deepEqual(
+    [...sentPaths].filter((sent) => !server.includes(`'${sent}'`)).sort(),
+    [],
+  );
+});

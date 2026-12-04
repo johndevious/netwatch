@@ -87,17 +87,20 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           # One tag, two architectures, pushed as an index: an amd64-only manifest is nothing
           # an ARM host can pull.
+          # The tag a host types is the version, without the v the git tag carries: it is the
+          # same string as package.json, /opt/netwatch/VERSION and the README's pull line, so a
+          # release is one name rather than two that look alike.
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
-            --tag "$image:${GITHUB_REF_NAME}" \
+            --tag "$image:${GITHUB_REF_NAME#v}" \
             --cache-from type=gha \
             --cache-to type=gha,mode=max \
             --push \
             .
           # The checks below run on the amd64 image from that index, pulled back the way a host
           # would, so what is tested is the build a host pulls and not a second local one.
-          docker pull --platform linux/amd64 "$image:${GITHUB_REF_NAME}"
-          docker tag "$image:${GITHUB_REF_NAME}" netwatch
+          docker pull --platform linux/amd64 "$image:${GITHUB_REF_NAME#v}"
+          docker tag "$image:${GITHUB_REF_NAME#v}" netwatch
       # The setcap line is the part a rebuild can silently lose, so it is asserted rather
       # than assumed: the file capability has to be there, and ping has to work with it.
       - name: ping carries cap_net_raw and answers
@@ -132,7 +135,7 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME}"
+          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
       # A push proves the bytes reached GHCR, not that a host can fetch them: a package that is
       # private and a name that is wrong both answer 401/403 from outside, so neither can be told
       # from a green publish. Ask the registry anonymously, the way a host would.
@@ -142,7 +145,7 @@ jobs:
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           repo="${image#ghcr.io/}"
-          for tag in "${GITHUB_REF_NAME}" latest; do
+          for tag in "${GITHUB_REF_NAME#v}" latest; do
             token_status=$(curl -sS -o /tmp/ghcr-token.json -w '%{http_code}' \
               "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull")
             if [ "$token_status" != 200 ]; then

@@ -180,6 +180,23 @@ function metricsText() {
   lines.push('# HELP netwatch_build_info The version this process is running.');
   lines.push('# TYPE netwatch_build_info gauge');
   lines.push(`netwatch_build_info{version="${escapeLabel(VERSION)}"} 1`);
+
+  // The other half of a monitor's health, and the half a scraper could not see: every check
+  // answers, while the alerts pile up in the outbox and the journal stops reaching the disk.
+  const alerts = state.alerts || {};
+  lines.push('# HELP netwatch_alerts_queued Alerts still owed to a channel that has not taken them.');
+  lines.push('# TYPE netwatch_alerts_queued gauge');
+  lines.push(`netwatch_alerts_queued ${alerts.queued || 0}`);
+  lines.push('# HELP netwatch_alerts_dropped_total Alerts given up on after an hour of trying.');
+  lines.push('# TYPE netwatch_alerts_dropped_total counter');
+  lines.push(`netwatch_alerts_dropped_total ${alerts.dropped || 0}`);
+  lines.push('# HELP netwatch_alerts_last_delivery_timestamp_seconds When an alert last reached a channel, 0 if never.');
+  lines.push('# TYPE netwatch_alerts_last_delivery_timestamp_seconds gauge');
+  lines.push(`netwatch_alerts_last_delivery_timestamp_seconds ${(alerts.lastDeliveredAt || 0) / 1000}`);
+  const journal = state.journal || {};
+  lines.push('# HELP netwatch_journal_last_saved_timestamp_seconds When the journal last reached the disk, 0 if never.');
+  lines.push('# TYPE netwatch_journal_last_saved_timestamp_seconds gauge');
+  lines.push(`netwatch_journal_last_saved_timestamp_seconds ${(journal.lastSavedAt || 0) / 1000}`);
   return `${lines.join('\n')}\n`;
 }
 
