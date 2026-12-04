@@ -67,6 +67,12 @@ jobs:
             echo "the tag is $GITHUB_REF_NAME, but package.json says $expected" >&2
             exit 1
           fi
+      # A tag builds for two architectures, and the base is pinned by digest so a release keeps
+      # building the same image — but a digest can be one architecture. Pinning the amd64
+      # manifest instead of its index builds here and fails the arm64 half of the next tag, so
+      # the registry is asked which platforms the pin carries before anything is built.
+      - name: The pinned base still carries arm64
+        run: node tests/base-digest.js
       # Publishing for a Pi or an ARM NAS needs emulation on this runner, so arm64 is only set
       # up on a tag, where the multi-arch build happens at all.
       - uses: docker/setup-qemu-action@v3
