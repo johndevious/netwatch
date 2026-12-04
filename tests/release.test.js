@@ -103,12 +103,38 @@ test('a tag publishes one build, and the checks run on that build', () => {
 
   const publish = at('Publish the image');
   const ping = at('ping carries cap_net_raw and answers');
-  const latest = at('Point latest at the tested tag');
   const gate = at('The pushed image pulls without credentials');
+  const latest = at('Point latest at the tested tag');
 
   assert.ok(publish < ping, 'the tag build has to happen before the checks that judge it');
-  assert.ok(ping < latest, 'latest must not move until the checks have passed');
-  assert.ok(latest < gate, 'the anonymous pull check has to see every tag a release moves');
+  assert.ok(ping < gate, 'the anonymous pull check runs after the checks that judge the build');
+  // The gate has to come first, not last: when it ran after `latest` moved, a release that could
+  // not be pulled anonymously still left latest pointing at it, which is the one tag a host
+  // follows without reading a version. This ordering is the whole fix, so it is asserted.
+  assert.ok(
+    gate < latest,
+    'latest must not move until the tag it names has passed the anonymous pull check — otherwise ' +
+      'a failed check still leaves latest published',
+  );
+
+  // Moving the pointer is also where the pointer gets asked the same question, since nothing
+  // above has looked at `latest` itself.
+  const latestStep = workflow.slice(latest);
+  assert.match(
+    latestStep,
+    /imagetools create --tag "\$image:latest"/,
+    'the step after the gate is the one that moves latest',
+  );
+  assert.match(
+    latestStep,
+    /manifests\/latest/,
+    'the step that moves latest asks the registry about latest, anonymously',
+  );
+  assert.match(
+    latestStep,
+    /"amd64", "arm64"/,
+    'and checks that both architectures are behind the pointer a plain pull follows',
+  );
 
   // The plain build is the branch path only, so a tag never builds twice.
   const branchBuild = workflow.slice(at('Build the image'), publish);

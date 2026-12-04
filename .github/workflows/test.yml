@@ -134,24 +134,20 @@ jobs:
           echo "api/state never answered"
           docker logs netwatch
           exit 1
-      # latest moves only once the build it points at has passed the checks above, so a plain
-      # `docker pull` never gets a release that has not run.
-      - name: Point latest at the tested tag
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
       # A push proves the bytes reached GHCR, not that a host can fetch them: a package that is
       # private and a name that is wrong both answer 401/403 from outside, so neither can be told
       # from a green publish. Ask the registry anonymously, the way a host would.
+      #
+      # Only the version tag is asked here. latest has not been moved yet — that is the step after
+      # this one, and it is after this one so a check that fails leaves no latest pointing at a
+      # release nobody can pull.
       - name: The pushed image pulls without credentials
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           repo="${image#ghcr.io/}"
-          for tag in "${GITHUB_REF_NAME#v}" latest; do
+          for tag in "${GITHUB_REF_NAME#v}"; do
             token_status=$(curl -sS -o /tmp/ghcr-token.json -w '%{http_code}' \
               "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull")
             if [ "$token_status" != 200 ]; then
@@ -185,3 +181,44 @@ jobs:
             ' "${image}:${tag}"
             echo "${image}:${tag} pulls without credentials, for amd64 and arm64"
           done
+      # latest is a pointer, and a release nobody could pull anonymously must never have moved
+      # one, so it moves here — after the tag it names answered that question — and is then asked
+      # it too, because a host's plain `docker pull` follows the pointer and nothing above has
+      # looked at it. A failed check therefore leaves latest exactly where it was.
+      - name: Point latest at the tested tag, and check it pulls
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          repo="${image#ghcr.io/}"
+          docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
+          token_status=$(curl -sS -o /tmp/ghcr-latest-token.json -w '%{http_code}' \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull")
+          if [ "$token_status" != 200 ]; then
+            echo "::error::ghcr.io/${repo} refused an anonymous token with HTTP ${token_status} while latest was being pointed at ${GITHUB_REF_NAME#v}"
+            cat /tmp/ghcr-latest-token.json || true
+            exit 1
+          fi
+          token=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/ghcr-latest-token.json", "utf8")).token')
+          manifest_status=$(curl -sS -o /tmp/ghcr-latest.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/${repo}/manifests/latest")
+          if [ "$manifest_status" != 200 ]; then
+            echo "::error::${image}:latest answered HTTP ${manifest_status} to an anonymous pull"
+            cat /tmp/ghcr-latest.json || true
+            exit 1
+          fi
+          node -e '
+            const { manifests = [] } = JSON.parse(
+              require("fs").readFileSync("/tmp/ghcr-latest.json", "utf8"),
+            );
+            const archs = manifests.map((m) => m?.platform?.architecture).filter(Boolean);
+            for (const arch of ["amd64", "arm64"]) {
+              if (!archs.includes(arch)) {
+                console.error(`::error::${process.argv[1]} has no ${arch} image (found ${archs.join(", ") || "none"})`);
+                process.exit(1);
+              }
+            }
+          ' "${image}:latest"
+          echo "${image}:latest points at ${GITHUB_REF_NAME#v} and pulls without credentials, for amd64 and arm64"
