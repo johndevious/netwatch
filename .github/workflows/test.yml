@@ -107,6 +107,21 @@ jobs:
       # down to fit. This re-shoots them from the page the suite just loaded, and docs.test.js then
       # holds the fresh files to the reviewed shape (2x, palette, under their byte ceilings) — the
       # only part of a screenshot that can be checked.
+      - name: Install the figure quantizer
+        # The figures have to come out as 8-bit palette PNGs — a 2x truecolour dashboard alone is
+        # 285 KB, and the README pulls the whole of docs/ over the network — and the runner image
+        # no longer ships ImageMagick, which is what does the quantizing. Bounded like every other
+        # install here, so a slow mirror fails the step with the log rather than the job with a
+        # cancel and no story. The job's first run failed on this by name, which is how it was
+        # found: the re-shoot below said there was no magick or convert on PATH.
+        run: |
+          if command -v magick > /dev/null || command -v convert > /dev/null; then
+            exit 0
+          fi
+          if ! timeout -k 10 240 bash -c 'sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends imagemagick' > /tmp/imagemagick.log 2>&1; then
+            tail -40 /tmp/imagemagick.log
+            exit 1
+          fi
       - name: Re-shoot the dashboard figures
         run: node tests/screenshots.js
       - name: The figures it wrote are the reviewed shape
