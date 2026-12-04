@@ -102,6 +102,27 @@ jobs:
           # A skipped suite exits 0, so the job proves it ran the test rather than trusting the
           # exit code of a runner that had nothing to do.
           ! grep -q 'SKIP' /tmp/browser.log
+      # The two dashboard figures in docs/ are screenshots of this page, so no other check can
+      # keep them current: the drawing's own sizing changed and both still showed a diagram scaled
+      # down to fit. This re-shoots them from the page the suite just loaded, and docs.test.js then
+      # holds the fresh files to the reviewed shape (2x, palette, under their byte ceilings) — the
+      # only part of a screenshot that can be checked.
+      - name: Re-shoot the dashboard figures
+        run: node tests/screenshots.js
+      - name: The figures it wrote are the reviewed shape
+        run: node --test tests/docs.test.js
+      # A commit cannot be made from here — the job has no write access, by design — so the fresh
+      # figures leave the job as an artifact to download and commit over docs/.
+      - name: Upload the figures
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-figures
+          path: |
+            docs/netwatch-dashboard.png
+            docs/netwatch-narrow.png
+          # A shot that was not written is a failure the step above already reported, so an empty
+          # artifact here would only hide it.
+          if-no-files-found: error
 
   systemd:
     runs-on: ubuntu-latest
