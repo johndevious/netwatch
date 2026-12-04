@@ -60,12 +60,22 @@ jobs:
       # browser and its driver live in this job only. --no-save leaves package.json alone, and
       # tests/ci.test.js fails if one ever appears there.
       - name: Install Playwright and Chromium
+        # This half of the job is network-bound, and it has sat here for the job's whole ten minutes
+        # before now: the suite never ran and the cancel named no command. Each install carries its
+        # own deadline instead, so a stall comes back as a failed step with the log tail, minutes
+        # early, rather than as a cancelled job. The step deadline is the backstop for anything else
+        # in here going quiet.
+        timeout-minutes: 7
         run: |
-          npm install --no-save playwright
+          # Both commands append to one log, which is printed only when one of them fails.
+          if ! timeout 120 npm install --no-save playwright > /tmp/playwright-install.log 2>&1; then
+            tail -40 /tmp/playwright-install.log
+            exit 1
+          fi
           # A browser download is hundreds of lines that say nothing when it works, and it would
           # bury the test result at the head of this job's log, so it is only printed when it
-          # fails — where it is the whole story.
-          if ! npx playwright install --with-deps chromium > /tmp/playwright-install.log 2>&1; then
+          # fails — where it is the whole story. -k 10 leaves a stuck child no time to outlive it.
+          if ! timeout -k 10 240 npx playwright install --with-deps chromium >> /tmp/playwright-install.log 2>&1; then
             tail -40 /tmp/playwright-install.log
             exit 1
           fi

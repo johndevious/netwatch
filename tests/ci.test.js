@@ -39,6 +39,19 @@ describe('the checks that need more than node --test run in CI', () => {
       /! grep -q 'SKIP' \/tmp\/browser\.log/,
       'the browser job would pass on a suite that skipped itself',
     );
+    // The install is the network-bound half of this job, and it has stalled long enough for the
+    // job's own timeout to cancel it — which reports that something took ten minutes and nothing
+    // about what. Each install command has to carry a deadline of its own so the log is printed.
+    assert.match(
+      workflow,
+      /timeout \d+ npm install --no-save playwright/,
+      'a stalled playwright install would be cancelled with no log to read',
+    );
+    assert.match(
+      workflow,
+      /timeout -k \d+ \d+ npx playwright install --with-deps chromium/,
+      'the browser download has no deadline, so a stall reads as a cancelled job',
+    );
     assert.match(readme, /tests\/browser\.test\.js/, 'the README does not name the browser suite');
   });
 
