@@ -3,7 +3,9 @@
 // Nothing else here loads the dashboard: tests/dashboard.test.js reads app.js and index.html as
 // text, so a script that compiles and then throws on its first frame is green there. This starts a
 // server on a demo config and loads the page in Chromium — the diagram has to be drawn, a state
-// frame has to arrive over the stream, and nothing may reach the console as an error.
+// frame has to arrive over the stream, a host added through the dialog has to be drawn and saved,
+// a muted host has to say so, a version from history has to come back, and nothing may reach the
+// console as an error.
 //
 // It runs only when asked, because a browser is not something netwatch installs:
 //
@@ -111,6 +113,9 @@ async function startServer() {
         return {
           base,
           dir,
+          // The file the page's own saves go to, so "saved" can be asserted on disk rather than
+          // in the page that claims it.
+          configPath,
           // Resolves once the process is gone, not when the signal is sent: it writes its
           // journal on the way out, and removing the directory under a live writer leaves it
           // non-empty.
@@ -132,7 +137,7 @@ async function startServer() {
 }
 
 test(
-  'the dashboard loads, draws the topology, receives a frame and logs no errors',
+  'the dashboard loads, draws the topology, adds and mutes a host, restores a version and logs no errors',
   { skip: REQUESTED ? false : 'set NETWATCH_BROWSER=required to run the browser suite' },
   async () => {
     if (!playwright) {
@@ -196,6 +201,80 @@ test(
         () => document.querySelector('#updated').textContent.trim() !== '\u2014',
         null,
         { timeout: 15000 },
+      );
+
+      // The dialogs are the half of the page only a browser can test: they turn form fields into
+      // a request, and what the server made of it comes back as a redraw. This adds a host the way
+      // an operator would, and the assertion is on the file the test owns, not on the page saying so.
+      await page.click('#add-host');
+      await page.waitForSelector('#add-dialog[open]', { timeout: 10000 });
+      await page.fill('#add-form input[name="name"]', 'nas-02');
+      await page.fill('#add-form input[name="address"]', '192.168.1.99');
+      await page.fill('#add-form input[name="port"]', '22');
+      await page.click('#add-form button[type="submit"]');
+      // The count goes in as an argument: the callback runs in the page, where this file's
+      // constants do not exist.
+      await page.waitForFunction(
+        (count) => document.querySelectorAll('#diagram .node-name').length === count,
+        NODES.length + 1,
+        { timeout: 15000 },
+      );
+      const drawnAfterAdd = await page.$$eval('#diagram .node-name', (names) =>
+        names.map((name) => name.textContent.trim()),
+      );
+      assert.ok(drawnAfterAdd.includes('nas-02'), 'the host added through the dialog is not drawn');
+      assert.equal(
+        await page.$$eval('#hosts .host-row', (rows) => rows.length),
+        MONITORED + 1,
+        'the host added through the dialog is not in the monitored list',
+      );
+      assert.match(
+        fs.readFileSync(server.configPath, 'utf8'),
+        /"nas-02"/,
+        'the host added through the dialog never reached network.json',
+      );
+
+      // Muting is a write that changes what the row says about itself; the muted host is the one
+      // that has to be marked, not simply the first row that happens to be on screen.
+      await page.click('#hosts .host-row[data-id="nas-01"] .host-mute');
+      await page.waitForSelector('#hosts .host-row.is-muted', { timeout: 15000 });
+      assert.deepEqual(
+        await page.$$eval('#hosts .host-row.is-muted', (rows) => rows.map((row) => row.dataset.id)),
+        ['nas-01'],
+        'muting a host marked the wrong row',
+      );
+      assert.match(
+        await page.textContent('#hosts .host-row[data-id="nas-01"] .host-mute'),
+        /^muted /,
+        'a muted host still reads as one that can be muted',
+      );
+
+      // Every save keeps the file it replaced, so the version from before the add is the four-node
+      // topology. Restoring it asks for confirmation, which is part of the flow being tested.
+      page.on('dialog', (dialog) => dialog.accept());
+      await page.click('#config-history');
+      await page.waitForSelector('#history-list li button', { timeout: 10000 });
+      assert.ok(
+        (await page.$$eval('#history-list li', (items) => items.length)) >= 1,
+        'the save kept no version to restore',
+      );
+      await page.click('#history-list li button');
+      await page.waitForFunction(
+        (count) => document.querySelectorAll('#diagram .node-name').length === count,
+        NODES.length,
+        { timeout: 15000 },
+      );
+      assert.deepEqual(
+        await page.$$eval('#diagram .node-name', (names) =>
+          names.map((name) => name.textContent.trim()).sort(),
+        ),
+        NAMES,
+        'the restore did not put the previous topology back',
+      );
+      assert.doesNotMatch(
+        fs.readFileSync(server.configPath, 'utf8'),
+        /"nas-02"/,
+        'the restored network.json still names the host the save added',
       );
 
       // Anything logged after that first frame counts too, so the console is read last.
