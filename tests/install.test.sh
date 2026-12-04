@@ -464,8 +464,11 @@ line "$UNIT" "ReadWritePaths=/srv/nw-hard"
 
 # Everything dropped except CAP_NET_RAW, which is exactly what the unit hands the service; the
 # ping the monitor spawns inherits it from the ambient set. This copy's ping check is loopback.
-cap_probe=$(cd /srv/nw-hard && PATH="$H/bin-ping" setpriv --inh-caps=+net_raw \
-  --ambient-caps=+net_raw --bounding-set=-all,+net_raw "$NODE" server.js --probe 2>&1)
+# The installed config is group-only and this probe has no CAP_DAC_OVERRIDE to read past that, so
+# it reads a copy root owns — the access the service's own user has to the config it was given.
+cap_probe=$(cd /srv/nw-hard && CONFIG="$copy_ok/network.json" PATH="$H/bin-ping" \
+  setpriv --inh-caps=+net_raw --ambient-caps=+net_raw --bounding-set=-all,+net_raw \
+  "$NODE" server.js --probe 2>&1)
 if ! printf '%s\n' "$cap_probe" | grep -qF '✓ gateway (127.0.0.1)'; then
   printf 'install test: the probe under a restricted capability set said:\n%s\nsetpriv: %s\n' \
     "$cap_probe" "$(setpriv --version 2>&1 | head -1)" >&2
