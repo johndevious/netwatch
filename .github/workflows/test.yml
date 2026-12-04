@@ -62,7 +62,13 @@ jobs:
       - name: Install Playwright and Chromium
         run: |
           npm install --no-save playwright
-          npx playwright install --with-deps chromium
+          # A browser download is hundreds of lines that say nothing when it works, and it would
+          # bury the test result at the head of this job's log, so it is only printed when it
+          # fails — where it is the whole story.
+          if ! npx playwright install --with-deps chromium > /tmp/playwright-install.log 2>&1; then
+            tail -40 /tmp/playwright-install.log
+            exit 1
+          fi
       # required, not optional: the suite runs only when this is set, so the job asks for it — and
       # a missing Playwright is then an error rather than a skip.
       - name: Load the dashboard
@@ -70,7 +76,14 @@ jobs:
           NETWATCH_BROWSER: required
         run: |
           set -o pipefail
-          node --test tests/browser.test.js | tee /tmp/browser.log
+          if ! node --test tests/browser.test.js | tee /tmp/browser.log; then
+            # The failed assertion is at the end of a log nobody opens; an annotation is what the
+            # run shows. GitHub keeps ten per step, which is the size of the window below.
+            while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done < <(tail -10 /tmp/browser.log)
+            exit 1
+          fi
           # A skipped suite exits 0, so the job proves it ran the test rather than trusting the
           # exit code of a runner that had nothing to do.
           ! grep -q 'SKIP' /tmp/browser.log
