@@ -444,6 +444,73 @@ out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-up SERVICE_USER=monitor SERVICE_GROUP=m
 is "K downgrade exits" "$?" 0
 has "K warns when the checkout is older than what runs" "$out" "was running 2.0.0"
 
+# ---------------------------------------------------------------- N: what the unit is allowed
+
+# The sandbox is what lets a root-owned service run on a home network, and both of its costs are
+# invisible until they bite: a capability the ping check needed, and a directory that is now
+# read-only. The directives are asserted as rendered, then the capability arrangement is built by
+# hand — nothing outside systemd applies AmbientCapabilities — and a real ping has to answer.
+reset_stub
+rm -rf /srv/nw-hard "$UNIT" /etc/default/netwatch
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-hard SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8089 \
+  bash "$copy_ok/install.sh" 2>&1)
+is "N install exits" "$?" 0
+for directive in "NoNewPrivileges=true" "ProtectSystem=strict" "ProtectHome=true" \
+  "PrivateTmp=true" "PrivateDevices=true" "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX" \
+  "AmbientCapabilities=CAP_NET_RAW" "CapabilityBoundingSet=CAP_NET_RAW"; do
+  line "$UNIT" "$directive"
+done
+line "$UNIT" "ReadWritePaths=/srv/nw-hard"
+
+# Everything dropped except CAP_NET_RAW, which is exactly what the unit hands the service; the
+# ping the monitor spawns inherits it from the ambient set. This copy's ping check is loopback.
+cap_probe=$(cd /srv/nw-hard && PATH="$H/bin-ping" setpriv --bounding-set=-all,+net_raw \
+  --inh-caps=+net_raw --ambient-caps=+net_raw "$NODE" server.js --probe 2>&1)
+has "N a ping check answers with only CAP_NET_RAW" "$cap_probe" "✓ gateway (127.0.0.1)"
+# The other hosts are TCP, HTTP and SNMP to a network this namespace does not have, so they are
+# expected to fail; what matters is that the ping is not among them.
+hasnt "N and the ping is not one of the failures" "$cap_probe" "✗ gateway"
+
+# ---------------------------------------------------------------- O: directories it has to write
+
+# CONFIG and JOURNAL can be moved out of APP_DIR, and ProtectSystem=strict makes every directory
+# the unit does not name read-only — the dashboard would stop saving and the journal would stop
+# writing with nothing on screen to say why. The unit has to name them, which is what this checks.
+reset_stub
+rm -rf /srv/nw-elsewhere /srv/nw-journal /etc/nw-config "$UNIT" /etc/nw-moved.env
+mkdir -p /etc/nw-config /srv/nw-journal
+cp /srv/nw-hard/network.json /etc/nw-config/network.json
+printf 'CONFIG=/etc/nw-config/network.json\nJOURNAL=/srv/nw-journal/journal.json\n' \
+  > /etc/nw-moved.env
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-elsewhere ENV_FILE=/etc/nw-moved.env \
+  SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8090 bash "$copy_ok/install.sh" 2>&1)
+rc=$?
+is "O install with a moved config and journal exits" "$rc" 0
+line "$UNIT" "ReadWritePaths=/srv/nw-elsewhere -/etc/nw-config -/srv/nw-journal"
+has "O serves the config it was pointed at" "$out" "serving on http://127.0.0.1:8090"
+has "O starts the service with the moved settings" "$(cat "$STUB/env")" "CONFIG=/etc/nw-config/network.json"
+
+# The same paths inside APP_DIR add nothing: the default install has to render the unit that
+# ships, which the byte-for-byte check in A holds to.
+reset_stub
+rm -rf /srv/nw-inside "$UNIT" /etc/nw-inside.env
+printf 'CONFIG=/srv/nw-inside/network.json\nJOURNAL=/srv/nw-inside/journal.json\n' \
+  > /etc/nw-inside.env
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-inside ENV_FILE=/etc/nw-inside.env \
+  SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8091 bash "$copy_ok/install.sh" 2>&1)
+is "O install with those paths inside the app directory exits" "$?" 0
+line "$UNIT" "ReadWritePaths=/srv/nw-inside"
+
+# ProtectHome hides /home, so an install pointed there has to say so rather than serve a service
+# that cannot read its own config. The install is expected to fail at the readiness probe; the
+# warning is the assertion, because it is the only thing that explains the failure.
+reset_stub
+rm -rf /srv/nw-home "$UNIT" /etc/nw-home.env
+printf 'CONFIG=/home/netwatch/network.json\n' > /etc/nw-home.env
+out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-home ENV_FILE=/etc/nw-home.env \
+  SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8092 bash "$copy_ok/install.sh" 2>&1)
+has "O warns about a config under /home" "$out" "is under /home, which the unit hides"
+
 # ---------------------------------------------------------------- L: --uninstall
 
 # Everything install.sh wrote has to come back out, including the account: a leftover nologin

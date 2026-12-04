@@ -290,6 +290,9 @@ else
 # MODE=live
 # CONFIG=/opt/netwatch/network.json
 # JOURNAL=/opt/netwatch/netwatch.journal.json
+# The unit runs with the filesystem read-only except the app directory and whatever these two
+# point into, so install.sh renders those directories into ReadWritePaths= when they are moved
+# out of it — otherwise a saved config or a written journal would fail with nothing saying why.
 # NETWATCH_WEBHOOK=https://example.invalid/netwatch
 # NETWATCH_SMTP_PASSWORD=change-me
 # NETWATCH_SNMP_COMMUNITY=public
@@ -309,6 +312,42 @@ if grep -qE '^(HOST|PORT)=' "$ENV_FILE" 2>/dev/null; then
   printf 'install: warning: %s sets HOST or PORT, which the unit overrides — use sudo PORT=8081 ./install.sh to move the port\n' "$ENV_FILE" >&2
 fi
 
+# ProtectSystem=strict leaves the whole filesystem read-only except what the unit names, and the
+# unit ships with only the app directory named there. CONFIG and JOURNAL can be moved out of that
+# directory from the settings file, so a host that moved either would find the dashboard unable to
+# save and the journal unable to write. Their directories are named in the unit here instead, each
+# with a - so a path that does not exist yet still starts the service. Only a plain value is read:
+# one this cannot resolve (it expands its own variables, say) is left to the service.
+env_path() {
+  local value
+  value=$(sed -n "s/^$1=//p" "$ENV_FILE" 2>/dev/null | tail -1)
+  case "$value" in
+    *'$'*) value='' ;;
+    \"*) value=${value#\"}; value=${value%\"} ;;
+    \'*) value=${value#\'}; value=${value%\'} ;;
+  esac
+  printf '%s' "$value"
+}
+config_path=$(env_path CONFIG); config_path=${config_path:-$APP_DIR/network.json}
+journal_path=$(env_path JOURNAL); journal_path=${journal_path:-$APP_DIR/netwatch.journal.json}
+read_write_paths=$APP_DIR
+for dir in "$(dirname -- "$config_path")" "$(dirname -- "$journal_path")"; do
+  # Anything already inside the app directory is writable; anything unresolvable is skipped.
+  case "$dir" in /*) ;; *) continue ;; esac
+  case "$dir/" in "$APP_DIR"/*) continue ;; esac
+  case " $read_write_paths " in *" $dir "*) continue ;; esac
+  read_write_paths="$read_write_paths -$dir"
+done
+# ProtectHome hides /home from the service, so an install pointed there starts and then cannot
+# read its own config. Say which path is the problem instead of letting it look like a bad config.
+for path in "$APP_DIR" "$config_path" "$journal_path"; do
+  case "$path" in
+    /home/*)
+      printf 'install: warning: %s is under /home, which the unit hides (ProtectHome=true) — move it outside before the service tries to read it\n' "$path" >&2
+      ;;
+  esac
+done
+
 # The unit ships as a working default on its own — the README tells people to copy it by hand —
 # so the overrides above are applied to it here rather than living in it as placeholders: each
 # value replaces the default already on its line, and a template that has lost that line fails
@@ -316,7 +355,7 @@ fi
 say "rendering $UNIT_FILE"
 unit_tmp=$(mktemp)
 if ! APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" SERVICE_USER="$SERVICE_USER" \
-  SERVICE_GROUP="$SERVICE_GROUP" PORT="$PORT" \
+  SERVICE_GROUP="$SERVICE_GROUP" PORT="$PORT" READ_WRITE_PATHS="$read_write_paths" \
   "$NODE" -e '
     const fs = require("node:fs");
     let text = fs.readFileSync(0, "utf8");
@@ -324,7 +363,7 @@ if ! APP_DIR="$APP_DIR" ENV_FILE="$ENV_FILE" SERVICE_USER="$SERVICE_USER" \
       User: process.env.SERVICE_USER,
       Group: process.env.SERVICE_GROUP,
       WorkingDirectory: process.env.APP_DIR,
-      ReadWritePaths: process.env.APP_DIR,
+      ReadWritePaths: process.env.READ_WRITE_PATHS,
       // The leading - keeps the unit valid when the file is absent, which is how a custom
       // ENV_FILE that has not been created yet behaves before this run writes it.
       EnvironmentFile: `-${process.env.ENV_FILE}`,
