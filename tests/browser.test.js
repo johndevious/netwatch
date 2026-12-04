@@ -15,14 +15,11 @@
 // CI asks, and there a missing Playwright fails the job instead of skipping it.
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
 const fs = require('node:fs');
-const net = require('node:net');
-const os = require('node:os');
-const path = require('node:path');
 const { test } = require('node:test');
 
-const ROOT = path.join(__dirname, '..');
+const { startServer } = require('./harness');
+
 const REQUESTED = process.env.NETWATCH_BROWSER === 'required';
 
 let playwright = null;
@@ -56,6 +53,9 @@ const NODES = [
 ];
 const NAMES = NODES.map((node) => node.name).sort();
 const MONITORED = NODES.filter((node) => node.check).length;
+// What the harness writes as the server's network.json, and the only config the page is loaded
+// against: demo mode, and a poll faster than the page's own 5 s so a row settles inside the test.
+const CONFIG = { title: 'Browser smoke', mode: 'demo', pollMs: 250, timeoutMs: 100, nodes: NODES };
 
 // The server writes the config before it answers, but reading the file is the only way to see a
 // save that the page could be lying about, so it is polled rather than assumed to be instant.
@@ -65,85 +65,6 @@ async function configSoon(file, wanted) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return false;
-}
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-// Its own config and journal in a temp directory, on a port nobody else holds: network.json is
-// never read by the server under test and never written by it.
-async function startServer() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-browser-'));
-  const configPath = path.join(dir, 'network.json');
-  const journalPath = path.join(dir, 'journal.json');
-  fs.writeFileSync(
-    configPath,
-    `${JSON.stringify(
-      { title: 'Browser smoke', mode: 'demo', pollMs: 250, timeoutMs: 100, nodes: NODES },
-      null,
-      2,
-    )}\n`,
-  );
-
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
-      CONFIG: configPath,
-      JOURNAL: journalPath,
-      MODE: 'demo',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let output = '';
-  child.stdout.on('data', (chunk) => {
-    output += chunk;
-  });
-  child.stderr.on('data', (chunk) => {
-    output += chunk;
-  });
-
-  const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${base}/api/state`);
-      if (res.ok) {
-        return {
-          base,
-          dir,
-          // The file the page's own saves go to, so "saved" can be asserted on disk rather than
-          // in the page that claims it.
-          configPath,
-          // Resolves once the process is gone, not when the signal is sent: it writes its
-          // journal on the way out, and removing the directory under a live writer leaves it
-          // non-empty.
-          stop: () =>
-            new Promise((resolve) => {
-              if (child.exitCode !== null || child.signalCode !== null) return resolve();
-              child.once('close', resolve);
-              child.kill('SIGTERM');
-            }),
-        };
-      }
-    } catch {
-      // not listening yet
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  child.kill('SIGKILL');
-  throw new Error(`the server never answered /api/state:\n${output}`);
 }
 
 test(
@@ -157,7 +78,7 @@ test(
       );
     }
 
-    const server = await startServer();
+    const server = await startServer({ prefix: 'netwatch-browser-', config: CONFIG });
     // Inside the try: a browser that will not launch has to fail the test, not leave the server it
     // started running and hold the runner open until the job's timeout.
     let browser;

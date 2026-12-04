@@ -16,11 +16,11 @@
 // This is not a test: `node --test` does not match this filename, and the browser job runs it by
 // name after the suite has loaded the same page.
 
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
-const net = require('node:net');
-const os = require('node:os');
 const path = require('node:path');
+
+const { startServer } = require('./harness');
 
 const ROOT = path.join(__dirname, '..');
 const DOCS = path.join(ROOT, 'docs');
@@ -45,80 +45,21 @@ try {
   // reported by main(), which is the only thing that needs it
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const probe = net.createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const { port } = probe.address();
-      probe.close(() => resolve(port));
-    });
-  });
-}
-
-// The shipped demo config, copied with its poll interval shortened. The figure has to show
-// sparklines, and a sparkline is drawn from up to 36 samples: at the shipped 5 s interval that is
-// three minutes of warm-up, and the curve is the same shape at 300 ms.
-function demoConfig(dir) {
-  const config = JSON.parse(fs.readFileSync(path.join(ROOT, 'network.json'), 'utf8'));
-  const file = path.join(dir, 'network.json');
-  fs.writeFileSync(file, `${JSON.stringify({ ...config, pollMs: 300 }, null, 2)}\n`);
-  return file;
-}
-
-async function startServer() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-figures-'));
-  const configPath = demoConfig(dir);
-  const journalPath = path.join(dir, 'journal.json');
-
-  const port = await freePort();
-  const child = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      HOST: '127.0.0.1',
-      PORT: String(port),
-      CONFIG: configPath,
-      JOURNAL: journalPath,
-      // Pinned, not inherited: MODE outranks the config file (server.js applies it after reading
-      // one), so a shell with MODE=live exported would have the figures shot while every address
-      // in network.json was really probed. The figures are of the demo, always.
-      MODE: 'demo',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let output = '';
-  child.stdout.on('data', (chunk) => {
-    output += chunk;
-  });
-  child.stderr.on('data', (chunk) => {
-    output += chunk;
-  });
-
-  const base = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${base}/api/state`);
-      if (res.ok) {
-        return {
-          base,
-          dir,
-          stop: () =>
-            new Promise((resolve) => {
-              if (child.exitCode !== null || child.signalCode !== null) return resolve();
-              child.once('close', resolve);
-              child.kill('SIGTERM');
-            }),
-        };
-      }
-    } catch {
-      // not listening yet
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+// The shipped demo config, with its poll interval shortened: the figure has to show sparklines,
+// and a sparkline is drawn from up to 36 samples — three minutes of warm-up at the shipped 5 s
+// interval, and the same curve at 300 ms.
+//
+// It is read and parsed here, before startServer() makes its temp directory, so a network.json that
+// will not parse fails without leaving a directory behind. The message names the file, because
+// JSON.parse reports only a position and this file is read from the checkout while the server it
+// starts reads a copy.
+function demoConfig() {
+  const file = path.join(ROOT, 'network.json');
+  try {
+    return { ...JSON.parse(fs.readFileSync(file, 'utf8')), pollMs: 300 };
+  } catch (err) {
+    throw new Error(`${file}: ${err.message}`);
   }
-  child.kill('SIGKILL');
-  throw new Error(`the server never answered /api/state:\n${output}`);
 }
 
 // pngquant writes the 8-bit palette PNG the figures ship as. ImageMagick can write one too, and
@@ -211,7 +152,7 @@ async function main() {
       'playwright is not installed: npm i --no-save playwright && npx playwright install chromium',
     );
   }
-  const server = await startServer();
+  const server = await startServer({ prefix: 'netwatch-figures-', config: demoConfig() });
   let browser;
   try {
     browser = await playwright.chromium.launch({
