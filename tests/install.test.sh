@@ -358,6 +358,9 @@ printf 'PORT=9999\n' >> /etc/netwatch/service.env
 out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-env SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8084 \
   ENV_FILE=/etc/netwatch/service.env bash "$copy_ok/install.sh" 2>&1)
 has "G warns that the unit overrides PORT in that file" "$out" "sets HOST or PORT"
+# The advice has to be a form sudo keeps: an assignment before sudo goes into sudo's own
+# environment, which env_reset drops, so the port would silently stay 3000.
+has "G suggests a form sudo keeps" "$out" "sudo PORT=8081 ./install.sh"
 
 # ---------------------------------------------------------------- H: an existing settings file
 

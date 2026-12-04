@@ -284,8 +284,8 @@ else
 # It is created 0640 and owned by root and the service group, so a webhook URL carrying a token
 # stays out of world read.
 #
-# HOST and PORT are not set here: install.sh renders those into the unit and then waits for the
-# service on that port, so moving it is `PORT=8081 sudo ./install.sh`.
+# HOST and PORT are not set here: the unit pins HOST, and install.sh renders the port into that
+# line and then waits for the service on it, so moving it is `sudo PORT=8081 ./install.sh`.
 #
 # MODE=live
 # CONFIG=/opt/netwatch/network.json
@@ -306,7 +306,7 @@ fi
 # A HOST or PORT in that file is overridden by the unit, which would look like the setting being
 # ignored rather than like the two sources disagreeing.
 if grep -qE '^(HOST|PORT)=' "$ENV_FILE" 2>/dev/null; then
-  printf 'install: warning: %s sets HOST or PORT, which the unit overrides — use PORT=… sudo ./install.sh\n' "$ENV_FILE" >&2
+  printf 'install: warning: %s sets HOST or PORT, which the unit overrides — use sudo PORT=8081 ./install.sh to move the port\n' "$ENV_FILE" >&2
 fi
 
 # The unit ships as a working default on its own — the README tells people to copy it by hand —
