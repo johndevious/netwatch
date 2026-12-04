@@ -220,11 +220,17 @@ test(
       await new Promise((resolve) => setTimeout(resolve, 500));
       assert.deepEqual(errors, [], `console errors:\n${errors.join('\n')}`);
     } finally {
-      if (browser) await browser.close();
-      await server.stop();
-      // A write that lands between the last file being removed and the directory itself still
-      // answers ENOTEMPTY, so the retries are part of the removal rather than a re-test.
-      fs.rmSync(server.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      // The steps below run whatever the one before them did: a close that throws is the same
+      // failure the browser is started inside this try for — it must not leave the server running
+      // and hold the runner open until the job's timeout.
+      try {
+        if (browser) await browser.close();
+      } finally {
+        await server.stop();
+        // A write that lands between the last file being removed and the directory itself still
+        // answers ENOTEMPTY, so the retries are part of the removal rather than a re-test.
+        fs.rmSync(server.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
     }
   },
 );

@@ -169,9 +169,14 @@ async function main() {
       );
     }
   } finally {
-    if (browser) await browser.close();
-    await server.stop();
-    fs.rmSync(server.dir, { recursive: true, force: true });
+    // The server stops even if closing the browser throws: a live child keeps this process alive
+    // past the end of the step, which is a stall with no log line in it.
+    try {
+      if (browser) await browser.close();
+    } finally {
+      await server.stop();
+      fs.rmSync(server.dir, { recursive: true, force: true });
+    }
   }
 }
 
