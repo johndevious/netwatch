@@ -324,15 +324,17 @@ main {
   flex: 1;
   min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: center;
   overflow: auto;
   padding: 6px;
 }
 
+/* The diagram is never drawn smaller than its own size — a card stays 184px and a name 13px — so a
+   panel too small for it scrolls rather than shrinking the labels to fit. `margin: auto` centres a
+   drawing that fits, and unlike justify-content on the parent it leaves the far edge of one that
+   does not reachable. */
 #diagram {
-  width: 100%;
-  height: 100%;
+  flex: none;
+  margin: auto;
   display: block;
 }
 

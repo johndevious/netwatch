@@ -185,6 +185,15 @@ test(
       );
       assert.deepEqual(drawn, NAMES, 'the diagram did not draw every node');
 
+      // Never drawn smaller than its own size: a card is at least 184 CSS px wide whatever the
+      // panel is, because a panel too small for the drawing scrolls instead of shrinking it. It may
+      // be larger, since a panel with room to spare grows the whole drawing.
+      const cardWidth = await page.$eval(
+        '#diagram .card',
+        (card) => card.getBoundingClientRect().width,
+      );
+      assert.ok(cardWidth >= 184, `the diagram was scaled down to fit its panel (${cardWidth}px card)`);
+
       // The other half of the page: the monitored hosts, drawn from the same frame.
       await page.waitForSelector('#hosts .host-row', { timeout: 15000 });
       const listed = await page.$$eval('#hosts .host-row', (rows) => rows.length);

@@ -8,6 +8,8 @@ Each parent's hosts are drawn as a wrapped block rather than one long row, so a 
 
 ![The dashboard at 540 px: the panels stack and the diagram stays three-plus-two](docs/netwatch-narrow.png)
 
+The drawing is never scaled below its own size: a window with room to spare grows it, and one too small for it scrolls, so the names are the same size on a laptop as on a large screen.
+
 ## Run
 
 ```bash

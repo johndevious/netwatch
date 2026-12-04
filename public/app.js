@@ -222,19 +222,14 @@ function computeLayout(nodes, extra = 0) {
   return { width, height: y - TIER_GAP + PAD, pos };
 }
 
-// The diagram is drawn to fit the panel it sits in, so the widest useful grid depends on how much
-// room there is: a wide window fits more cards per row without shrinking them, and a narrow one
-// wraps sooner. The score asks for the cards as large as the panel allows, and for a block that
-// uses the width it was given rather than floating in the middle of it.
+// The drawing is never scaled down: fitting it to a panel smaller than it is what made the labels
+// unreadable, so a panel that does not fit scrolls instead. The panel's width is still spent, on
+// spacing only, so a wide window does not leave the block floating in the middle of it. Growing to
+// fill a panel with room to spare happens where the drawing is sized, in buildDiagram.
 function layoutFor(nodes, box) {
   const base = computeLayout(nodes);
-  const wide = Math.max(1, box.width);
-  const tall = Math.max(1, box.height);
-  const fit = Math.min(wide / base.width, tall / base.height);
-  if (!Number.isFinite(fit) || fit <= 0) return base;
-  // How much room the panel has, measured in layout units at the size the cards are drawn at.
-  // Only the width beyond that is spent, and only on spacing, so the cards never get smaller.
-  const room = Math.min(wide / fit, base.width * MAX_SPREAD_RATIO);
+  // A hidden or not-yet-measured panel gives NaN or 0 here; both fall through to the base layout.
+  const room = Math.min(Math.max(1, box.width), base.width * MAX_SPREAD_RATIO);
   const extra = room - base.width;
   return extra > 1 ? computeLayout(nodes, extra) : base;
 }
@@ -318,8 +313,14 @@ function buildDiagram(next) {
     height: wrap ? wrap.clientHeight : 700,
   };
   const layout = layoutFor(next.nodes, box);
+  // One layout unit is one CSS pixel, so the 13px names are drawn at 13px. A panel with room to
+  // spare grows the whole drawing; a panel that is too small does not shrink it — the wrap
+  // scrolls, and the names stay readable.
+  const fit = Math.min(box.width / layout.width, box.height / layout.height);
+  const scale = Number.isFinite(fit) && fit > 1 ? fit : 1;
   svg.setAttribute('viewBox', `0 0 ${layout.width} ${layout.height}`);
-  svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  svg.setAttribute('width', Math.round(layout.width * scale));
+  svg.setAttribute('height', Math.round(layout.height * scale));
   svg.textContent = '';
   cards.clear();
   linkEls.clear();
@@ -1115,8 +1116,9 @@ function renderEvents(next) {
 function apply(next) {
   state = next;
 
-  // The panel's size is part of the signature: the grid is chosen to fit it, so a window that was
-  // widened or narrowed gets the layout that suits it on the next frame rather than a resize away.
+  // The panel's size is part of the signature: the block spreads to fill its width and the drawing
+  // grows into its height, so a window that was resized gets the layout that suits it on the next
+  // frame rather than a resize away.
   const wrap = svg.parentElement;
   const box = wrap ? `${Math.round(wrap.clientWidth)}x${Math.round(wrap.clientHeight)}` : '';
   const sig = [
