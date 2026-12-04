@@ -75,7 +75,7 @@ jobs:
         run: node tests/base-digest.js
       # Publishing for a Pi or an ARM NAS needs emulation on this runner, so arm64 is only set
       # up on a tag, where the multi-arch build happens at all.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
         if: startsWith(github.ref, 'refs/tags/v')
       - uses: docker/setup-buildx-action@v3
         if: startsWith(github.ref, 'refs/tags/v')
