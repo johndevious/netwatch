@@ -928,6 +928,16 @@ describe('node API', () => {
       assert.equal(fileNode(server, 'nas-01').check.url, 'http://example.lan/health');
     });
 
+    test('shows an HTTP check by host and path, with no scheme and no empty path', async () => {
+      const path = await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'http', address: 'https://192.168.4.5/health' });
+      assert.equal(path.status, 200, path.text);
+      assert.equal(find(path.body, 'nas-01').address, '192.168.4.5/health');
+
+      const bare = await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'http', address: 'https://192.168.4.5/' });
+      assert.equal(bare.status, 200, bare.text);
+      assert.equal(find(bare.body, 'nas-01').address, '192.168.4.5');
+    });
+
     test('refuses a check the server cannot build', async () => {
       refused(
         await api(server, 'PATCH', '/api/nodes/nas-01', { type: 'http', address: 'ftp://example.lan/x' }),
