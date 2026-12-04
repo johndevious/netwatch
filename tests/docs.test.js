@@ -19,17 +19,22 @@ const { describe, test } = require('node:test');
 const DIR = path.join(__dirname, '..', 'docs');
 
 // Half a megabyte for everything, so a figure cannot creep back to truecolour unnoticed: the five
-// figures are 239 KB together, and one of them at 2x truecolour is 285 KB.
+// figures are 374 KB together, and one of them at 2x truecolour is 285 KB.
 const BUDGET = 512 * 1024;
 
 // Per figure: a width floor and a byte ceiling. The floor is the reviewed 2x width and half of it
-// is what the same shot at deviceScaleFactor 1 would measure; the ceiling is about 1.6x what the
-// figure ships at, so a figure that doubles there is caught before the directory total is.
-// Widths only for the floor, because height follows the content a figure happens to show (a
+// is what the same shot at deviceScaleFactor 1 would measure; the ceiling is a little under 1.3x
+// what the figure ships at, so a figure that doubles there is caught before the directory total
+// is. Widths only for the floor, because height follows the content a figure happens to show (a
 // dialog with four versions is taller than one with two) while the width follows the layout.
+//
+// The two dashboard figures went up by about 1.7x when the drawing stopped scaling itself to fit
+// its panel: the same screen at 1:1 draws its text at the size it ships at instead of a reduced
+// size, which is more distinct pixels and more bytes, and the hero had to get taller for the whole
+// demo tree to fit at that size. The ceilings followed to keep their distance from the shots.
 const FIGURES = {
-  'netwatch-dashboard.png': { width: 2800, maxBytes: 150 * 1024 },
-  'netwatch-narrow.png': { width: 1000, maxBytes: 130 * 1024 },
+  'netwatch-dashboard.png': { width: 2800, maxBytes: 200 * 1024 },
+  'netwatch-narrow.png': { width: 1000, maxBytes: 170 * 1024 },
   'netwatch-alerts.png': { width: 900, maxBytes: 48 * 1024 },
   'netwatch-history.png': { width: 1200, maxBytes: 36 * 1024 },
   'netwatch-edit-node.png': { width: 1400, maxBytes: 28 * 1024 },
