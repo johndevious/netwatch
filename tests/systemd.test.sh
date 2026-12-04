@@ -3,8 +3,8 @@
 # The unit's sandbox is text to every other test: tests/install.test.sh renders it into a throwaway
 # /etc with a stubbed systemctl, so not one line of it runs. This boots real systemd in a container,
 # installs netwatch with install.sh inside it, and then asks the running service to do what the
-# sandbox decides: verify the unit, save a host from the dashboard, write its journal, answer a ping,
-# and fail to write outside the directories the unit names.
+# sandbox decides: verify the unit, save a host from the dashboard, reload it onto an edited config,
+# write its journal, answer a ping, and fail to write outside the directories the unit names.
 #
 # Needs root and a Docker that can start a privileged container:
 #
@@ -18,7 +18,7 @@ NAME=netwatch-systemd
 PORT=3000
 # A run that exits early has still printed nothing wrong, so the checks themselves are counted: a
 # truncated run cannot pass as a suite that tested everything.
-MIN_CHECKS=15
+MIN_CHECKS=24
 PASS=0
 FAIL=0
 INSTALL_OUT=
@@ -164,6 +164,47 @@ is "the history directory is private" \
   "$(docker exec "$NAME" stat -c %a /opt/netwatch/netwatch-history 2>/dev/null)" 700
 is "each kept version is private" \
   "$(docker exec "$NAME" sh -c 'stat -c %a /opt/netwatch/netwatch-history/*.json' 2>/dev/null)" 600
+
+# ---------------------------------------------------------------- a reload, which runs ExecReload
+
+# `systemctl reload` is the one line of the unit nothing else here executes: verify reads it, and a
+# container without procps is the only reason /bin/kill was ever noticed to be missing from it. So
+# the installed config is edited on disk and the running service is reloaded, which has to adopt it
+# without becoming a different process.
+reload_title='Reloaded by the sandbox'
+if docker exec "$NAME" node -e '
+  const fs = require("node:fs");
+  const file = "/opt/netwatch/network.json";
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  config.title = process.argv[1];
+  // In place, so the mode and owner install.sh gave it stay as they are.
+  fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+' "$reload_title" > /tmp/netwatch-systemd-edit.log 2>&1; then
+  reload_before=$(docker exec "$NAME" systemctl show -p MainPID --value netwatch.service 2>/dev/null | tr -d '\r\n')
+  reload_out=$(docker exec "$NAME" systemctl reload netwatch.service 2>&1)
+  rc=$?
+  is "systemctl reload runs the unit's ExecReload" "$rc" 0
+  [ -n "$reload_out" ] && printf '  reload said: %s\n' "$reload_out"
+
+  reloaded=no
+  for _ in $(seq 1 20); do
+    answer=$(docker exec -e PORT="$PORT" "$NAME" node /src/tests/systemd-check.js state 2>/dev/null)
+    case "$answer" in
+      *"\"title\":\"$reload_title\""*) reloaded=yes; break ;;
+    esac
+    sleep 0.5
+  done
+  is "the reload adopted the edited config" "$reloaded" yes
+  [ "$reloaded" = yes ] || printf '  last state: %s\n' "${answer:-none}"
+
+  is "the service was reloaded rather than replaced" \
+    "$(docker exec "$NAME" systemctl show -p MainPID --value netwatch.service 2>/dev/null | tr -d '\r\n')" \
+    "$reload_before"
+  is "and is still running" "$(docker exec "$NAME" systemctl is-active netwatch.service 2>/dev/null)" active
+else
+  bad "could not edit the installed config for the reload"
+  cat /tmp/netwatch-systemd-edit.log
+fi
 
 # ---------------------------------------------------------------- the journal
 

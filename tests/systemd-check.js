@@ -4,7 +4,8 @@
 // certainly there is the node the unit itself executes — the test does not want a curl in the
 // image that a host would not have. Two questions, one per step:
 //
-//   state  when the journal was last written, and each host's name and status
+//   state  when the journal was last written, each host's name and status, and the title of the
+//          config in use — which is what a reload has to change
 //   add    whether a dashboard save (POST /api/nodes) is accepted
 //
 // It prints one compact JSON line (or the HTTP status for add), so the shell can assert on it
@@ -22,6 +23,7 @@ async function state() {
   process.stdout.write(
     `${JSON.stringify({
       savedAt: body.journal ? body.journal.lastSavedAt : null,
+      title: body.title ?? null,
       nodes: (body.nodes || []).map((node) => ({ name: node.name, status: node.status })),
     })}\n`,
   );

@@ -50,6 +50,9 @@ describe('the checks that need more than node --test run in CI', () => {
       /systemd-analyze verify/,
       'the systemd suite never runs systemd-analyze verify',
     );
+    // ExecReload is the one line verify can only read: a unit whose reload command is not there
+    // passes that check and fails the operator, so the reload itself has to be run.
+    assert.match(script, /systemctl reload/, 'the systemd suite never reloads the unit it installed');
     // The two writes the sandbox decides, so a script that boots the unit and only waits for it
     // cannot pass for having tested it.
     assert.match(script, /systemd-check\.js add/, 'the systemd suite never saves anything');
