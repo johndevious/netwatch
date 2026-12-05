@@ -255,9 +255,10 @@ test(
       );
       assert.equal(await drawnWidth(), at100, 'the reset did not give the drawing its own size back');
 
-      // A plain reload has to land on the same drawing size: the panel is measured with the drawing
-      // taken out of it, so what it gives the drawing cannot depend on the drawing that was in the
-      // wrap before the reload.
+      // A plain reload has to land on the same drawing size: the panel is measured from the page it
+      // is part of, with the rest of that page already rendered and the drawing itself out of the
+      // wrap, so the size cannot depend on what was there before the reload or on what is still
+      // missing after it.
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
       assert.equal(await zoomLabel(), '100%', 'the reload changed the zoom by itself');

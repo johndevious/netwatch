@@ -324,10 +324,9 @@ function buildCard(node, pos) {
 
 // The panel with the drawing taken out of it. A drawing that does not fit puts a scrollbar in the
 // wrap, and a scrollbar narrows the box the panel reports — so a measurement taken with the drawing
-// in place makes the panel's size depend on what is being drawn, and the next rebuild re-lays the
-// drawing out at a slightly different size (a reload drew the same topology 7% wider than the page
-// it replaced). Hiding the drawing for the read measures the panel an empty wrap, and a freshly
-// loaded page, would.
+// in place makes the panel's size depend on what is being drawn, and a zoom step that started
+// scrolling was read as a resize on the next frame. Hiding the drawing for the read measures the
+// panel an empty wrap would.
 function panelBox() {
   const wrap = svg.parentElement;
   if (!wrap) return { width: 1024, height: 700 };
@@ -1176,6 +1175,18 @@ function renderEvents(next) {
 function apply(next) {
   state = next;
 
+  // Everything that shares the page with the drawing is rendered before the drawing is measured:
+  // the header, the chips in the panel head, the host, infra and event lists and the notice all
+  // take height from the same column. Built first, a freshly loaded page would lay the drawing out
+  // against a panel that is about to shrink, and the frame after that would rebuild it at the
+  // smaller size — the drawing that changed size when the page was reloaded.
+  renderHeader(next);
+  renderChips(next);
+  renderHosts(next);
+  renderInfra(next);
+  renderEvents(next);
+  renderNotice(next);
+
   // The panel's size is part of the signature: the block spreads to fill its width and the drawing
   // grows into its height, so a window that was resized gets the layout that suits it on the next
   // frame rather than a resize away. It is measured without the drawing in it, so a drawing that
@@ -1198,12 +1209,6 @@ function apply(next) {
   }
 
   for (const node of next.nodes) updateCard(node);
-  renderHeader(next);
-  renderChips(next);
-  renderHosts(next);
-  renderInfra(next);
-  renderEvents(next);
-  renderNotice(next);
 }
 
 // The one place the page admits it is not watching: alerts off entirely, or a webhook that keeps
