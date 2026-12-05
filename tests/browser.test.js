@@ -256,7 +256,10 @@ test(
       assert.equal(await drawnWidth(), at100, 'the reset did not give the drawing its own size back');
 
       // A reload is where the kept size shows: the new document starts with no drawing, reads the
-      // size back and sizes the frame to it before any card is on screen.
+      // size back and sizes the frame to it before any card is on screen. The step is checked
+      // against that page's own size rather than the width from before the reload: the size the
+      // panel gives the drawing is measured once, when the diagram is built, and a wrap already
+      // holding a scrolling drawing measures a few pixels narrower than an empty one.
       await page.click('#zoom-in');
       await page.waitForFunction(
         () => document.querySelector('#zoom-level').textContent.trim() === '150%',
@@ -266,18 +269,18 @@ test(
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
       assert.equal(await zoomLabel(), '150%', 'the reload forgot the zoom that was picked');
-      const afterReload = await drawnWidth();
-      assert.ok(
-        Math.abs(afterReload - at150) <= 2,
-        `the reload lost the size the drawing was zoomed to (${at150}px before, ${afterReload}px after)`,
-      );
-
-      // Left at its own size, so whatever runs after this sees the page the way it loaded.
+      const reloaded150 = await drawnWidth();
+      // The reset is the reloaded page's own size, and leaves the page where it loaded.
       await page.click('#zoom-level');
       await page.waitForFunction(
         () => document.querySelector('#zoom-level').textContent.trim() === '100%',
         null,
         { timeout: 10000 },
+      );
+      const reloaded100 = await drawnWidth();
+      assert.ok(
+        Math.abs(reloaded150 - reloaded100 * 1.5) <= 2,
+        `the reloaded page drew ${reloaded150}px for a 150% zoom, where its own size is ${reloaded100}px`,
       );
 
       // Anything logged after that first frame counts too, so the console is read last.
