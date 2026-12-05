@@ -21,12 +21,21 @@ const cards = new Map();
 const linkEls = new Map();
 
 let structureSig = '';
-let zoom = 1;
 let drawn = null; // size and fit of the last layout, so a zoom only resizes what is already there
 let lastMessageAt = 0;
 let state = null;
 let editing = null;
 let infraEditing = null;
+
+// The zoom is kept for this tab, so a reload lands on the size the operator picked rather than
+// snapping back. A value the page no longer steps by is ignored, and so is storage that is off.
+let zoom = 1;
+try {
+  const stored = Number(sessionStorage.getItem('netwatch-zoom'));
+  if (ZOOM_STEPS.includes(stored)) zoom = stored;
+} catch {
+  // Storage disabled: the diagram starts at the size the panel gives it.
+}
 
 // A host can require a token for changes (NETWATCH_TOKEN); it is asked for once and kept for
 // this tab, since the page itself is public and has nowhere safe to store it.
@@ -458,14 +467,24 @@ function updateCard(node) {
   if (link) link.setAttribute('class', `link st-${node.status}`);
 }
 
-// A rebuild reads the zoom again, so it survives a new frame or a panel that changed size. The
-// zoom is not stored: a reload starts at the size the panel gives the drawing.
+// The pill says what the zoom is and greys out the step it cannot take. It runs at load too, so a
+// restored zoom is on the label before the first frame.
+function showZoom() {
+  $('zoom-level').textContent = `${Math.round(zoom * 100)}%`;
+  $('zoom-in').disabled = zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  $('zoom-out').disabled = zoom === ZOOM_STEPS[0];
+}
+
+// A rebuild reads the zoom again, so it survives a new frame or a panel that changed size.
 function zoomTo(value) {
   if (value === zoom) return;
   zoom = value;
-  $('zoom-level').textContent = `${Math.round(value * 100)}%`;
-  $('zoom-in').disabled = value === ZOOM_STEPS[ZOOM_STEPS.length - 1];
-  $('zoom-out').disabled = value === ZOOM_STEPS[0];
+  try {
+    sessionStorage.setItem('netwatch-zoom', String(zoom));
+  } catch {
+    // Storage disabled: the zoom lasts until the next reload, and nothing else changes.
+  }
+  showZoom();
   sizeDrawing();
 }
 
@@ -1263,6 +1282,7 @@ function syncFormFields() {
 $('zoom-in').addEventListener('click', () => stepZoom(1));
 $('zoom-out').addEventListener('click', () => stepZoom(-1));
 $('zoom-level').addEventListener('click', () => zoomTo(1));
+showZoom();
 
 // A hand-edited network.json is adopted by the same reload SIGHUP runs; the report says what
 // was taken, or why the file was refused.
