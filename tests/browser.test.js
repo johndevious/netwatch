@@ -238,13 +238,25 @@ test(
           width = seen;
           if (held < 2) await page.waitForTimeout(150);
         }
-        const panel = await page.evaluate(() => {
+        const panel = await page.evaluate((drawn) => {
+          const h = (selector) => {
+            const el = document.querySelector(selector);
+            return el ? Math.round(el.getBoundingClientRect().height) : -1;
+          };
           const box = window.panelBox();
-          const rows = document.querySelectorAll('#hosts .host-row').length;
-          const events = document.querySelectorAll('#events li').length;
-          return `${box.width}x${box.height} panel, ${rows} host rows, ${events} events`;
-        });
-        console.log(`# drawing holds at ${width}px, ${panel}`);
+          return (
+            `drawing ${drawn}px, panel ${box.width}x${box.height}, ` +
+            `topbar ${h('.topbar')}, main ${h('main')}, diagram ${h('.diagram-panel')}, ` +
+            `head ${h('.diagram-panel .panel-head')}, wrap ${h('.diagram-wrap')}, ` +
+            `side ${h('.side')}, hosts ${h('.hosts-panel')}, infra ${h('.infra-panel')}, ` +
+            `events ${h('.events-panel')}, ` +
+            `${document.querySelectorAll('#chips .chip').length} chips, ` +
+            `${document.querySelectorAll('#hosts .host-row').length} host rows, ` +
+            `${document.querySelectorAll('#infra > *').length} infra rows, ` +
+            `${document.querySelectorAll('#events li').length} events`
+          );
+        }, width);
+        console.log(`# ${panel}`);
         return width;
       };
       assert.equal(
