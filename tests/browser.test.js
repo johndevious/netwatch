@@ -225,12 +225,36 @@ test(
       // for the tab so a reload lands on it instead of snapping back to the panel's own size.
       const zoomLabel = async () => (await page.textContent('#zoom-level')).trim();
       const drawnWidth = () => page.$eval('#diagram', (svg) => Number(svg.getAttribute('width')));
+      // A frame can rebuild the drawing after the first paint, so a size is only compared once it
+      // has held still: the page's own layout is what a reload has to reproduce. What the panel
+      // measured at that point is worth a line in the log, because a drawing that moved cannot be
+      // seen from here.
+      const settle = async () => {
+        let width = 0;
+        let held = 0;
+        for (let i = 0; i < 60 && held < 2; i += 1) {
+          const seen = await drawnWidth();
+          held = seen === width ? held + 1 : 0;
+          width = seen;
+          if (held < 2) await page.waitForTimeout(150);
+        }
+        const panel = await page.evaluate(() => {
+          const box = window.panelBox();
+          const rows = document.querySelectorAll('#hosts .host-row').length;
+          const events = document.querySelectorAll('#events li').length;
+          return `${box.width}x${box.height} panel, ${rows} host rows, ${events} events`;
+        });
+        console.log(`# drawing holds at ${width}px, ${panel}`);
+        return width;
+      };
       assert.equal(
         await zoomLabel(),
         '100%',
         'the pill does not start at the size the panel gives the drawing',
       );
-      const at100 = await drawnWidth();
+      const first100 = await drawnWidth();
+      const at100 = await settle();
+      console.log(`# first draw at 100%: ${first100}px`);
       assert.ok(at100 > 0, 'the drawing never got a size to zoom');
 
       await page.click('#zoom-in');
@@ -262,7 +286,7 @@ test(
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
       assert.equal(await zoomLabel(), '100%', 'the reload changed the zoom by itself');
-      const reloaded100 = await drawnWidth();
+      const reloaded100 = await settle();
       assert.ok(
         Math.abs(reloaded100 - at100) <= 1,
         `the reload drew the topology at ${reloaded100}px where it was ${at100}px`,
@@ -275,11 +299,11 @@ test(
         null,
         { timeout: 10000 },
       );
-      const zoomed = await drawnWidth();
+      const zoomed = await settle();
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
       assert.equal(await zoomLabel(), '150%', 'the reload forgot the zoom that was picked');
-      const reloaded150 = await drawnWidth();
+      const reloaded150 = await settle();
       assert.ok(
         Math.abs(reloaded150 - zoomed) <= 1,
         `the reload drew the zoomed topology at ${reloaded150}px where it was ${zoomed}px`,
