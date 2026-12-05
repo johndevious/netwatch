@@ -117,7 +117,8 @@ jobs:
       # keep them current: the drawing's own sizing changed and both still showed a diagram scaled
       # down to fit. This re-shoots them from the page the suite just loaded, and docs.test.js then
       # holds the fresh files to the reviewed shape (2x, palette, under their byte ceilings) — the
-      # only part of a screenshot that can be checked.
+      # only part of a screenshot that can be checked. A third shot shows a message bar; it is not a
+      # docs figure, so it leaves as its own artifact to be looked at.
       - name: Install the figure quantizer
         # The figures have to come out as 8-bit palette PNGs — a 2x truecolour dashboard alone is
         # 285 KB, and the README pulls the whole of docs/ over the network — and the runner image
@@ -152,6 +153,14 @@ jobs:
             docs/netwatch-narrow.png
           # A shot that was not written is a failure the step above already reported, so an empty
           # artifact here would only hide it.
+          if-no-files-found: error
+      # The bar is the one piece of the page laid out over other things, and a screenshot is the only
+      # way to see it: it is on no figure the README shows, so it would otherwise never be looked at.
+      - name: Upload the message bar shot
+        uses: actions/upload-artifact@v7
+        with:
+          name: dashboard-message
+          path: artifacts/netwatch-message.png
           if-no-files-found: error
 
   systemd:

@@ -1333,12 +1333,16 @@ dialog.confirm::backdrop {
 
 /* Message bars float over <main> at the page's own gutter instead of taking a row of their own: a
    bar in the flow takes its height out of the diagram's panel, so a message appearing — or the
-   reload that clears one — changed the size of the whole topology. */
+   reload that clears one — changed the size of the whole topology. They sit in the topology's own
+   column and are capped at a readable width, so a message never reaches the hosts panel's buttons
+   and stops short of the legend in the panel head beside it. */
 .notices {
   position: absolute;
+  grid-column: 1;
   top: 14px;
   left: 16px;
   right: 16px;
+  max-width: 680px;
   z-index: 3;
   display: flex;
   flex-direction: column;

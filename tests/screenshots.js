@@ -5,6 +5,11 @@
 // a diagram scaled to fit its panel after the page stopped doing that. Only a browser can make a
 // new one, and the one place a browser is known to run is CI, so the browser job runs this.
 //
+// A third shot shows a message bar over the page. It is not a docs figure — a bar only appears
+// when something happened, so it does not belong in the set of what the dashboard looks like — but
+// the bar is the one piece of the page laid out over other things, and it can only be reviewed by
+// looking at it, so it is shot here and uploaded with the figures.
+//
 //   npm i --no-save playwright && npx playwright install chromium
 //   node tests/screenshots.js
 //
@@ -24,6 +29,7 @@ const { startServer } = require('./harness');
 
 const ROOT = path.join(__dirname, '..');
 const DOCS = path.join(ROOT, 'docs');
+const ARTIFACTS = path.join(ROOT, 'artifacts');
 
 // How big each figure is: the viewport it is shot at, times SCALE. The dashboard is tall enough
 // for the whole demo tree to be drawn at its own size — the figure is about the drawing, and a
@@ -32,6 +38,14 @@ const DOCS = path.join(ROOT, 'docs');
 const FIGURES = [
   { file: 'netwatch-dashboard.png', width: 1440, height: 1000, fullPage: false },
   { file: 'netwatch-narrow.png', width: 540, height: 1000, fullPage: true },
+  {
+    file: 'netwatch-message.png',
+    width: 1440,
+    height: 1000,
+    fullPage: false,
+    dir: ARTIFACTS,
+    message: true,
+  },
 ];
 
 // Retina, and the width floor tests/docs.test.js applies: a deviceScaleFactor 1 re-shoot is half
@@ -112,6 +126,12 @@ async function shoot(browser, server, figure) {
       null,
       { timeout: 60000 },
     );
+    // A bar only exists once something has happened to the page, so the message shot asks for one
+    // the way an operator does: the header's Reload config, whose report is the bar it leaves.
+    if (figure.message) {
+      await page.click('#reload-config');
+      await page.waitForSelector('#reload-msg:not([hidden])', { timeout: 15000 });
+    }
     await page.evaluate(() => document.fonts.ready);
     const shot = path.join(server.dir, figure.file);
     // animations: disabled stops the dash flow and the status pulse at a fixed frame, so two shots
@@ -127,6 +147,7 @@ async function shoot(browser, server, figure) {
     const palette = path.join(server.dir, `palette-${figure.file}`);
     return {
       file: figure.file,
+      dir: figure.dir || DOCS,
       path: palette,
       bytes: quantize(shot, palette),
       width: figure.width * SCALE,
@@ -141,9 +162,10 @@ async function shoot(browser, server, figure) {
 // atomic: a reader of docs/ never sees half a PNG, and a run that failed on the second figure
 // never leaves a new dashboard beside the old narrow page.
 function install(shot) {
-  const staged = path.join(DOCS, `.${shot.file}.staged`);
+  fs.mkdirSync(shot.dir, { recursive: true });
+  const staged = path.join(shot.dir, `.${shot.file}.staged`);
   fs.copyFileSync(shot.path, staged);
-  fs.renameSync(staged, path.join(DOCS, shot.file));
+  fs.renameSync(staged, path.join(shot.dir, shot.file));
 }
 
 async function main() {
@@ -165,7 +187,8 @@ async function main() {
     for (const shot of shots) {
       install(shot);
       console.log(
-        `docs/${shot.file}: ${shot.width} px wide, ${shot.height} — ${Math.round(shot.bytes / 1024)} KB`,
+        `${path.relative(ROOT, path.join(shot.dir, shot.file))}: ${shot.width} px wide, ` +
+          `${shot.height} — ${Math.round(shot.bytes / 1024)} KB`,
       );
     }
   } finally {

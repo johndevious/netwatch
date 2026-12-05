@@ -147,6 +147,43 @@ test(
         { timeout: 15000 },
       );
 
+      // Message bars float over the page instead of taking a row of their own, so they must not
+      // cover anything an operator needs: the topology's own column, no button or field, and no
+      // card of the drawing. This runs before anything has left a bar of its own, so the overlay
+      // under test is the one the header's Reload config just posted and reported.
+      await page.click('#reload-config');
+      await page.waitForSelector('#reload-msg:not([hidden])', { timeout: 10000 });
+      const notices = await page.evaluate(() => {
+        const box = document.querySelector('.notices').getBoundingClientRect();
+        const column = document.querySelector('.diagram-panel').getBoundingClientRect();
+        const over = (b) =>
+          !(b.right <= box.left || b.left >= box.right || b.bottom <= box.top || b.top >= box.bottom);
+        const covered = [];
+        for (const el of document.querySelectorAll('button, select, input, a')) {
+          const b = el.getBoundingClientRect();
+          if (b.width && b.height && over(b)) covered.push(el.id || el.className || el.tagName);
+        }
+        return {
+          inColumn: box.left >= column.left - 1 && box.right <= column.right + 1,
+          reached: Math.round(box.right),
+          columnRight: Math.round(column.right),
+          covered,
+          cards: [...document.querySelectorAll('#diagram .card')].filter((el) =>
+            over(el.getBoundingClientRect()),
+          ).length,
+        };
+      });
+      assert.ok(
+        notices.inColumn,
+        `the message bar reaches x=${notices.reached}, past the topology's column at ${notices.columnRight}`,
+      );
+      assert.deepEqual(
+        notices.covered,
+        [],
+        `the message bar covers controls: ${notices.covered.join(', ')}`,
+      );
+      assert.equal(notices.cards, 0, 'the message bar covers the drawing');
+
       // The dialogs are the half of the page only a browser can test: they turn form fields into
       // a request, and what the server made of it comes back as a redraw. This adds a host the way
       // an operator would, and the assertion is on the file the test owns, not on the page saying so.
