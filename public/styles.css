@@ -1331,10 +1331,9 @@ dialog.confirm::backdrop {
   }
 }
 
-/* The one place the page admits it is not watching: alerts off, or a webhook that keeps
-   failing. It floats over <main> at the page's own gutter rather than taking a row of its own,
-   because a bar in the flow takes its height out of the diagram's panel — so a message appearing,
-   or the reload that clears one, changed the size of the whole topology. */
+/* Message bars float over <main> at the page's own gutter instead of taking a row of their own: a
+   bar in the flow takes its height out of the diagram's panel, so a message appearing — or the
+   reload that clears one — changed the size of the whole topology. */
 .notices {
   position: absolute;
   top: 14px;

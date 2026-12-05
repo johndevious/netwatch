@@ -344,8 +344,7 @@ function sizeDrawing() {
   svg.setAttribute('height', Math.round(drawn.height * scale));
 }
 
-function buildDiagram(next) {
-  const box = panelBox();
+function buildDiagram(next, box) {
   const layout = layoutFor(next.nodes, box);
   // One layout unit is one CSS pixel, so the 16px names are drawn at 16px. A panel with room to
   // spare grows the whole drawing; a panel that is too small does not shrink it — the wrap
@@ -486,7 +485,6 @@ function showZoom() {
   $('zoom-out').disabled = zoom === ZOOM_STEPS[0];
 }
 
-// A rebuild reads the zoom again, so it survives a new frame or a panel that changed size.
 function zoomTo(value) {
   if (value === zoom) return;
   zoom = value;
@@ -1175,9 +1173,8 @@ function renderEvents(next) {
 function apply(next) {
   state = next;
 
-  // Everything that shares the page with the drawing is rendered before the drawing is measured:
-  // the header, the chips in the panel head and the host, infra and event lists all sit in the same
-  // page, and the panel is measured once they are in place rather than halfway through filling it.
+  // The rest of the page is filled in before the panel is measured, so the drawing is laid out
+  // against the page it will be part of rather than one that is still filling in.
   renderHeader(next);
   renderChips(next);
   renderHosts(next);
@@ -1202,7 +1199,7 @@ function apply(next) {
 
   if (sig !== structureSig) {
     structureSig = sig;
-    buildDiagram(next);
+    buildDiagram(next, panel);
     renderParents(next);
   }
 

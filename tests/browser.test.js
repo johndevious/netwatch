@@ -225,53 +225,45 @@ test(
       // for the tab so a reload lands on it instead of snapping back to the panel's own size.
       const zoomLabel = async () => (await page.textContent('#zoom-level')).trim();
       const drawnWidth = () => page.$eval('#diagram', (svg) => Number(svg.getAttribute('width')));
-      // A frame can rebuild the drawing after the first paint, so a size is only compared once it
-      // has held still: the page's own layout is what a reload has to reproduce. What the panel
-      // measured at that point is worth a line in the log, because a drawing that moved cannot be
-      // seen from here.
-      const settle = async () => {
-        let width = 0;
-        let held = 0;
-        for (let i = 0; i < 60 && held < 2; i += 1) {
-          const seen = await drawnWidth();
-          held = seen === width ? held + 1 : 0;
-          width = seen;
-          if (held < 2) await page.waitForTimeout(150);
+      const zoomIs = (label) =>
+        page.waitForFunction(
+          (want) => document.querySelector('#zoom-level').textContent.trim() === want,
+          label,
+          { timeout: 10000 },
+        );
+      // A stream frame can rebuild the drawing after the first paint, so a size is compared only
+      // once it has held still for two reads.
+      const settledWidth = async () => {
+        let width = await drawnWidth();
+        for (let i = 0; i < 40; i += 1) {
+          await page.waitForTimeout(100);
+          const again = await drawnWidth();
+          if (again === width) break;
+          width = again;
         }
-        const panel = await page.evaluate((drawn) => {
-          const h = (selector) => {
-            const el = document.querySelector(selector);
-            return el ? Math.round(el.getBoundingClientRect().height) : -1;
-          };
-          const box = window.panelBox();
-          return (
-            `drawing ${drawn}px, panel ${box.width}x${box.height}, main ${h('main')}, ` +
-            `${document.querySelectorAll('#hosts .host-row').length} host rows, ` +
-            `${document.querySelectorAll('#infra > *').length} infra rows, ` +
-            `${document.querySelectorAll('#events li').length} events`
-          );
-        }, width);
-        console.log(`# ${panel}`);
         return width;
       };
+      // The panel is measured from a finished page with the drawing out of its wrap, so a reload has
+      // to land on the size the page was already drawing.
+      const reloadWidth = async (label) => {
+        await page.reload({ waitUntil: 'load' });
+        await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
+        assert.equal(await zoomLabel(), label, `the reload did not land on ${label}`);
+        return settledWidth();
+      };
+
       assert.equal(
         await zoomLabel(),
         '100%',
         'the pill does not start at the size the panel gives the drawing',
       );
-      const first100 = await drawnWidth();
-      const at100 = await settle();
-      console.log(`# first draw at 100%: ${first100}px`);
+      const at100 = await settledWidth();
       assert.ok(at100 > 0, 'the drawing never got a size to zoom');
 
       await page.click('#zoom-in');
-      await page.waitForFunction(
-        () => document.querySelector('#zoom-level').textContent.trim() === '150%',
-        null,
-        { timeout: 10000 },
-      );
-      const at150 = await drawnWidth();
+      await zoomIs('150%');
       // Half again, up to the rounding of two sizes the page sets separately.
+      const at150 = await drawnWidth();
       assert.ok(
         Math.abs(at150 - at100 * 1.5) <= 2,
         `one step up did not draw the diagram half again as wide (${at100}px at 100%, ${at150}px at 150%)`,
@@ -279,38 +271,20 @@ test(
 
       // The label is the reset, so it has to put the drawing back exactly where it started.
       await page.click('#zoom-level');
-      await page.waitForFunction(
-        () => document.querySelector('#zoom-level').textContent.trim() === '100%',
-        null,
-        { timeout: 10000 },
-      );
+      await zoomIs('100%');
       assert.equal(await drawnWidth(), at100, 'the reset did not give the drawing its own size back');
 
-      // A plain reload has to land on the same drawing size: the panel is measured from the page it
-      // is part of, with the rest of that page already rendered and the drawing itself out of the
-      // wrap, so the size cannot depend on what was there before the reload or on what is still
-      // missing after it.
-      await page.reload({ waitUntil: 'load' });
-      await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
-      assert.equal(await zoomLabel(), '100%', 'the reload changed the zoom by itself');
-      const reloaded100 = await settle();
+      const reloaded100 = await reloadWidth('100%');
       assert.ok(
         Math.abs(reloaded100 - at100) <= 1,
         `the reload drew the topology at ${reloaded100}px where it was ${at100}px`,
       );
 
-      // And the size picked is still applied over it, at that same size.
+      // And the size picked still applies over a reload, at that same size.
       await page.click('#zoom-in');
-      await page.waitForFunction(
-        () => document.querySelector('#zoom-level').textContent.trim() === '150%',
-        null,
-        { timeout: 10000 },
-      );
-      const zoomed = await settle();
-      await page.reload({ waitUntil: 'load' });
-      await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
-      assert.equal(await zoomLabel(), '150%', 'the reload forgot the zoom that was picked');
-      const reloaded150 = await settle();
+      await zoomIs('150%');
+      const zoomed = await settledWidth();
+      const reloaded150 = await reloadWidth('150%');
       assert.ok(
         Math.abs(reloaded150 - zoomed) <= 1,
         `the reload drew the zoomed topology at ${reloaded150}px where it was ${zoomed}px`,
@@ -318,11 +292,7 @@ test(
 
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
-      await page.waitForFunction(
-        () => document.querySelector('#zoom-level').textContent.trim() === '100%',
-        null,
-        { timeout: 10000 },
-      );
+      await zoomIs('100%');
 
       // Anything logged after that first frame counts too, so the console is read last.
       await new Promise((resolve) => setTimeout(resolve, 500));
