@@ -255,32 +255,41 @@ test(
       );
       assert.equal(await drawnWidth(), at100, 'the reset did not give the drawing its own size back');
 
-      // A reload is where the kept size shows: the new document starts with no drawing, reads the
-      // size back and sizes the frame to it before any card is on screen. The step is checked
-      // against that page's own size rather than the width from before the reload: the size the
-      // panel gives the drawing is measured once, when the diagram is built, and a wrap already
-      // holding a scrolling drawing measures a few pixels narrower than an empty one.
+      // A plain reload has to land on the same drawing size: the panel is measured with the drawing
+      // taken out of it, so what it gives the drawing cannot depend on the drawing that was in the
+      // wrap before the reload.
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
+      assert.equal(await zoomLabel(), '100%', 'the reload changed the zoom by itself');
+      const reloaded100 = await drawnWidth();
+      assert.ok(
+        Math.abs(reloaded100 - at100) <= 1,
+        `the reload drew the topology at ${reloaded100}px where it was ${at100}px`,
+      );
+
+      // And the size picked is still applied over it, at that same size.
       await page.click('#zoom-in');
       await page.waitForFunction(
         () => document.querySelector('#zoom-level').textContent.trim() === '150%',
         null,
         { timeout: 10000 },
       );
+      const zoomed = await drawnWidth();
       await page.reload({ waitUntil: 'load' });
       await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
       assert.equal(await zoomLabel(), '150%', 'the reload forgot the zoom that was picked');
       const reloaded150 = await drawnWidth();
-      // The reset is the reloaded page's own size, and leaves the page where it loaded.
+      assert.ok(
+        Math.abs(reloaded150 - zoomed) <= 1,
+        `the reload drew the zoomed topology at ${reloaded150}px where it was ${zoomed}px`,
+      );
+
+      // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await page.waitForFunction(
         () => document.querySelector('#zoom-level').textContent.trim() === '100%',
         null,
         { timeout: 10000 },
-      );
-      const reloaded100 = await drawnWidth();
-      assert.ok(
-        Math.abs(reloaded150 - reloaded100 * 1.5) <= 2,
-        `the reloaded page drew ${reloaded150}px for a 150% zoom, where its own size is ${reloaded100}px`,
       );
 
       // Anything logged after that first frame counts too, so the console is read last.

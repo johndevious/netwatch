@@ -322,6 +322,22 @@ function buildCard(node, pos) {
   return group;
 }
 
+// The panel with the drawing taken out of it. A drawing that does not fit puts a scrollbar in the
+// wrap, and a scrollbar narrows the box the panel reports — so a measurement taken with the drawing
+// in place makes the panel's size depend on what is being drawn, and the next rebuild re-lays the
+// drawing out at a slightly different size (a reload drew the same topology 7% wider than the page
+// it replaced). Hiding the drawing for the read measures the panel an empty wrap, and a freshly
+// loaded page, would.
+function panelBox() {
+  const wrap = svg.parentElement;
+  if (!wrap) return { width: 1024, height: 700 };
+  const display = svg.style.display;
+  svg.style.display = 'none';
+  const box = { width: wrap.clientWidth, height: wrap.clientHeight };
+  svg.style.display = display;
+  return box;
+}
+
 function sizeDrawing() {
   if (!drawn) return;
   const scale = drawn.fit * zoom;
@@ -330,11 +346,7 @@ function sizeDrawing() {
 }
 
 function buildDiagram(next) {
-  const wrap = svg.parentElement;
-  const box = {
-    width: wrap ? wrap.clientWidth : 1024,
-    height: wrap ? wrap.clientHeight : 700,
-  };
+  const box = panelBox();
   const layout = layoutFor(next.nodes, box);
   // One layout unit is one CSS pixel, so the 16px names are drawn at 16px. A panel with room to
   // spare grows the whole drawing; a panel that is too small does not shrink it — the wrap
@@ -1166,11 +1178,11 @@ function apply(next) {
 
   // The panel's size is part of the signature: the block spreads to fill its width and the drawing
   // grows into its height, so a window that was resized gets the layout that suits it on the next
-  // frame rather than a resize away.
-  const wrap = svg.parentElement;
-  const box = wrap ? `${Math.round(wrap.clientWidth)}x${Math.round(wrap.clientHeight)}` : '';
+  // frame rather than a resize away. It is measured without the drawing in it, so a drawing that
+  // had to scroll — or a zoom that made it scroll — is not read as a resize.
+  const panel = panelBox();
   const sig = [
-    box,
+    `${Math.round(panel.width)}x${Math.round(panel.height)}`,
     next.nodes
       .map(
         (node) =>
