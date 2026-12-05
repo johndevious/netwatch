@@ -48,8 +48,9 @@ jobs:
     runs-on: ubuntu-latest
     # Every other check on the dashboard reads it as text, so a script that compiles and then
     # throws on its first frame passes all of them. This job loads the page in Chromium against a
-    # demo-mode server: the diagram has to be drawn, a frame has to arrive over the stream, and
-    # nothing may reach the console as an error.
+    # demo-mode server: the diagram has to be drawn, a frame has to arrive over the stream, the
+    # zoom pill has to resize it and keep that across a reload, and nothing may reach the console
+    # as an error.
     #
     # The ceiling sits above the install step's, which sits above the deadlines inside that step: a
     # runner without Chromium's dependencies has spent minutes in apt-get, and the job must not be

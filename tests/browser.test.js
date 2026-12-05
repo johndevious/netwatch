@@ -3,9 +3,9 @@
 // Nothing else here loads the dashboard: tests/dashboard.test.js reads app.js and index.html as
 // text, so a script that compiles and then throws on its first frame is green there. This starts a
 // server on a demo config and loads the page in Chromium — the diagram has to be drawn, a state
-// frame has to arrive over the stream, a host added through the dialog has to be drawn and saved,
-// a muted host has to say so, a version from history has to come back, and nothing may reach the
-// console as an error.
+// frame has to arrive over the stream, the zoom pill has to resize the drawing and keep its size
+// across a reload, a host added through the dialog has to be drawn and saved, a muted host has to
+// say so, a version from history has to come back, and nothing may reach the console as an error.
 //
 // It runs only when asked, because a browser is not something netwatch installs:
 //
@@ -68,7 +68,7 @@ async function configSoon(file, wanted) {
 }
 
 test(
-  'the dashboard loads, draws the topology, adds and mutes a host, restores a version and logs no errors',
+  'the dashboard loads, draws and zooms the topology, adds and mutes a host, restores a version and logs no errors',
   { skip: REQUESTED ? false : 'set NETWATCH_BROWSER=required to run the browser suite' },
   async () => {
     if (!playwright) {
@@ -218,6 +218,66 @@ test(
       assert.ok(
         await configSoon(server.configPath, (text) => !text.includes('"nas-02"')),
         'the restored network.json still names the host the save added',
+      );
+
+      // The zoom pill is the one control whose whole effect is in the layout: a step has to resize
+      // the drawn SVG, the label has to double as a reset, and the size an operator picked is kept
+      // for the tab so a reload lands on it instead of snapping back to the panel's own size.
+      const zoomLabel = async () => (await page.textContent('#zoom-level')).trim();
+      const drawnWidth = () => page.$eval('#diagram', (svg) => Number(svg.getAttribute('width')));
+      assert.equal(
+        await zoomLabel(),
+        '100%',
+        'the pill does not start at the size the panel gives the drawing',
+      );
+      const at100 = await drawnWidth();
+      assert.ok(at100 > 0, 'the drawing never got a size to zoom');
+
+      await page.click('#zoom-in');
+      await page.waitForFunction(
+        () => document.querySelector('#zoom-level').textContent.trim() === '150%',
+        null,
+        { timeout: 10000 },
+      );
+      const at150 = await drawnWidth();
+      // Half again, up to the rounding of two sizes the page sets separately.
+      assert.ok(
+        Math.abs(at150 - at100 * 1.5) <= 2,
+        `one step up did not draw the diagram half again as wide (${at100}px at 100%, ${at150}px at 150%)`,
+      );
+
+      // The label is the reset, so it has to put the drawing back exactly where it started.
+      await page.click('#zoom-level');
+      await page.waitForFunction(
+        () => document.querySelector('#zoom-level').textContent.trim() === '100%',
+        null,
+        { timeout: 10000 },
+      );
+      assert.equal(await drawnWidth(), at100, 'the reset did not give the drawing its own size back');
+
+      // A reload is where the kept size shows: the new document starts with no drawing, reads the
+      // size back and sizes the frame to it before any card is on screen.
+      await page.click('#zoom-in');
+      await page.waitForFunction(
+        () => document.querySelector('#zoom-level').textContent.trim() === '150%',
+        null,
+        { timeout: 10000 },
+      );
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
+      assert.equal(await zoomLabel(), '150%', 'the reload forgot the zoom that was picked');
+      const afterReload = await drawnWidth();
+      assert.ok(
+        Math.abs(afterReload - at150) <= 2,
+        `the reload lost the size the drawing was zoomed to (${at150}px before, ${afterReload}px after)`,
+      );
+
+      // Left at its own size, so whatever runs after this sees the page the way it loaded.
+      await page.click('#zoom-level');
+      await page.waitForFunction(
+        () => document.querySelector('#zoom-level').textContent.trim() === '100%',
+        null,
+        { timeout: 10000 },
       );
 
       // Anything logged after that first frame counts too, so the console is read last.
