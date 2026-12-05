@@ -57,8 +57,15 @@
             <span><i class="dot pending"></i>Pending</span>
           </div>
         </div>
-        <div class="diagram-wrap">
-          <svg id="diagram" role="img" aria-label="Server network diagram"></svg>
+        <div class="diagram">
+          <div class="diagram-wrap">
+            <svg id="diagram" role="img" aria-label="Server network diagram"></svg>
+          </div>
+          <div class="zoom" role="group" aria-label="Diagram zoom">
+            <button type="button" class="zoom-btn" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+            <button type="button" class="zoom-btn zoom-level" id="zoom-level" title="Zoom — 100% is this panel's own size; click to reset">100%</button>
+            <button type="button" class="zoom-btn" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+          </div>
         </div>
       </section>
 

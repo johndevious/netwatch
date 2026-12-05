@@ -11,11 +11,18 @@ const PAD = 32;
 const SPARK_W = CARD_W - 28;
 const SPARK_H = 20;
 
+// Zoom is a multiple of the size the panel already gives the drawing, so 100% is the larger
+// drawing a large window already had. Past 100% the wrap scrolls, which is the point: the names
+// grow with the picture instead of the picture being cropped.
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3];
+
 const svg = $('diagram');
 const cards = new Map();
 const linkEls = new Map();
 
 let structureSig = '';
+let zoom = 1;
+let drawn = null; // size and fit of the last layout, so a zoom only resizes what is already there
 let lastMessageAt = 0;
 let state = null;
 let editing = null;
@@ -306,6 +313,13 @@ function buildCard(node, pos) {
   return group;
 }
 
+function sizeDrawing() {
+  if (!drawn) return;
+  const scale = drawn.fit * zoom;
+  svg.setAttribute('width', Math.round(drawn.width * scale));
+  svg.setAttribute('height', Math.round(drawn.height * scale));
+}
+
 function buildDiagram(next) {
   const wrap = svg.parentElement;
   const box = {
@@ -317,10 +331,9 @@ function buildDiagram(next) {
   // spare grows the whole drawing; a panel that is too small does not shrink it — the wrap
   // scrolls, and the names stay readable.
   const fit = Math.min(box.width / layout.width, box.height / layout.height);
-  const scale = Number.isFinite(fit) && fit > 1 ? fit : 1;
+  drawn = { width: layout.width, height: layout.height, fit: Number.isFinite(fit) && fit > 1 ? fit : 1 };
   svg.setAttribute('viewBox', `0 0 ${layout.width} ${layout.height}`);
-  svg.setAttribute('width', Math.round(layout.width * scale));
-  svg.setAttribute('height', Math.round(layout.height * scale));
+  sizeDrawing();
   svg.textContent = '';
   cards.clear();
   linkEls.clear();
@@ -443,6 +456,22 @@ function updateCard(node) {
 
   const link = linkEls.get(node.id);
   if (link) link.setAttribute('class', `link st-${node.status}`);
+}
+
+// A rebuild reads the zoom again, so it survives a new frame or a panel that changed size. The
+// zoom is not stored: a reload starts at the size the panel gives the drawing.
+function zoomTo(value) {
+  if (value === zoom) return;
+  zoom = value;
+  $('zoom-level').textContent = `${Math.round(value * 100)}%`;
+  $('zoom-in').disabled = value === ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  $('zoom-out').disabled = value === ZOOM_STEPS[0];
+  sizeDrawing();
+}
+
+function stepZoom(direction) {
+  const next = ZOOM_STEPS[ZOOM_STEPS.indexOf(zoom) + direction];
+  if (next != null) zoomTo(next);
 }
 
 function renderHeader(next) {
@@ -1230,6 +1259,10 @@ function syncFormFields() {
   $('address-input').placeholder =
     type === 'http' ? 'https://192.168.1.21/health' : type === 'tcp' ? '192.168.1.21' : '192.168.1.1';
 }
+
+$('zoom-in').addEventListener('click', () => stepZoom(1));
+$('zoom-out').addEventListener('click', () => stepZoom(-1));
+$('zoom-level').addEventListener('click', () => zoomTo(1));
 
 // A hand-edited network.json is adopted by the same reload SIGHUP runs; the report says what
 // was taken, or why the file was refused.

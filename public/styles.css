@@ -320,12 +320,64 @@ main {
   background: #64748b;
 }
 
+/* The drawing and its zoom controls share this box, so the controls sit over the picture instead
+   of taking a row from the panel and stay put however far the wrap has been scrolled. */
+.diagram {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
 .diagram-wrap {
   flex: 1;
   min-height: 0;
   display: flex;
   overflow: auto;
   padding: 6px;
+}
+
+.zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #0b141ce6;
+  box-shadow: 0 6px 16px -10px #000;
+}
+
+.zoom-btn {
+  min-width: 26px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.zoom-btn:not(:disabled):hover {
+  background: #132430;
+  color: #bae6fd;
+}
+
+.zoom-btn:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.zoom-level {
+  min-width: 46px;
+  font-family: var(--mono);
+  font-weight: 500;
 }
 
 /* The diagram is never drawn smaller than its own size — a card stays 248px and a name 16px — so a
