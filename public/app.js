@@ -1176,10 +1176,8 @@ function apply(next) {
   state = next;
 
   // Everything that shares the page with the drawing is rendered before the drawing is measured:
-  // the header, the chips in the panel head, the host, infra and event lists and the notice all
-  // take height from the same column. Built first, a freshly loaded page would lay the drawing out
-  // against a panel that is about to shrink, and the frame after that would rebuild it at the
-  // smaller size — the drawing that changed size when the page was reloaded.
+  // the header, the chips in the panel head and the host, infra and event lists all sit in the same
+  // page, and the panel is measured once they are in place rather than halfway through filling it.
   renderHeader(next);
   renderChips(next);
   renderHosts(next);

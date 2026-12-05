@@ -163,6 +163,7 @@ body {
 /* ---------- layout ---------- */
 
 main {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -1331,19 +1332,37 @@ dialog.confirm::backdrop {
 }
 
 /* The one place the page admits it is not watching: alerts off, or a webhook that keeps
-   failing. Kept above <main> so it reads as a state of the whole page, not of one panel. */
+   failing. It floats over <main> at the page's own gutter rather than taking a row of its own,
+   because a bar in the flow takes its height out of the diagram's panel — so a message appearing,
+   or the reload that clears one, changed the size of the whole topology. */
+.notices {
+  position: absolute;
+  top: 14px;
+  left: 16px;
+  right: 16px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
 .notice {
   margin: 0;
-  padding: 10px 24px;
+  padding: 10px 18px;
   font-size: 13px;
   line-height: 1.45;
   color: #fde68a;
-  background: rgba(251, 191, 36, 0.1);
-  border-bottom: 1px solid rgba(251, 191, 36, 0.3);
+  background: rgba(251, 191, 36, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
 }
 
 .notice.bad {
   color: #fca5a5;
-  background: rgba(248, 113, 113, 0.12);
-  border-bottom-color: rgba(248, 113, 113, 0.35);
+  background: rgba(248, 113, 113, 0.16);
+  border-color: rgba(248, 113, 113, 0.38);
 }

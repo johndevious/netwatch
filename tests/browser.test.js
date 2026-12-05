@@ -245,12 +245,7 @@ test(
           };
           const box = window.panelBox();
           return (
-            `drawing ${drawn}px, panel ${box.width}x${box.height}, ` +
-            `topbar ${h('.topbar')}, main ${h('main')}, diagram ${h('.diagram-panel')}, ` +
-            `head ${h('.diagram-panel .panel-head')}, wrap ${h('.diagram-wrap')}, ` +
-            `side ${h('.side')}, hosts ${h('.hosts-panel')}, infra ${h('.infra-panel')}, ` +
-            `events ${h('.events-panel')}, ` +
-            `${document.querySelectorAll('#chips .chip').length} chips, ` +
+            `drawing ${drawn}px, panel ${box.width}x${box.height}, main ${h('main')}, ` +
             `${document.querySelectorAll('#hosts .host-row').length} host rows, ` +
             `${document.querySelectorAll('#infra > *').length} infra rows, ` +
             `${document.querySelectorAll('#events li').length} events`
