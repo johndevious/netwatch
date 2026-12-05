@@ -1335,7 +1335,14 @@ dialog.confirm::backdrop {
    bar in the flow takes its height out of the diagram's panel, so a message appearing — or the
    reload that clears one — changed the size of the whole topology. They sit in the topology's own
    column and are capped at a readable width, so a message never reaches the hosts panel's buttons
-   and stops short of the legend in the panel head beside it. */
+   and stops short of the legend in the panel head beside it.
+
+   The height is capped at the strip above the drawing — the panel head plus the pad the layout
+   leaves above its first cards — because two bars at once (a persistent notice and the report of
+   what was just done) are taller than that when the strip is at its tightest. Past the cap the
+   stack scrolls in place: a bar over the cards would hide the drawing it is reporting on. The
+   64px here is that tightest strip, for the frames before the drawing has been measured; the page
+   raises it to the strip it actually has, which grows with the drawing's own scale. */
 .notices {
   position: absolute;
   grid-column: 1;
@@ -1343,11 +1350,16 @@ dialog.confirm::backdrop {
   left: 16px;
   right: 16px;
   max-width: 680px;
+  max-height: 64px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(251, 191, 36, 0.45) transparent;
   z-index: 3;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .notice {
@@ -1361,7 +1373,6 @@ dialog.confirm::backdrop {
   border-radius: var(--radius);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.4);
   backdrop-filter: blur(8px);
-  pointer-events: auto;
 }
 
 .notice.bad {

@@ -148,41 +148,54 @@ test(
       );
 
       // Message bars float over the page instead of taking a row of their own, so they must not
-      // cover anything an operator needs: the topology's own column, no button or field, and no
-      // card of the drawing. This runs before anything has left a bar of its own, so the overlay
-      // under test is the one the header's Reload config just posted and reported.
+      // cover anything an operator needs: the topology's own column, no button or field, and none
+      // of the drawing. The header's Reload config posts and leaves its report up, so the page has
+      // one bar the moment it answers.
+      const notices = () =>
+        page.evaluate(() => {
+          const box = document.querySelector('.notices').getBoundingClientRect();
+          const column = document.querySelector('.diagram-panel').getBoundingClientRect();
+          const over = (b) =>
+            !(b.right <= box.left || b.left >= box.right || b.bottom <= box.top || b.top >= box.bottom);
+          const covered = [];
+          for (const el of document.querySelectorAll('button, select, input, a')) {
+            const b = el.getBoundingClientRect();
+            if (b.width && b.height && over(b)) covered.push(el.id || el.className || el.tagName);
+          }
+          const tops = [...document.querySelectorAll('#diagram .card')].map(
+            (el) => el.getBoundingClientRect().top,
+          );
+          return {
+            bars: [...document.querySelectorAll('.notices .notice')].filter(
+              (el) => !el.hidden && el.offsetHeight,
+            ).length,
+            inColumn: box.left >= column.left - 1 && box.right <= column.right + 1,
+            reached: Math.round(box.right),
+            columnRight: Math.round(column.right),
+            bottom: Math.round(box.bottom),
+            firstCard: Math.round(Math.min(...tops)),
+            covered,
+          };
+        });
+      // The bars may have the panel head and the drawing's own top padding, and nothing else: past
+      // that the cap scrolls a stack rather than letting it reach the first card.
+      const clearOfPage = (bar) => {
+        assert.ok(
+          bar.inColumn,
+          `the message bars reach x=${bar.reached}, past the topology's column at ${bar.columnRight}`,
+        );
+        assert.deepEqual(bar.covered, [], `the message bars cover controls: ${bar.covered.join(', ')}`);
+        assert.ok(
+          bar.bottom <= bar.firstCard,
+          `the message bars end at y=${bar.bottom}, over the drawing's first card at ${bar.firstCard}`,
+        );
+      };
+
       await page.click('#reload-config');
       await page.waitForSelector('#reload-msg:not([hidden])', { timeout: 10000 });
-      const notices = await page.evaluate(() => {
-        const box = document.querySelector('.notices').getBoundingClientRect();
-        const column = document.querySelector('.diagram-panel').getBoundingClientRect();
-        const over = (b) =>
-          !(b.right <= box.left || b.left >= box.right || b.bottom <= box.top || b.top >= box.bottom);
-        const covered = [];
-        for (const el of document.querySelectorAll('button, select, input, a')) {
-          const b = el.getBoundingClientRect();
-          if (b.width && b.height && over(b)) covered.push(el.id || el.className || el.tagName);
-        }
-        return {
-          inColumn: box.left >= column.left - 1 && box.right <= column.right + 1,
-          reached: Math.round(box.right),
-          columnRight: Math.round(column.right),
-          covered,
-          cards: [...document.querySelectorAll('#diagram .card')].filter((el) =>
-            over(el.getBoundingClientRect()),
-          ).length,
-        };
-      });
-      assert.ok(
-        notices.inColumn,
-        `the message bar reaches x=${notices.reached}, past the topology's column at ${notices.columnRight}`,
-      );
-      assert.deepEqual(
-        notices.covered,
-        [],
-        `the message bar covers controls: ${notices.covered.join(', ')}`,
-      );
-      assert.equal(notices.cards, 0, 'the message bar covers the drawing');
+      let bars = await notices();
+      assert.equal(bars.bars, 1, `the reload left ${bars.bars} message bars showing, not one`);
+      clearOfPage(bars);
 
       // The dialogs are the half of the page only a browser can test: they turn form fields into
       // a request, and what the server made of it comes back as a redraw. This adds a host the way
@@ -209,6 +222,19 @@ test(
         MONITORED + 1,
         'the host added through the dialog is not in the monitored list',
       );
+
+      // Two at once is the case that used to reach the drawing: the reload report is still up and
+      // the host it just added says what it did for a few seconds. The pair is taller than the
+      // strip it is allowed, so this is what proves the cap holds rather than one bar fitting.
+      await page.waitForFunction(
+        () => document.querySelectorAll('.notices .notice:not([hidden])').length === 2,
+        null,
+        { timeout: 10000 },
+      );
+      bars = await notices();
+      assert.equal(bars.bars, 2, `the stacked case shows ${bars.bars} message bars, not two`);
+      clearOfPage(bars);
+
       assert.ok(
         await configSoon(server.configPath, (text) => text.includes('"nas-02"')),
         'the host added through the dialog never reached network.json',

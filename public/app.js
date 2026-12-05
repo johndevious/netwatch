@@ -17,6 +17,7 @@ const SPARK_H = 20;
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3];
 
 const svg = $('diagram');
+const notices = document.querySelector('.notices');
 const cards = new Map();
 const linkEls = new Map();
 
@@ -342,6 +343,12 @@ function sizeDrawing() {
   const scale = drawn.fit * zoom;
   svg.setAttribute('width', Math.round(drawn.width * scale));
   svg.setAttribute('height', Math.round(drawn.height * scale));
+  // The message bars may have the strip above the drawing — the panel head and the pad the layout
+  // starts its first tier below the drawing's top (PAD), in screen pixels at this zoom — and no
+  // more. Past that the stack scrolls, because a bar over the cards would hide the drawing it is
+  // reporting on.
+  const cardTop = svg.getBoundingClientRect().top + PAD * scale;
+  notices.style.maxHeight = `${Math.round(cardTop - notices.getBoundingClientRect().top - 2)}px`;
 }
 
 function buildDiagram(next, box) {
