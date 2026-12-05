@@ -153,7 +153,8 @@ test(
       // one bar the moment it answers.
       const notices = () =>
         page.evaluate(() => {
-          const box = document.querySelector('.notices').getBoundingClientRect();
+          const stack = document.querySelector('.notices');
+          const box = stack.getBoundingClientRect();
           const column = document.querySelector('.diagram-panel').getBoundingClientRect();
           const over = (b) =>
             !(b.right <= box.left || b.left >= box.right || b.bottom <= box.top || b.top >= box.bottom);
@@ -174,6 +175,7 @@ test(
             columnRight: Math.round(column.right),
             bottom: Math.round(box.bottom),
             firstCard: Math.round(Math.min(...tops)),
+            scrolls: stack.scrollHeight - stack.clientHeight > 1,
             covered,
           };
         });
@@ -234,6 +236,11 @@ test(
       bars = await notices();
       assert.equal(bars.bars, 2, `the stacked case shows ${bars.bars} message bars, not two`);
       clearOfPage(bars);
+      assert.equal(
+        bars.scrolls,
+        false,
+        'the two bars do not both show: the stack is scrolling to reach the second',
+      );
 
       assert.ok(
         await configSoon(server.configPath, (text) => text.includes('"nas-02"')),

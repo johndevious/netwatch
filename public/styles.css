@@ -1362,9 +1362,13 @@ dialog.confirm::backdrop {
   pointer-events: auto;
 }
 
+/* Two of these have to fit the 75px strip above the drawing at 1280 — 31px each plus the 8px gap
+   between them — so the padding stays at 5px and a notice that would wrap at that width (the
+   alerts-off one) is trimmed in app.js instead of being left to take two lines. The cap is still
+   the backstop where a notice has to wrap: narrow windows, or a message longer than this one. */
 .notice {
   margin: 0;
-  padding: 10px 18px;
+  padding: 5px 18px;
   font-size: 13px;
   line-height: 1.45;
   color: #fde68a;

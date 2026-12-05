@@ -1223,7 +1223,7 @@ function renderNotice(next) {
 
   if (next.mode === 'live' && !alerts.enabled) {
     text =
-      'Alerts are off — press Alerts in the hosts panel (or set alerts.webhook or alerts.email in network.json), or nothing will tell you when a host goes down.';
+      'Alerts are off — press Alerts in the hosts panel, or nothing will tell you when a host goes down.';
   } else if (alerts.lastError) {
     const at = alerts.lastErrorAt
       ? ` since ${new Date(alerts.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
