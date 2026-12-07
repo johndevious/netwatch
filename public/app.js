@@ -23,6 +23,10 @@ const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3];
 // poll, since a slow poll is a slow picture rather than a dead one.
 const FRAME_STALE_MS = 15000;
 const CHECK_STALE_FLOOR_MS = 30000;
+// The page must not wait forever for a state: boot's first fetch and the stale banner's Retry
+// both give up after this, so a server that accepts the connection and answers nothing still
+// leaves a page that can show the banner and ask again.
+const STATE_FETCH_TIMEOUT_MS = 8000;
 
 const svg = $('diagram');
 const notices = document.querySelector('.notices');
@@ -1418,8 +1422,9 @@ async function refresh(timeoutMs) {
   try {
     const res = await fetch('/api/state', {
       cache: 'no-store',
-      // Only the retry passes a deadline: that click has to come back even when the server
-      // accepts the connection and then answers nothing.
+      // Boot and the retry pass a deadline: the page must not wait forever for its first state,
+      // and the retry must come back even when the server accepts the connection and answers
+      // nothing.
       ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
     if (res.ok) {
@@ -1476,7 +1481,9 @@ function openStream() {
 }
 
 async function boot() {
-  await refresh();
+  // A first fetch that never settles would keep the stream, the stale banner and the interval
+  // from ever starting, so it has the same deadline as the retry.
+  await refresh(STATE_FETCH_TIMEOUT_MS);
   openStream();
   renderStale();
 
@@ -1517,7 +1524,7 @@ $('stale-retry').addEventListener('click', async () => {
   button.disabled = true;
   button.textContent = 'Retrying…';
   openStream();
-  await refresh(8000);
+  await refresh(STATE_FETCH_TIMEOUT_MS);
   renderStale();
   button.disabled = false;
   button.textContent = 'Retry';

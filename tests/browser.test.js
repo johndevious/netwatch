@@ -1178,6 +1178,66 @@ test(
         { timeout: 10000 },
       );
 
+      // The first /api/state has the same deadline. A server that accepts the load's connection and
+      // never answers must not leave the page stuck before it has drawn the stale banner and its
+      // Retry: a second page meets one, and the banner can only appear once boot has given up.
+      const stuck = await browser.newPage();
+      const stuckErrors = [];
+      stuck.on('console', (message) => {
+        if (message.type() === 'error') stuckErrors.push(message.text());
+      });
+      stuck.on('pageerror', (error) => stuckErrors.push(`${error.name}: ${error.message}`));
+
+      const loadWaiting = [];
+      const holdLoad = (route) => loadWaiting.push(route);
+      await stuck.route('**/api/state', holdLoad);
+      await stuck.route('**/api/stream', holdLoad);
+      const loadStarted = Date.now();
+      await stuck.goto(`${server.base}/`, { waitUntil: 'load' });
+      await stuck.waitForSelector('#stale:not([hidden])', { timeout: 15000 });
+      const loadedAt = Date.now() - loadStarted;
+      const loadCase = await stuck.evaluate(() => ({
+        text: document.querySelector('#stale-text').textContent,
+        mark: document.body.classList.contains('is-stale'),
+        retry: !document.querySelector('#stale-retry').disabled,
+        rows: document.querySelectorAll('#hosts .host-row').length,
+        updated: document.querySelector('#updated').textContent,
+      }));
+      assert.match(
+        loadCase.text,
+        /Not connected — no data has arrived yet/,
+        `the load-time banner says ${JSON.stringify(loadCase.text)}`,
+      );
+      assert.ok(loadCase.mark, 'the page that never loaded a state is not marked stale');
+      assert.ok(loadCase.retry, 'the load-time banner cannot be retried');
+      assert.equal(loadCase.rows, 0, 'the page drew rows from a state it never received');
+      assert.equal(loadCase.updated, '—', 'the load-time page invented a clock reading');
+      assert.ok(
+        loadedAt >= 7000,
+        `the banner appeared after ${loadedAt}ms, before the first fetch had given up`,
+      );
+
+      // Boot's stream request was held open as well. Close it and drop the held requests before
+      // clicking Retry, so the first state still has to come from that click.
+      await stuck.evaluate(() => stream.close());
+      await Promise.all(loadWaiting.map((route) => route.abort().catch(() => {})));
+      await stuck.unroute('**/api/state');
+      await stuck.unroute('**/api/stream');
+      await stuck.click('#stale-retry');
+      await stuck.waitForFunction(
+        () =>
+          document.querySelectorAll('#hosts .host-row').length > 0 &&
+          document.querySelector('#stale').hidden,
+        null,
+        { timeout: 15000 },
+      );
+      assert.deepEqual(
+        stuckErrors.filter((text) => !/Failed to load resource|net::ERR_/.test(text)),
+        [],
+        `the load-time page logged errors that are not its own:\n${stuckErrors.join('\n')}`,
+      );
+      await stuck.close();
+
       // The outage's own failed requests, and nothing else: a page that threw while the network
       // was gone is a real defect the console check below still catches.
       const outageNoise = errors.splice(outageStart);
