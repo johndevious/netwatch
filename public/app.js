@@ -327,14 +327,20 @@ function buildCard(node, pos) {
 // wrap, and a scrollbar narrows the box the panel reports — so a measurement taken with the drawing
 // in place makes the panel's size depend on what is being drawn, and a zoom step that started
 // scrolling was read as a resize on the next frame. Hiding the drawing for the read measures the
-// panel an empty wrap would.
+// panel an empty wrap would — but it also empties a wrap that was scrolled, which clamps its offset
+// to the top. This runs on every frame, so that clamp used to throw a scrolled diagram back to the
+// start once a second; the offset is carried across the read and put back.
 function panelBox() {
   const wrap = svg.parentElement;
   if (!wrap) return { width: 1024, height: 700 };
+  const left = wrap.scrollLeft;
+  const top = wrap.scrollTop;
   const display = svg.style.display;
   svg.style.display = 'none';
   const box = { width: wrap.clientWidth, height: wrap.clientHeight };
   svg.style.display = display;
+  wrap.scrollLeft = left;
+  wrap.scrollTop = top;
   return box;
 }
 

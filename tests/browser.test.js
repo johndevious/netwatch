@@ -360,6 +360,26 @@ test(
         `the reload drew the zoomed topology at ${reloaded150}px where it was ${zoomed}px`,
       );
 
+      // The zoomed drawing is the one that scrolls, and every frame measures the panel by taking
+      // the drawing out of its wrap — which empties the wrap and clamps its offset to the top. An
+      // operator who scrolled has to stay where they scrolled to across the frames that follow.
+      const scrolled = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        wrap.scrollTop = Math.min(240, wrap.scrollHeight - wrap.clientHeight);
+        wrap.scrollLeft = Math.min(90, wrap.scrollWidth - wrap.clientWidth);
+        return { top: wrap.scrollTop, left: wrap.scrollLeft };
+      });
+      assert.ok(scrolled.top > 0, 'the zoomed drawing does not scroll, so nothing holds an offset');
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const held = await page.$eval('.diagram-wrap', (wrap) => ({
+        top: wrap.scrollTop,
+        left: wrap.scrollLeft,
+      }));
+      assert.ok(
+        Math.abs(held.top - scrolled.top) <= 1 && Math.abs(held.left - scrolled.left) <= 1,
+        `a stream frame reset the scrolled drawing from ${scrolled.top},${scrolled.left} to ${held.top},${held.left}`,
+      );
+
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await zoomIs('100%');
