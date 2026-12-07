@@ -635,6 +635,11 @@ dialog.confirm::backdrop {
   stroke: #3a5566;
 }
 
+/* Only a monitored card is a way into the list; the WAN and switches are not clickable. */
+.node[data-host] {
+  cursor: pointer;
+}
+
 .node-name {
   fill: #e6edf3;
   font-size: 16px;
@@ -757,6 +762,20 @@ dialog.confirm::backdrop {
 .host-row:hover {
   background: #101c26;
   border-color: var(--line);
+}
+
+/* The row a card click (or the offline jump) landed on, kept until another is picked. */
+.host-row.selected {
+  background: #0e2530;
+  border-color: #2f6d8a;
+}
+
+/* A row's controls are revealed on hover, so a row that has the focus has to reveal them too: a
+   card's click puts the focus on the first control, which would otherwise be focused invisibly. */
+.host-row:focus-within .host-edit,
+.host-row:focus-within .host-mute,
+.host-row:focus-within .host-remove {
+  opacity: 1;
 }
 
 .host-row .dot {

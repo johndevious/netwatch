@@ -27,6 +27,8 @@ let lastMessageAt = 0;
 let state = null;
 let editing = null;
 let infraEditing = null;
+let selectedHost = null; // the host a card click or the offline jump last picked
+let firstOfflineId = null;
 
 // The zoom is kept for this tab, so a reload lands on the size the operator picked rather than
 // snapping back. A value the page no longer steps by is ignored, and so is storage that is off.
@@ -316,6 +318,15 @@ function sparkPath(history, width, height) {
 
 function buildCard(node, pos) {
   const group = el('g', { class: 'node', transform: `translate(${pos.x} ${pos.y})` });
+
+  // A monitored card is the drawing's copy of a row in the list, so it can be clicked to reach that
+  // row; the title is what says so on hover. The WAN cloud and the switches have no row to go to.
+  if (node.monitored) {
+    group.setAttribute('data-host', node.id);
+    const label = el('title');
+    label.textContent = `Show ${node.name} in the monitored list`;
+    group.appendChild(label);
+  }
 
   group.appendChild(el('rect', { class: 'card', width: pos.w, height: pos.h, rx: 14 }));
   group.appendChild(el('circle', { class: 'halo', cx: pos.w - 18, cy: 22, r: 5 }));
@@ -956,8 +967,33 @@ function hostRow(host, now) {
 
 // Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows
 // back into order unless the caller is holding one of them (an open editor).
+// How a focused control is found again in the row that replaced the one holding it: by its name
+// when it has one (the editor's fields), otherwise by its first class, which each button in a row
+// has to itself.
+function controlSelector(node) {
+  if (node.name) return `[name="${node.name}"]`;
+  const cls = String(node.className || '').trim().split(/\s+/)[0];
+  return cls ? `.${cls}` : null;
+}
+
+// Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows
+// back into order unless the caller is holding one of them (an open editor).
 function renderList(wrap, items, store, { signature, build, empty, reorder = true }) {
+  // A row is rebuilt when its readings move and the list re-orders as statuses change; either would
+  // drop the focus off a control that was put there, which is how a card's click reaches a row's
+  // actions. What had the focus is noted here and given back to the row with the same id at the end.
+  const active = document.activeElement;
+  const holding = active && wrap.contains(active) ? active.closest('[data-id]') : null;
+  const held = holding ? { id: holding.dataset.id, selector: controlSelector(active) } : null;
+  const giveBack = () => {
+    if (!held || document.activeElement === active) return;
+    const row = [...wrap.querySelectorAll('[data-id]')].find((el) => el.dataset.id === held.id);
+    const again = row && held.selector ? row.querySelector(held.selector) : null;
+    if (again) again.focus({ preventScroll: true });
+  };
+
   if (!items.length) {
+    // The rows the focus was in are gone with the list, so there is nothing to give it back to.
     wrap.textContent = '';
     store.clear();
     const note = document.createElement('p');
@@ -989,15 +1025,38 @@ function renderList(wrap, items, store, { signature, build, empty, reorder = tru
     store.delete(id);
   }
 
-  if (!reorder) return;
-  let cursor = wrap.firstChild;
-  for (const item of items) {
-    const { el } = store.get(item.id);
-    if (el === cursor) {
-      cursor = cursor.nextSibling;
-      continue;
+  if (reorder) {
+    let cursor = wrap.firstChild;
+    for (const item of items) {
+      const { el } = store.get(item.id);
+      if (el === cursor) {
+        cursor = cursor.nextSibling;
+        continue;
+      }
+      wrap.insertBefore(el, cursor);
     }
-    wrap.insertBefore(el, cursor);
+  }
+
+  giveBack();
+}
+
+// A card and a row are two views of one host: selecting puts the row in view and the focus on its
+// first control, which is where the host is edited or muted. The id is remembered because the rows
+// are rebuilt as their readings move, so the mark has to be put back on the new one.
+function selectHost(id) {
+  const wrap = $('hosts');
+  const row = [...wrap.querySelectorAll('[data-id]')].find((el) => el.dataset.id === id);
+  if (!row) return;
+  selectedHost = id;
+  markSelectedHost();
+  row.scrollIntoView({ block: 'nearest' });
+  const control = row.querySelector('button, select, input, a[href]');
+  if (control) control.focus({ preventScroll: true });
+}
+
+function markSelectedHost() {
+  for (const row of $('hosts').querySelectorAll('[data-id]')) {
+    row.classList.toggle('selected', row.dataset.id === selectedHost);
   }
 }
 
@@ -1015,7 +1074,20 @@ function renderHosts(next) {
     reorder: !editing,
   });
 
+  markSelectedHost();
+
   $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
+
+  // The list is sorted by status, so the first offline host is at the top of it; the jump is how an
+  // operator gets there without reading the list. With every host online there is nowhere to go, so
+  // the button is not offered at all.
+  const firstOffline = hosts.find((host) => host.status === 'offline') || null;
+  firstOfflineId = firstOffline ? firstOffline.id : null;
+  const jump = $('first-offline');
+  jump.hidden = !firstOffline;
+  jump.title = firstOffline
+    ? `Jump to ${firstOffline.name}, the first host that is offline`
+    : 'Every monitored host is online';
 }
 
 const infraRows = new Map(); // node id -> { el, sig }
@@ -1351,6 +1423,17 @@ $('zoom-in').addEventListener('click', () => stepZoom(1));
 $('zoom-out').addEventListener('click', () => stepZoom(-1));
 $('zoom-level').addEventListener('click', () => zoomTo(1));
 showZoom();
+
+// A monitored card is the drawing's copy of a row in the list, so clicking one selects that row. The
+// WAN and the switches have no row, so they stay pictures of the topology.
+svg.addEventListener('click', (event) => {
+  const card = event.target.closest('[data-host]');
+  if (card) selectHost(card.getAttribute('data-host'));
+});
+
+$('first-offline').addEventListener('click', () => {
+  if (firstOfflineId) selectHost(firstOfflineId);
+});
 
 // A hand-edited network.json is adopted by the same reload SIGHUP runs; the report says what
 // was taken, or why the file was refused.

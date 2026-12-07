@@ -48,7 +48,9 @@ const NODES = [
     kind: 'server',
     tier: 2,
     parent: 'sw',
-    check: { type: 'tcp', host: '192.168.1.30', port: 5432 },
+    // Down for the whole of the demo's 120-second cycle. The jump to the first offline host needs a
+    // host that is reliably down, and a simulated outage is the only way demo mode can have one.
+    check: { type: 'tcp', host: '192.168.1.30', port: 5432, demo: { outage: 120 } },
   },
 ];
 const NAMES = NODES.map((node) => node.name).sort();
@@ -334,6 +336,77 @@ test(
       assert.ok(
         await configSoon(server.configPath, (text) => !text.includes('"nas-02"')),
         'the restored network.json still names the host the save added',
+      );
+
+      // The drawing and the monitored list are two views of the same hosts. A card click has to land
+      // on its row — in view, with the focus on the row's first control — and the row has to keep
+      // that focus across the polls that rebuild it as its readings move.
+      const selection = () =>
+        page.evaluate(() => {
+          const list = document.querySelector('#hosts');
+          const rows = [...list.querySelectorAll('[data-id]')];
+          const marked = rows.filter((row) => row.classList.contains('selected'));
+          const row = marked[0] || null;
+          const box = row && row.getBoundingClientRect();
+          const area = list.getBoundingClientRect();
+          const active = document.activeElement;
+          return {
+            ids: marked.map((el) => el.dataset.id),
+            inView: Boolean(box && box.top >= area.top - 1 && box.bottom <= area.bottom + 1),
+            focused: Boolean(row && active && row.contains(active)),
+            first: Boolean(row && row.querySelector('button, select, input, a[href]') === active),
+          };
+        });
+
+      // Pushed to the end of the list first, so coming into view is something the click has to do
+      // rather than something the row already was.
+      await page.$eval('#hosts', (list) => {
+        list.scrollTop = list.scrollHeight;
+      });
+      await page.click('#diagram .node[data-host="nas"] .card');
+      const picked = await selection();
+      assert.deepEqual(picked.ids, ['nas'], `the card selected ${picked.ids.join(', ') || 'no row'}`);
+      assert.ok(picked.inView, 'the row a card selected was not scrolled into view');
+      assert.ok(picked.focused, 'the row a card selected did not take the focus');
+      assert.ok(picked.first, "the focus went somewhere other than the row's first control");
+
+      // A row is rebuilt when a reading changes, which is every poll for a host that answers, so the
+      // selection has to survive the frame that replaces it: the focus is put back on the new row.
+      const nasRow = await page.$('#hosts .host-row[data-id="nas"]');
+      await page.waitForFunction(
+        (before) => document.querySelector('#hosts .host-row[data-id="nas"]') !== before,
+        nasRow,
+        { timeout: 10000 },
+      );
+      const rebuiltSelection = await selection();
+      assert.deepEqual(rebuiltSelection.ids, ['nas'], 'the poll dropped the selected row');
+      assert.ok(rebuiltSelection.focused, 'the poll took the focus out of the selected row');
+      assert.ok(
+        rebuiltSelection.first,
+        'the rebuilt row did not give the focus back to its first control',
+      );
+
+      // The first offline host is the one the count is about, so the jump has to reach it without
+      // reading the list, and it is only offered while there is one.
+      await page.waitForFunction(
+        () => {
+          const jump = document.querySelector('#first-offline');
+          return jump && !jump.hidden;
+        },
+        null,
+        { timeout: 15000 },
+      );
+      assert.match(
+        await page.getAttribute('#first-offline', 'title'),
+        /db-01/,
+        'the jump does not name the host that is offline',
+      );
+      await page.click('#first-offline');
+      const jumped = await selection();
+      assert.deepEqual(jumped.ids, ['db'], `the jump selected ${jumped.ids.join(', ') || 'no row'}`);
+      assert.ok(
+        jumped.inView && jumped.focused && jumped.first,
+        'the jump did not land on the offline row itself',
       );
 
       // The zoom pill is the one control whose whole effect is in the layout: a step has to resize
