@@ -1120,6 +1120,51 @@ test(
       );
 
       await page.context().setOffline(false);
+
+      // A server can also accept the connection and then say nothing. Both halves of Retry are
+      // held open here, and the fetch's own deadline is what has to give the button back: the
+      // banner is still up because no frame arrived, so the page can ask again.
+      const waiting = [];
+      const hold = (route) => waiting.push(route);
+      await page.route('**/api/state', hold);
+      await page.route('**/api/stream', hold);
+      await page.click('#stale-retry');
+      const retrying = await page.evaluate(() => {
+        const button = document.querySelector('#stale-retry');
+        return {
+          disabled: button.disabled,
+          text: button.textContent,
+          banner: !document.querySelector('#stale').hidden,
+        };
+      });
+      assert.equal(retrying.text, 'Retrying…', `a retry says ${JSON.stringify(retrying.text)}`);
+      assert.equal(retrying.disabled, true, 'the retry button is not disabled while it retries');
+      assert.ok(retrying.banner, 'the retry dropped the banner before a frame arrived');
+
+      await page.waitForFunction(
+        () => {
+          const button = document.querySelector('#stale-retry');
+          return !button.disabled && button.textContent === 'Retry';
+        },
+        null,
+        { timeout: 15000 },
+      );
+      assert.ok(
+        await page.evaluate(
+          () =>
+            !document.querySelector('#stale').hidden &&
+            document.body.classList.contains('is-stale'),
+        ),
+        'the retry that timed out cleared a banner no frame had cleared',
+      );
+
+      // The requests held open would otherwise land the moment they are unrouted and make the
+      // page look live without a retry. The connecting stream is closed and the held requests are
+      // aborted first, so the click below is what has to bring the page back.
+      await page.evaluate(() => stream.close());
+      await Promise.all(waiting.map((route) => route.abort().catch(() => {})));
+      await page.unroute('**/api/state');
+      await page.unroute('**/api/stream');
       await page.click('#stale-retry');
       await page.waitForFunction(
         () =>

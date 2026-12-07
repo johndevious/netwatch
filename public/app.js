@@ -1414,9 +1414,14 @@ function renderNotice(next) {
   el.className = `notice ${tone}`;
 }
 
-async function refresh() {
+async function refresh(timeoutMs) {
   try {
-    const res = await fetch('/api/state', { cache: 'no-store' });
+    const res = await fetch('/api/state', {
+      cache: 'no-store',
+      // Only the retry passes a deadline: that click has to come back even when the server
+      // accepts the connection and then answers nothing.
+      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    });
     if (res.ok) {
       apply(await res.json());
       return true;
@@ -1504,13 +1509,15 @@ showZoom();
 
 // A retry is both halves of a connection: the stream is opened again, since a closed EventSource
 // does not always come back on its own, and one state is fetched. The banner clears only on a
-// frame that actually arrived, so a retry while the server is still gone leaves it up.
+// frame that actually arrived, so a retry while the server is still gone leaves it up. The fetch
+// has a deadline of its own: a server that accepts the connection and then says nothing must not
+// leave the button disabled on "Retrying…" for as long as it hangs.
 $('stale-retry').addEventListener('click', async () => {
   const button = $('stale-retry');
   button.disabled = true;
   button.textContent = 'Retrying…';
   openStream();
-  await refresh();
+  await refresh(8000);
   renderStale();
   button.disabled = false;
   button.textContent = 'Retry';
