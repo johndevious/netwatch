@@ -1251,6 +1251,63 @@ test(
       );
       await stuck.close();
 
+      // The other stale branch: states keep arriving while no check completes. The snapshots are
+      // the server's own, with only the check clock held back, so the page has fresh data but no
+      // completed check at all — the case that used to format the missing time as the epoch. The
+      // stream is cut so the held-back snapshots are the only thing that arrives.
+      const silent = await browser.newPage();
+      const silentErrors = [];
+      silent.on('console', (message) => {
+        if (message.type() === 'error') silentErrors.push(message.text());
+      });
+      silent.on('pageerror', (error) => silentErrors.push(`${error.name}: ${error.message}`));
+
+      await silent.route('**/api/stream', (route) => route.abort());
+      await silent.route('**/api/state', async (route) => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        snapshot.lastCheckAt = null;
+        snapshot.startedAt = snapshot.now - 60000;
+        await route.fulfill({
+          status: response.status(),
+          contentType: 'application/json',
+          body: JSON.stringify(snapshot),
+        });
+      });
+      await silent.goto(`${server.base}/`, { waitUntil: 'load' });
+      await silent.waitForSelector('#stale:not([hidden])', { timeout: 15000 });
+      const checkless = await silent.evaluate(() => ({
+        text: document.querySelector('#stale-text').textContent,
+        mark: document.body.classList.contains('is-stale'),
+        rows: document.querySelectorAll('#hosts .host-row').length,
+      }));
+      assert.match(
+        checkless.text,
+        /No check has completed yet — the picture is from when the server started at \d{1,2}:\d{2}:\d{2}/,
+        `the checks-silent banner says ${JSON.stringify(checkless.text)}`,
+      );
+      assert.ok(checkless.mark, 'the checks-silent page is not marked stale');
+      assert.ok(checkless.rows > 0, 'the checks-silent page has no values to mark stale');
+
+      // Closing the stream first keeps its abort retries from bringing a real frame in behind the
+      // test's back; the retry then fetches an unchecked snapshot and clears the banner.
+      await silent.evaluate(() => stream.close());
+      await silent.unroute('**/api/state');
+      await silent.unroute('**/api/stream');
+      await silent.click('#stale-retry');
+      await silent.waitForFunction(
+        () =>
+          document.querySelector('#stale').hidden && !document.body.classList.contains('is-stale'),
+        null,
+        { timeout: 15000 },
+      );
+      assert.deepEqual(
+        silentErrors.filter((text) => !/Failed to load resource|net::ERR_/.test(text)),
+        [],
+        `the checks-silent page logged errors that are not its own:\n${silentErrors.join('\n')}`,
+      );
+      await silent.close();
+
       // The outage's own failed requests, and nothing else: a page that threw while the network
       // was gone is a real defect the console check below still catches.
       const outageNoise = errors.splice(outageStart);

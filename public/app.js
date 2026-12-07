@@ -1456,11 +1456,22 @@ function renderStale() {
   if (!stale) return;
 
   const at = (value) => new Date(value).toLocaleTimeString([], { hour12: false });
-  $('stale-text').textContent = frameStale
-    ? state
+  const lastCheck = state && state.lastCheckAt;
+  let text;
+  if (frameStale) {
+    text = state
       ? `Not updating — showing the last data from ${at(state.now)}.`
-      : 'Not connected — no data has arrived yet.'
-    : `Checks have stopped — the readings are from the last check at ${at(state.lastCheckAt)}.`;
+      : 'Not connected — no data has arrived yet.';
+  } else if (lastCheck) {
+    text = `Checks have stopped — the readings are from the last check at ${at(lastCheck)}.`;
+  } else {
+    // A run that has never finished a check has no check time to show: the start of the run is the
+    // only clock behind the picture, and a missing one must not be rendered as the epoch.
+    text = state && state.startedAt
+      ? `No check has completed yet — the picture is from when the server started at ${at(state.startedAt)}.`
+      : 'No check has completed yet.';
+  }
+  $('stale-text').textContent = text;
 }
 
 // The stream is opened again by Retry, which is why it is not a local inside boot: a page that
