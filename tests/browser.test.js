@@ -29,8 +29,9 @@ try {
   // optional, and the skip below is what says so
 }
 
-// Demo mode simulates every check, so no address here is ever contacted. Two monitored hosts and
-// the tree above them give the diagram and the host list something to draw.
+// Demo mode simulates every check, so no address here is ever contacted. Five monitored hosts and
+// the tree above them give the diagram and the host list something to draw — enough rows that the
+// list is a scroller, which is what a card's click has to bring a row into.
 const NODES = [
   { id: 'wan', name: 'edge-wan', kind: 'cloud', tier: 0 },
   { id: 'sw', name: 'core-sw', kind: 'switch', tier: 1, parent: 'wan' },
@@ -51,6 +52,30 @@ const NODES = [
     // Down for the whole of the demo's 120-second cycle. The jump to the first offline host needs a
     // host that is reliably down, and a simulated outage is the only way demo mode can have one.
     check: { type: 'tcp', host: '192.168.1.30', port: 5432, demo: { outage: 120 } },
+  },
+  {
+    id: 'web',
+    name: 'web-01',
+    kind: 'server',
+    tier: 2,
+    parent: 'sw',
+    check: { type: 'tcp', host: '192.168.1.40', port: 80 },
+  },
+  {
+    id: 'cam',
+    name: 'cam-01',
+    kind: 'client',
+    tier: 2,
+    parent: 'sw',
+    check: { type: 'ping', host: '192.168.1.41' },
+  },
+  {
+    id: 'printer',
+    name: 'printer-01',
+    kind: 'client',
+    tier: 2,
+    parent: 'sw',
+    check: { type: 'ping', host: '192.168.1.42' },
   },
 ];
 const NAMES = NODES.map((node) => node.name).sort();
@@ -355,27 +380,52 @@ test(
           };
         });
 
-      // Pushed to the end of the list first, so coming into view is something the click has to do
-      // rather than something the row already was.
-      await page.$eval('#hosts', (list) => {
-        list.scrollTop = list.scrollHeight;
+      // The list is put at its top first and the card clicked is the last row in it, so the row
+      // starts out of view and the click has to scroll the list to it. The list has to be one that
+      // scrolls at all: one that already fits would make "in view" true for the wrong reason, and a
+      // click that did nothing would pass.
+      const listBefore = await page.$eval('#hosts', (list) => {
+        list.scrollTop = 0;
+        return {
+          top: list.scrollTop,
+          max: list.scrollHeight - list.clientHeight,
+          rows: list.querySelectorAll('[data-id]').length,
+        };
       });
-      await page.click('#diagram .node[data-host="nas"]');
+      assert.ok(
+        listBefore.max > 0,
+        `the host list fits its ${listBefore.rows} rows, so a click cannot be shown to bring one into view`,
+      );
+      assert.equal(
+        await page.$eval('#hosts .host-row[data-id="web"]', (row) => {
+          const area = document.querySelector('#hosts').getBoundingClientRect();
+          const box = row.getBoundingClientRect();
+          return box.top >= area.top - 1 && box.bottom <= area.bottom + 1;
+        }),
+        false,
+        'the row the card is for was already in view at the top of the list, so the click had nothing to scroll',
+      );
+      await page.click('#diagram .node[data-host="web"]');
       const picked = await selection();
-      assert.equal(picked.id, 'nas', `the card went to ${picked.id || 'no row'}`);
+      const scrolledTo = await page.$eval('#hosts', (list) => list.scrollTop);
+      assert.equal(picked.id, 'web', `the card went to ${picked.id || 'no row'}`);
       assert.ok(picked.inView, 'the row a card selected was not scrolled into view');
       assert.ok(picked.first, "the focus went somewhere other than the row's first control");
+      assert.ok(
+        scrolledTo > listBefore.top + 1,
+        `the list was not scrolled to the row the card selected (${listBefore.top}px → ${scrolledTo}px)`,
+      );
 
       // A row is rebuilt when a reading changes, which is every poll for a host that answers, so the
       // selection has to survive the frame that replaces it: the focus is put back on the new row.
-      const nasRow = await page.$('#hosts .host-row[data-id="nas"]');
+      const webRow = await page.$('#hosts .host-row[data-id="web"]');
       await page.waitForFunction(
-        (before) => document.querySelector('#hosts .host-row[data-id="nas"]') !== before,
-        nasRow,
+        (before) => document.querySelector('#hosts .host-row[data-id="web"]') !== before,
+        webRow,
         { timeout: 10000 },
       );
       const rebuiltSelection = await selection();
-      assert.equal(rebuiltSelection.id, 'nas', 'the poll dropped the selected row');
+      assert.equal(rebuiltSelection.id, 'web', 'the poll dropped the selected row');
       assert.ok(
         rebuiltSelection.first,
         'the rebuilt row did not give the focus back to its first control',
