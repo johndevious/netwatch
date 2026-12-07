@@ -687,6 +687,100 @@ test(
         { timeout: 10000 },
       );
 
+      // A step taken at the map's edge has no room to hold the middle: a card near a corner is closer
+      // to the drawing's edge than half a view on at least one axis, so it cannot be centred and the
+      // view is panned hard into its corner — the closest the wrap can get. The step out has to clamp
+      // there rather than scroll past the edge, the step back in has to return to the edge instead of
+      // walking the map inward from it, and the card has to stay in view throughout.
+      const corner = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        const rect = document.querySelector('#diagram').getBoundingClientRect();
+        const corners = [
+          { name: 'top-left', x: rect.left, y: rect.top, left: 0, top: 0 },
+          { name: 'top-right', x: rect.right, y: rect.top, left: 1, top: 0 },
+          { name: 'bottom-left', x: rect.left, y: rect.bottom, left: 0, top: 1 },
+          { name: 'bottom-right', x: rect.right, y: rect.bottom, left: 1, top: 1 },
+        ];
+        let nearest = null;
+        for (const card of document.querySelectorAll('#diagram .node')) {
+          const box = card.getBoundingClientRect();
+          for (const spot of corners) {
+            const distance =
+              (box.left + box.width / 2 - spot.x) ** 2 +
+              (box.top + box.height / 2 - spot.y) ** 2;
+            if (!nearest || distance < nearest.distance) {
+              nearest = {
+                card: card.querySelector('.node-name').textContent.trim(),
+                corner: spot.name,
+                left: spot.left,
+                top: spot.top,
+                distance,
+              };
+            }
+          }
+        }
+        wrap.scrollLeft = nearest.left * (wrap.scrollWidth - wrap.clientWidth);
+        wrap.scrollTop = nearest.top * (wrap.scrollHeight - wrap.clientHeight);
+        return nearest;
+      });
+      const atCorner = await offsetFromMiddle(corner.card);
+      assert.ok(atCorner.inside, `${corner.card} is not in view at the ${corner.corner} corner`);
+      assert.ok(
+        Math.abs(atCorner.scrollX - corner.left * atCorner.roomX) <= 1 &&
+          Math.abs(atCorner.scrollY - corner.top * atCorner.roomY) <= 1,
+        `the view did not pan to the ${corner.corner} corner`,
+      );
+      const widthAtCorner = await drawnWidth();
+      await page.click('#zoom-out');
+      await zoomIs('100%');
+      assert.ok(
+        Math.abs((await drawnWidth()) - widthAtCorner * (100 / 150)) <= 3,
+        'the step out at the edge did not resize the drawing, so nothing could clamp',
+      );
+      const steppedOut = await offsetFromMiddle(corner.card);
+      const outX = clamp(
+        (atCorner.scrollX + atCorner.viewW / 2) * (100 / 150) - steppedOut.viewW / 2,
+        steppedOut.roomX,
+      );
+      const outY = clamp(
+        (atCorner.scrollY + atCorner.viewH / 2) * (100 / 150) - steppedOut.viewH / 2,
+        steppedOut.roomY,
+      );
+      assert.ok(
+        Math.abs(steppedOut.scrollX - outX) <= 2 && Math.abs(steppedOut.scrollY - outY) <= 2,
+        `the step out at the ${corner.corner} edge scrolled to ${Math.round(steppedOut.scrollX)},${Math.round(steppedOut.scrollY)} where the edge is ${Math.round(outX)},${Math.round(outY)}`,
+      );
+      assert.ok(
+        steppedOut.scrollX >= 0 &&
+          steppedOut.scrollX <= steppedOut.roomX + 1 &&
+          steppedOut.scrollY >= 0 &&
+          steppedOut.scrollY <= steppedOut.roomY + 1,
+        `the step out at the ${corner.corner} edge scrolled past it`,
+      );
+      assert.ok(
+        outX <= 1 || outY <= 1 || outX >= steppedOut.roomX - 1 || outY >= steppedOut.roomY - 1,
+        'the step out at the edge never reached the clamp, so the edge path was not covered',
+      );
+      assert.ok(steppedOut.inside, `the step out at the ${corner.corner} edge lost ${corner.card}`);
+
+      await page.click('#zoom-in');
+      await zoomIs('150%');
+      assert.ok(
+        Math.abs((await drawnWidth()) - widthAtCorner) <= 3,
+        'the step back in at the edge did not give the drawing its size back',
+      );
+      const steppedIn = await offsetFromMiddle(corner.card);
+      assert.ok(steppedIn.inside, `the step back in at the ${corner.corner} edge lost ${corner.card}`);
+      assert.ok(
+        Math.abs(steppedIn.scrollX - atCorner.scrollX) <= 1 &&
+          Math.abs(steppedIn.scrollY - atCorner.scrollY) <= 1,
+        `the step back in at the ${corner.corner} edge landed at ${Math.round(steppedIn.scrollX)},${Math.round(steppedIn.scrollY)} where it started at ${Math.round(atCorner.scrollX)},${Math.round(atCorner.scrollY)}: the view walked in from the edge`,
+      );
+      assert.ok(
+        Math.abs(steppedIn.dx - atCorner.dx) <= 1 && Math.abs(steppedIn.dy - atCorner.dy) <= 1,
+        `the step back in moved ${corner.card} from ${Math.round(atCorner.dx)},${Math.round(atCorner.dy)} to ${Math.round(steppedIn.dx)},${Math.round(steppedIn.dy)} from the middle`,
+      );
+
       // The zoomed drawing is the one that scrolls, and every frame measures the panel by taking
       // the drawing out of its wrap — which empties the wrap and clamps its offset to the top. An
       // operator who scrolled has to stay where they scrolled to across the frames that follow.

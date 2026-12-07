@@ -540,22 +540,34 @@ function showZoom() {
   $('zoom-out').disabled = zoom === ZOOM_STEPS[0];
 }
 
+// The point a zoom step holds under the middle of the view, in the drawing's own units, and where the
+// step left the wrap. The point lasts across steps so that a step taken at the map's edge — where the
+// clamp has no room left to hold it — comes back to the edge when the step is reversed. A pan is a
+// different place: a scroll the last step did not write replaces the point with the middle of what
+// the operator moved to.
+let zoomFocus = null;
+let zoomWritten = null;
+
 function zoomTo(value) {
   if (value === zoom) return;
-  // A step keeps the middle of the view on the same part of the map. The view scrolls in pixels, so
-  // without this the drawing grows away from its top-left corner and the cards being watched slide
-  // out of the view. The point under the middle is taken in the drawing's own units before the
-  // resize and put back under the middle afterwards; the wrap clamps whatever the drawing cannot
-  // cover, which is what makes a step at the edge land where it should.
+  // The view scrolls in pixels, so a drawing that grows away from its top-left corner would slide
+  // the cards being watched out of it. The point under the middle is put back under the middle at
+  // the new size; the wrap clamps whatever the drawing cannot cover, which is what a step at the
+  // edge lands against.
   const wrap = svg.parentElement;
   const scale = drawn ? drawn.fit * zoom : 0;
-  const anchor =
-    wrap && scale
-      ? {
-          x: (wrap.scrollLeft + wrap.clientWidth / 2) / scale,
-          y: (wrap.scrollTop + wrap.clientHeight / 2) / scale,
-        }
-      : null;
+  if (wrap && scale) {
+    const panned =
+      !zoomWritten ||
+      Math.abs(wrap.scrollLeft - zoomWritten.left) > 1 ||
+      Math.abs(wrap.scrollTop - zoomWritten.top) > 1;
+    if (!zoomFocus || panned) {
+      zoomFocus = {
+        x: (wrap.scrollLeft + wrap.clientWidth / 2) / scale,
+        y: (wrap.scrollTop + wrap.clientHeight / 2) / scale,
+      };
+    }
+  }
   zoom = value;
   try {
     sessionStorage.setItem('netwatch-zoom', String(zoom));
@@ -564,10 +576,11 @@ function zoomTo(value) {
   }
   showZoom();
   sizeDrawing();
-  if (anchor) {
+  if (wrap && zoomFocus && drawn) {
     const next = drawn.fit * zoom;
-    wrap.scrollLeft = Math.round(anchor.x * next - wrap.clientWidth / 2);
-    wrap.scrollTop = Math.round(anchor.y * next - wrap.clientHeight / 2);
+    wrap.scrollLeft = Math.round(zoomFocus.x * next - wrap.clientWidth / 2);
+    wrap.scrollTop = Math.round(zoomFocus.y * next - wrap.clientHeight / 2);
+    zoomWritten = { left: wrap.scrollLeft, top: wrap.scrollTop };
   }
 }
 
