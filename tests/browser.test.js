@@ -909,12 +909,26 @@ test(
       // the reset below.
       const wideBefore = page.viewportSize();
       const panelBefore = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
+      // The panel's size is measured after the reflow and the drawing is rebuilt from it. A new node
+      // layer is that redraw having happened; a width that happened to hold still can be the old
+      // drawing, and the old drawing is not scaled by the wider window at all.
+      const wideLayer = await page.$('#diagram .node-layer');
+      assert.ok(wideLayer, 'the drawing has no node layer to tell a rebuild by');
       await page.setViewportSize({ width: 1920, height: 1000 });
       await page.waitForFunction(
         (was) => document.querySelector('.diagram-wrap').clientHeight !== was,
         panelBefore,
         { timeout: 10000 },
       );
+      await page.waitForFunction(
+        (before) => {
+          const now = document.querySelector('#diagram .node-layer');
+          return Boolean(now) && now !== before;
+        },
+        wideLayer,
+        { timeout: 10000 },
+      );
+      await wideLayer.dispose();
       await settledWidth();
 
       await page.click('#zoom-in');
