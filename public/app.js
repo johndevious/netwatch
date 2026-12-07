@@ -1418,14 +1418,13 @@ function renderNotice(next) {
   el.className = `notice ${tone}`;
 }
 
-async function refresh(timeoutMs) {
+async function refresh(timeoutMs = STATE_FETCH_TIMEOUT_MS) {
   try {
     const res = await fetch('/api/state', {
       cache: 'no-store',
-      // Boot and the retry pass a deadline: the page must not wait forever for its first state,
-      // and the retry must come back even when the server accepts the connection and answers
-      // nothing.
-      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+      // Every state fetch has a deadline, including the fallback poll: one that hangs must not
+      // sit on a connection the retry needs.
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.ok) {
       apply(await res.json());
@@ -1489,7 +1488,7 @@ async function boot() {
 
   setInterval(() => {
     renderStale();
-    if (Date.now() - lastMessageAt > 12000) refresh();
+    if (Date.now() - lastMessageAt > 12000) refresh(STATE_FETCH_TIMEOUT_MS);
   }, 6000);
 }
 
