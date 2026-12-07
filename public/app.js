@@ -1436,6 +1436,26 @@ async function refresh(timeoutMs = STATE_FETCH_TIMEOUT_MS) {
   return false;
 }
 
+// The tab is the only part of the page visible from another tab or a minimized window, so it says
+// the same thing as the banner: a short title and a crossed red icon while the picture is stale,
+// and the pair the page loaded with as soon as a frame arrives again.
+const TAB_TITLE = document.title;
+const tabIcon = document.querySelector('link[rel="icon"]');
+const TAB_ICON = tabIcon.getAttribute('href');
+const STALE_ICON =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E" +
+  "%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%23fb7185' stroke-width='2'/%3E" +
+  "%3Cpath d='M6.6 17.4 17.4 6.6' stroke='%23fb7185' stroke-width='2.4' stroke-linecap='round'/%3E" +
+  '%3C/svg%3E';
+let tabStale = false;
+
+function markTab(stale) {
+  if (stale === tabStale) return;
+  tabStale = stale;
+  document.title = stale ? 'Stale — Netwatch' : TAB_TITLE;
+  tabIcon.setAttribute('href', stale ? STALE_ICON : TAB_ICON);
+}
+
 // Two ways the page can be showing a picture rather than the network: the state itself stopped
 // arriving, or states keep arriving while no check completes. Both are called the same thing,
 // because from the operator's seat they are the same thing — the colour on screen is history.
@@ -1452,6 +1472,7 @@ function renderStale() {
   const stale = frameStale || checkStale;
 
   document.body.classList.toggle('is-stale', stale);
+  markTab(stale);
   $('stale').hidden = !stale;
   if (!stale) return;
 

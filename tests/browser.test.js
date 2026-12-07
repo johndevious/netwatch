@@ -1094,6 +1094,8 @@ test(
         rows: document.querySelectorAll('#hosts .host-row').length,
         names: document.querySelectorAll('#diagram .node-name').length,
         stale: !document.querySelector('#stale').hidden,
+        title: document.title,
+        icon: document.querySelector('link[rel="icon"]').getAttribute('href'),
       }));
       assert.equal(healthy.stale, false, 'the page started this check already stale');
       assert.ok(healthy.rows > 0 && healthy.names > 0, 'the page has no values to keep stale');
@@ -1112,6 +1114,8 @@ test(
         names: document.querySelectorAll('#diagram .node-name').length,
         updated: document.querySelector('#updated').textContent,
         retry: Boolean(document.querySelector('#stale-retry')),
+        title: document.title,
+        icon: document.querySelector('link[rel="icon"]').getAttribute('href'),
       }));
       assert.match(
         cut.text,
@@ -1122,6 +1126,8 @@ test(
       assert.equal(cut.rows, healthy.rows, 'the stale page dropped its last values');
       assert.equal(cut.names, healthy.names, 'the stale page dropped its drawing');
       assert.ok(cut.retry, 'the stale page offers no way to ask again');
+      assert.equal(cut.title, 'Stale — Netwatch', `the stale tab is titled ${JSON.stringify(cut.title)}`);
+      assert.notEqual(cut.icon, healthy.icon, 'the stale tab kept its live favicon');
 
       // The clock is the page's own claim about how current it is, so it has to stop with the
       // frames: a page that kept ticking it would say the readings were fresh.
@@ -1190,6 +1196,16 @@ test(
         cut.updated,
         { timeout: 10000 },
       );
+      const recoveredTab = await page.evaluate(() => ({
+        title: document.title,
+        icon: document.querySelector('link[rel="icon"]').getAttribute('href'),
+      }));
+      assert.equal(
+        recoveredTab.title,
+        healthy.title,
+        `the tab stayed titled ${JSON.stringify(recoveredTab.title)} after recovering`,
+      );
+      assert.equal(recoveredTab.icon, healthy.icon, 'the recovered tab kept the stale favicon');
 
       // The first /api/state has the same deadline. A server that accepts the load's connection and
       // never answers must not leave the page stuck before it has drawn the stale banner and its
