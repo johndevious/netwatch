@@ -7,7 +7,8 @@
 // the map in view at every step and keep its size across a reload, a card's click has to reach its
 // row in the
 // list, a host added through the dialog has to be drawn and saved, a muted host has to say so, a
-// version from history has to come back, and nothing may reach the console as an error.
+// version from history has to come back, a page that loses the server has to admit it and come
+// back from its own Retry, and nothing may reach the console as an error.
 //
 // It runs only when asked, because a browser is not something netwatch installs:
 //
@@ -1070,6 +1071,71 @@ test(
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await zoomIs('100%');
+
+      // A page that stops hearing from the server has to say so instead of keeping its last
+      // colours as if they were current: the banner names the moment the data is from, the values
+      // stay put, the drawing is marked stale, and Retry brings the page back without a reload.
+      // The outage is the browser's own offline switch, so the stream is cut the way a server that
+      // vanished would cut it; its failed requests are the only console noise this window may add.
+      const healthy = await page.evaluate(() => ({
+        rows: document.querySelectorAll('#hosts .host-row').length,
+        names: document.querySelectorAll('#diagram .node-name').length,
+        stale: !document.querySelector('#stale').hidden,
+      }));
+      assert.equal(healthy.stale, false, 'the page started this check already stale');
+      assert.ok(healthy.rows > 0 && healthy.names > 0, 'the page has no values to keep stale');
+
+      const outageStart = errors.length;
+      await page.context().setOffline(true);
+      await page.waitForSelector('#stale:not([hidden])', { timeout: 40000 });
+      const cut = await page.evaluate(() => ({
+        text: document.querySelector('#stale-text').textContent,
+        mark: document.body.classList.contains('is-stale'),
+        rows: document.querySelectorAll('#hosts .host-row').length,
+        names: document.querySelectorAll('#diagram .node-name').length,
+        updated: document.querySelector('#updated').textContent,
+        retry: Boolean(document.querySelector('#stale-retry')),
+      }));
+      assert.match(
+        cut.text,
+        /Not updating — showing the last data from \d{1,2}:\d{2}:\d{2}/,
+        `the stale banner says ${JSON.stringify(cut.text)}`,
+      );
+      assert.ok(cut.mark, 'the page went quiet without marking its picture stale');
+      assert.equal(cut.rows, healthy.rows, 'the stale page dropped its last values');
+      assert.equal(cut.names, healthy.names, 'the stale page dropped its drawing');
+      assert.ok(cut.retry, 'the stale page offers no way to ask again');
+
+      // The clock is the page's own claim about how current it is, so it has to stop with the
+      // frames: a page that kept ticking it would say the readings were fresh.
+      await page.waitForTimeout(2000);
+      assert.equal(
+        await page.textContent('#updated'),
+        cut.updated,
+        'the stale page kept ticking a clock it is not feeding',
+      );
+
+      await page.context().setOffline(false);
+      await page.click('#stale-retry');
+      await page.waitForFunction(
+        () =>
+          document.querySelector('#stale').hidden && !document.body.classList.contains('is-stale'),
+        null,
+        { timeout: 15000 },
+      );
+      await page.waitForFunction(
+        (before) => document.querySelector('#updated').textContent !== before,
+        cut.updated,
+        { timeout: 10000 },
+      );
+
+      // The outage's own failed requests, and nothing else: a page that threw while the network
+      // was gone is a real defect the console check below still catches.
+      const outageNoise = errors.splice(outageStart);
+      assert.ok(
+        outageNoise.every((text) => /Failed to load resource|net::ERR_/.test(text)),
+        `the outage logged errors that are not its own:\n${outageNoise.join('\n')}`,
+      );
 
       // Anything logged after that first frame counts too, so the console is read last.
       await new Promise((resolve) => setTimeout(resolve, 500));

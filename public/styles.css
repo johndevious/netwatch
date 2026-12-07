@@ -1404,3 +1404,44 @@ dialog.confirm::backdrop {
   background: rgba(248, 113, 113, 0.16);
   border-color: rgba(248, 113, 113, 0.38);
 }
+
+/* A page that stopped hearing from the server keeps its last picture, but not as if it were
+   current: the values are dimmed, the flow and the pulse stop, and the clock turns red. */
+body.is-stale #diagram,
+body.is-stale #hosts {
+  filter: saturate(0.35);
+  opacity: 0.55;
+}
+body.is-stale #diagram .link-flow,
+body.is-stale #diagram .halo {
+  animation: none;
+}
+body.is-stale .updated {
+  color: #fca5a5;
+}
+
+.notice.stale:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.notice .stale-retry {
+  flex: none;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: rgba(248, 113, 113, 0.2);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.notice .stale-retry:hover {
+  background: rgba(248, 113, 113, 0.32);
+}
+.notice .stale-retry:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

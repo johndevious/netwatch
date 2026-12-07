@@ -16,6 +16,14 @@ const SPARK_H = 20;
 // grow with the picture instead of the picture being cropped.
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3];
 
+// A page that stops hearing from the server keeps its last picture rather than emptying, but it
+// has to say the picture is history: the banner names when the data is from, the drawing loses its
+// colour and motion, and Retry asks again. The frame limit is longer than the fallback refresh
+// below, so a stream that is merely quiet is not called stale; the check limit scales with the
+// poll, since a slow poll is a slow picture rather than a dead one.
+const FRAME_STALE_MS = 15000;
+const CHECK_STALE_FLOOR_MS = 30000;
+
 const svg = $('diagram');
 const notices = document.querySelector('.notices');
 const cards = new Map();
@@ -24,6 +32,11 @@ const linkEls = new Map();
 let structureSig = '';
 let drawn = null; // size and fit of the last layout, so a zoom only resizes what is already there
 let lastMessageAt = 0;
+// When the page last applied a state, and when the check behind those readings is believed to
+// have run. Both are local clocks, so the page can say how old its picture is without the server.
+let lastFrameAt = 0;
+let lastCheckSeenAt = 0;
+let stream = null;
 let state = null;
 let editing = null;
 let infraEditing = null;
@@ -1311,6 +1324,11 @@ function renderEvents(next) {
 
 function apply(next) {
   state = next;
+  lastFrameAt = Date.now();
+  // The snapshot carries how long ago the last check finished. Turning that into a local clock
+  // reading is what lets the page keep counting the silence after the frames themselves stop.
+  const checkedAt = next.lastCheckAt || next.startedAt;
+  lastCheckSeenAt = checkedAt ? lastFrameAt - Math.max(0, next.now - checkedAt) : 0;
 
   // The rest of the page is filled in before the panel is measured, so the drawing is laid out
   // against the page it will be part of rather than one that is still filling in.
@@ -1353,6 +1371,7 @@ function apply(next) {
   }
 
   for (const node of next.nodes) updateCard(node);
+  renderStale();
 }
 
 // The one place the page admits it is not watching: alerts off entirely, or a webhook that keeps
@@ -1398,28 +1417,66 @@ function renderNotice(next) {
 async function refresh() {
   try {
     const res = await fetch('/api/state', { cache: 'no-store' });
-    if (res.ok) apply(await res.json());
+    if (res.ok) {
+      apply(await res.json());
+      return true;
+    }
   } catch {
     /* server may be restarting */
   }
+  return false;
+}
+
+// Two ways the page can be showing a picture rather than the network: the state itself stopped
+// arriving, or states keep arriving while no check completes. Both are called the same thing,
+// because from the operator's seat they are the same thing — the colour on screen is history.
+function renderStale() {
+  const now = Date.now();
+  const pollMs = state && state.pollMs ? state.pollMs : 5000;
+  const frameStale = !lastFrameAt || now - lastFrameAt > FRAME_STALE_MS;
+  const checkStale =
+    !frameStale &&
+    lastCheckSeenAt > 0 &&
+    state &&
+    state.summary.total > 0 &&
+    now - lastCheckSeenAt > Math.max(CHECK_STALE_FLOOR_MS, pollMs * 2 + 5000);
+  const stale = frameStale || checkStale;
+
+  document.body.classList.toggle('is-stale', stale);
+  $('stale').hidden = !stale;
+  if (!stale) return;
+
+  const at = (value) => new Date(value).toLocaleTimeString([], { hour12: false });
+  $('stale-text').textContent = frameStale
+    ? state
+      ? `Not updating — showing the last data from ${at(state.now)}.`
+      : 'Not connected — no data has arrived yet.'
+    : `Checks have stopped — the readings are from the last check at ${at(state.lastCheckAt)}.`;
+}
+
+// The stream is opened again by Retry, which is why it is not a local inside boot: a page that
+// lost the connection has to be able to ask for another one without a reload.
+function openStream() {
+  if (typeof EventSource === 'undefined') return;
+  if (stream) stream.close();
+  stream = new EventSource('/api/stream');
+  stream.onmessage = (event) => {
+    lastMessageAt = Date.now();
+    try {
+      apply(JSON.parse(event.data));
+    } catch {
+      /* ignore malformed frame */
+    }
+  };
 }
 
 async function boot() {
   await refresh();
-
-  if (typeof EventSource !== 'undefined') {
-    const source = new EventSource('/api/stream');
-    source.onmessage = (event) => {
-      lastMessageAt = Date.now();
-      try {
-        apply(JSON.parse(event.data));
-      } catch {
-        /* ignore malformed frame */
-      }
-    };
-  }
+  openStream();
+  renderStale();
 
   setInterval(() => {
+    renderStale();
     if (Date.now() - lastMessageAt > 12000) refresh();
   }, 6000);
 }
@@ -1444,6 +1501,20 @@ $('zoom-in').addEventListener('click', () => stepZoom(1));
 $('zoom-out').addEventListener('click', () => stepZoom(-1));
 $('zoom-level').addEventListener('click', () => zoomTo(1));
 showZoom();
+
+// A retry is both halves of a connection: the stream is opened again, since a closed EventSource
+// does not always come back on its own, and one state is fetched. The banner clears only on a
+// frame that actually arrived, so a retry while the server is still gone leaves it up.
+$('stale-retry').addEventListener('click', async () => {
+  const button = $('stale-retry');
+  button.disabled = true;
+  button.textContent = 'Retrying…';
+  openStream();
+  await refresh();
+  renderStale();
+  button.disabled = false;
+  button.textContent = 'Retry';
+});
 
 // A monitored card is the drawing's copy of a row in the list, so clicking one selects that row. The
 // WAN and the switches have no row, so they stay pictures of the topology.
