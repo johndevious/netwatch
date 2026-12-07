@@ -1087,6 +1087,10 @@ test(
 
       const outageStart = errors.length;
       await page.context().setOffline(true);
+      // Offline emulation stops new requests but not a frame stream that is already open, so the
+      // page's own stream is closed as well: a server that stops talking is what this check is
+      // about, and the offline switch keeps the fallback poll from quietly replacing those frames.
+      await page.evaluate(() => stream.close());
       await page.waitForSelector('#stale:not([hidden])', { timeout: 40000 });
       const cut = await page.evaluate(() => ({
         text: document.querySelector('#stale-text').textContent,
