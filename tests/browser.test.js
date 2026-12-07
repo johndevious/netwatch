@@ -426,6 +426,59 @@ test(
         `a stream frame reset the scrolled drawing from ${scrolled.top},${scrolled.left} to ${held.top},${held.left}`,
       );
 
+      // A rebuild also comes from the window: the panel's size is part of the layout's signature, so
+      // a resize redraws the drawing. That measurement takes the panel with the drawing out of its
+      // wrap — were it read from the drawing's position instead, a panned map would measure a
+      // different panel and come back at another size. The height is the side that changes the
+      // panel without changing the drawing's own width, so the fit stays where the zoom put it.
+      const geometry = () =>
+        page.evaluate(() => {
+          const wrap = document.querySelector('.diagram-wrap');
+          const svg = document.querySelector('#diagram');
+          return {
+            width: Number(svg.getAttribute('width')),
+            height: Number(svg.getAttribute('height')),
+            cap: document.querySelector('.notices').style.maxHeight,
+            top: wrap.scrollTop,
+            left: wrap.scrollLeft,
+            boxHeight: wrap.clientHeight,
+          };
+        });
+      const pannedAt150 = await geometry();
+      const viewport = page.viewportSize();
+      const resized = async (height, changed) => {
+        await page.setViewportSize({ width: viewport.width, height });
+        await page.waitForFunction(
+          ({ was, changed }) => {
+            const now = document.querySelector('.diagram-wrap').clientHeight;
+            return changed ? now !== was : now === was;
+          },
+          { was: pannedAt150.boxHeight, changed },
+          { timeout: 10000 },
+        );
+        // The panel is measured on the frame after the reflow, and the drawing is rebuilt from it.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        return geometry();
+      };
+      const shorter = await resized(viewport.height - 20, true);
+      const back = await resized(viewport.height, false);
+
+      for (const [when, now] of [
+        ['shorter', shorter],
+        ['restored', back],
+      ]) {
+        assert.ok(
+          Math.abs(now.width - pannedAt150.width) <= 1 &&
+            Math.abs(now.height - pannedAt150.height) <= 1,
+          `the ${when} window redrew the panned diagram at ${now.width}x${now.height}, not ${pannedAt150.width}x${pannedAt150.height}`,
+        );
+        assert.equal(now.cap, pannedAt150.cap, `the ${when} window changed the message-bar cap`);
+        assert.ok(
+          Math.abs(now.top - pannedAt150.top) <= 1 && Math.abs(now.left - pannedAt150.left) <= 1,
+          `the ${when} window reset the scrolled diagram from ${pannedAt150.top},${pannedAt150.left} to ${now.top},${now.left}`,
+        );
+      }
+
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await zoomIs('100%');
