@@ -509,6 +509,23 @@ test(
         `the resize round trip reset the scrolled diagram from ${pannedAt150.top},${pannedAt150.left} to ${back.top},${back.left}`,
       );
 
+      // The zoom is remembered for the tab across a reload, and where the map was scrolled is kept
+      // with it: a refresh lands on the same picture, in the same place, not back at the top. The
+      // page is still at 150% and panned here, which is the picture the offset is restored into.
+      const beforeReload = await page.$eval('.diagram-wrap', (wrap) => wrap.scrollTop);
+      assert.ok(
+        beforeReload > 0,
+        'the drawing is not scrolled, so a restored offset cannot be told from the top',
+      );
+      await page.reload({ waitUntil: 'load' });
+      await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
+      assert.equal(await zoomLabel(), '150%', 'the reload lost the zoom the offset is restored into');
+      const afterReload = await page.$eval('.diagram-wrap', (wrap) => wrap.scrollTop);
+      assert.ok(
+        Math.abs(afterReload - beforeReload) <= 1,
+        `the reload put the scrolled map back at ${afterReload}px, not ${beforeReload}px`,
+      );
+
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await zoomIs('100%');

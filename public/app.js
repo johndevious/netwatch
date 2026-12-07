@@ -38,6 +38,37 @@ try {
   // Storage disabled: the diagram starts at the size the panel gives it.
 }
 
+// Where the map was scrolled to is kept the same way, so a reload lands on the same picture in the
+// same place. It is only read here: putting it back waits for the first frame that gives the
+// drawing a size, because the wrap has no scroll range to put an offset into before that.
+let pendingScroll = null;
+try {
+  const stored = JSON.parse(sessionStorage.getItem('netwatch-scroll') || 'null');
+  if (stored && Number.isFinite(stored.left) && Number.isFinite(stored.top)) pendingScroll = stored;
+} catch {
+  // Storage disabled, or holding something that is not ours: the map starts at the top.
+}
+
+// The wrap is the scroller, so its own scroll events are what has moved. One is written per frame
+// while the map is dragged, which is what sessionStorage can take; the reload reads the last one.
+if (svg.parentElement) {
+  const wrap = svg.parentElement;
+  wrap.addEventListener(
+    'scroll',
+    () => {
+      try {
+        sessionStorage.setItem(
+          'netwatch-scroll',
+          JSON.stringify({ left: wrap.scrollLeft, top: wrap.scrollTop }),
+        );
+      } catch {
+        // Storage disabled: the offset lasts until the next reload, like the zoom does.
+      }
+    },
+    { passive: true },
+  );
+}
+
 // A host can require a token for changes (NETWATCH_TOKEN); it is asked for once and kept for
 // this tab, since the page itself is public and has nowhere safe to store it.
 let token = '';
@@ -1216,6 +1247,16 @@ function apply(next) {
     structureSig = sig;
     buildDiagram(next, panel);
     renderParents(next);
+    // The drawing has a size now, so the wrap can be put back where the tab left it. Once: after
+    // this the offset belongs to the operator's scrolling, and the listener above keeps it.
+    if (pendingScroll) {
+      const wrap = svg.parentElement;
+      if (wrap) {
+        wrap.scrollLeft = pendingScroll.left;
+        wrap.scrollTop = pendingScroll.top;
+      }
+      pendingScroll = null;
+    }
   }
 
   for (const node of next.nodes) updateCard(node);
