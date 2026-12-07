@@ -4,7 +4,8 @@
 // text, so a script that compiles and then throws on its first frame is green there. This starts a
 // server on a demo config and loads the page in Chromium — the diagram has to be drawn, a state
 // frame has to arrive over the stream, the zoom pill has to resize the drawing, keep the middle of
-// the map in view and keep its size across a reload, a card's click has to reach its row in the
+// the map in view at every step and keep its size across a reload, a card's click has to reach its
+// row in the
 // list, a host added through the dialog has to be drawn and saved, a muted host has to say so, a
 // version from history has to come back, and nothing may reach the console as an error.
 //
@@ -528,7 +529,7 @@ test(
       // A zoom step keeps the middle of the view on the same part of the map. The view scrolls in
       // pixels, so a drawing that grows from its top-left corner slides the cards being watched out
       // of it: the card nearest the middle of the drawing is put in the middle of the view, and has
-      // to stay there through a step in and a step back out.
+      // to stay there through every step in and out of that view.
       const anchor = await page.evaluate(() => {
         const wrap = document.querySelector('.diagram-wrap');
         wrap.scrollLeft = (wrap.scrollWidth - wrap.clientWidth) / 2;
@@ -558,6 +559,17 @@ test(
           return {
             dx: box.left + box.width / 2 - area.left - wrap.clientWidth / 2,
             dy: box.top + box.height / 2 - area.top - wrap.clientHeight / 2,
+            inside:
+              box.left >= area.left &&
+              box.right <= area.right &&
+              box.top >= area.top &&
+              box.bottom <= area.bottom,
+            scrollX: wrap.scrollLeft,
+            scrollY: wrap.scrollTop,
+            viewW: wrap.clientWidth,
+            viewH: wrap.clientHeight,
+            roomX: wrap.scrollWidth - wrap.clientWidth,
+            roomY: wrap.scrollHeight - wrap.clientHeight,
           };
         }, name);
       await page.evaluate((name) => {
@@ -596,6 +608,55 @@ test(
         Math.abs(afterOut.dx) <= 3 && Math.abs(afterOut.dy) <= 3,
         `zooming out moved ${anchor} to ${Math.round(afterOut.dx)},${Math.round(afterOut.dy)} from the middle of the view`,
       );
+
+      // The steps below 150% have to hold the same place too. The middle is taken in drawing units
+      // and put back as far as the scroll range allows: while the drawing covers the view that keeps
+      // the card on the middle, and once the drawing is smaller than the view there is nothing to
+      // scroll — the whole map is in view and the clamp lands at 0. Every step is checked for its
+      // size and for that placement, so a step that left the scroll where it was cannot pass.
+      const clamp = (value, high) => Math.max(0, Math.min(high, value));
+      let fromZoom = 150;
+      let was = await offsetFromMiddle(anchor);
+      for (const label of ['100%', '75%', '50%']) {
+        const toZoom = Number(label.slice(0, -1));
+        const ratio = toZoom / fromZoom;
+        fromZoom = toZoom;
+        const widthBefore = await drawnWidth();
+        await page.click('#zoom-out');
+        await zoomIs(label);
+        assert.ok(
+          Math.abs((await drawnWidth()) - widthBefore * ratio) <= 3,
+          `the step to ${label} did not resize the drawing, so nothing could drift`,
+        );
+        const now = await offsetFromMiddle(anchor);
+        const wantX = clamp((was.scrollX + was.viewW / 2) * ratio - now.viewW / 2, now.roomX);
+        const wantY = clamp((was.scrollY + was.viewH / 2) * ratio - now.viewH / 2, now.roomY);
+        assert.ok(
+          Math.abs(now.scrollX - wantX) <= 2 && Math.abs(now.scrollY - wantY) <= 2,
+          `the step to ${label} left the map at ${Math.round(now.scrollX)},${Math.round(now.scrollY)} where holding the middle is ${Math.round(wantX)},${Math.round(wantY)}`,
+        );
+        assert.ok(now.inside, `the step to ${label} left ${anchor} outside the view`);
+        // Where the scroll range can reach the middle the card has to be on it; at the drawing's
+        // edge the clamp is all a step can do, and the card being in view is what is left to check.
+        if (wantX > 0 && wantX < now.roomX) {
+          assert.ok(
+            Math.abs(now.dx) <= 3,
+            `the step to ${label} put ${anchor} ${Math.round(now.dx)}px off the middle of the view across`,
+          );
+        }
+        if (wantY > 0 && wantY < now.roomY) {
+          assert.ok(
+            Math.abs(now.dy) <= 3,
+            `the step to ${label} put ${anchor} ${Math.round(now.dy)}px off the middle of the view down`,
+          );
+        }
+        was = now;
+      }
+
+      // Back to the size the rest of the checks were written for: they need a drawing with room to
+      // scroll.
+      for (let i = 0; i < 3; i += 1) await page.click('#zoom-in');
+      await zoomIs('150%');
 
       // The zoomed drawing is the one that scrolls, and every frame measures the panel by taking
       // the drawing out of its wrap — which empties the wrap and clamps its offset to the top. An
