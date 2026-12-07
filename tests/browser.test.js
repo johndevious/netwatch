@@ -687,6 +687,19 @@ test(
         tallBox,
         { timeout: 10000 },
       );
+      // The panel is measured on a frame and the drawing rebuilt from it; the edge check below
+      // measures cards in that drawing, so it has to wait for the rebuild rather than run against
+      // the one the 600px window left behind.
+      const tallLayer = await page.$('#diagram .node-layer');
+      await page.waitForFunction(
+        (before) => {
+          const now = document.querySelector('#diagram .node-layer');
+          return Boolean(now) && now !== before;
+        },
+        tallLayer,
+        { timeout: 10000 },
+      );
+      await tallLayer.dispose();
 
       // A step taken at the map's edge has no room to hold the middle: a card near a corner is closer
       // to the drawing's edge than half a view on at least one axis, so it cannot be centred and the
