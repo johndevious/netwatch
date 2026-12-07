@@ -352,8 +352,10 @@ function sizeDrawing() {
   // The message bars may have the strip above the drawing — the panel head and the pad the layout
   // starts its first tier below the drawing's top (PAD), in screen pixels at this zoom — and no
   // more. Past that the stack scrolls, because a bar over the cards would hide the drawing it is
-  // reporting on.
-  const cardTop = svg.getBoundingClientRect().top + PAD * scale;
+  // reporting on. The drawing's top is taken in the wrap's own space: its viewport top moves up
+  // with every pixel the map is panned, which would take the strip down with it.
+  const wrap = svg.parentElement;
+  const cardTop = svg.getBoundingClientRect().top + (wrap ? wrap.scrollTop : 0) + PAD * scale;
   notices.style.maxHeight = `${Math.round(cardTop - notices.getBoundingClientRect().top - 2)}px`;
 }
 

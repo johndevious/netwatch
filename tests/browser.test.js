@@ -206,7 +206,11 @@ test(
         const wrap = document.querySelector('.diagram-wrap');
         wrap.scrollTop = Math.min(200, wrap.scrollHeight - wrap.clientHeight);
         wrap.scrollLeft = Math.min(60, wrap.scrollWidth - wrap.clientWidth);
-        return { top: wrap.scrollTop, left: wrap.scrollLeft };
+        return {
+          top: wrap.scrollTop,
+          left: wrap.scrollLeft,
+          cap: document.querySelector('.notices').style.maxHeight,
+        };
       });
       assert.ok(panned.top > 0, 'the drawing fits its panel, so a rebuild cannot be shown to keep a scroll');
 
@@ -226,14 +230,34 @@ test(
         NODES.length + 1,
         { timeout: 15000 },
       );
-      const rebuilt = await page.$eval('.diagram-wrap', (wrap) => ({
-        top: wrap.scrollTop,
-        left: wrap.scrollLeft,
-      }));
+      const rebuilt = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        return {
+          top: wrap.scrollTop,
+          left: wrap.scrollLeft,
+          cap: document.querySelector('.notices').style.maxHeight,
+        };
+      });
       assert.ok(
         Math.abs(rebuilt.top - panned.top) <= 1 && Math.abs(rebuilt.left - panned.left) <= 1,
         `adding a host moved the scrolled diagram from ${panned.top},${panned.left} to ${rebuilt.top},${rebuilt.left}`,
       );
+      // The strip the bars are allowed is the panel head and the pad above the drawing, measured
+      // in the wrap's space. Taking it from the drawing's viewport top made it shrink by the pan
+      // and the stack fell back to the 64px floor. Each bar is 30.5px, so a shorter cap shows.
+      assert.equal(
+        rebuilt.cap,
+        panned.cap,
+        `the strip the bars may use moved with the pan: ${panned.cap} before the rebuild, ${rebuilt.cap} after`,
+      );
+
+      // Back to the top of the map: the bar checks below are about where the bars sit over the
+      // drawing at its origin, which a pan would only confuse.
+      await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        wrap.scrollTop = 0;
+        wrap.scrollLeft = 0;
+      });
 
       const drawnAfterAdd = await page.$$eval('#diagram .node-name', (names) =>
         names.map((name) => name.textContent.trim()),
@@ -247,7 +271,9 @@ test(
 
       // Two at once is the case that used to reach the drawing: the reload report is still up and
       // the host it just added says what it did for a few seconds. The pair is taller than the
-      // strip it is allowed, so this is what proves the cap holds rather than one bar fitting.
+      // strip it is allowed, so this is what proves the cap holds rather than one bar fitting —
+      // and the map is still panned here, so it also proves the strip is measured without the
+      // wrap's scroll: taken from the drawing's viewport top, the cap collapses with the pan.
       await page.waitForFunction(
         () => document.querySelectorAll('.notices .notice:not([hidden])').length === 2,
         null,
