@@ -31,6 +31,12 @@ let infraEditing = null;
 // The zoom is kept for this tab, so a reload lands on the size the operator picked rather than
 // snapping back. A value the page no longer steps by is ignored, and so is storage that is off.
 let zoom = 1;
+// The point a zoom step holds under the middle of the view, in the drawing's own units, and where the
+// step left the wrap. The point lasts across steps so that a step taken at the map's edge — where the
+// clamp has no room left to hold it — comes back to the edge when it is reversed. A pan replaces it
+// with the middle of what the operator moved to, and so does a rebuild: a new drawing is a new map.
+let zoomFocus = null;
+let zoomWritten = null;
 try {
   const stored = Number(sessionStorage.getItem('netwatch-zoom'));
   if (ZOOM_STEPS.includes(stored)) zoom = stored;
@@ -400,6 +406,11 @@ function sizeDrawing() {
 }
 
 function buildDiagram(next, box) {
+  // A rebuild lays the cards out again, and the panel may give the drawing another size with them: a
+  // point the last zoom step held can fall somewhere else on the new drawing, or off it. The next
+  // step anchors on what is in front of the operator rather than on the drawing this one replaced.
+  zoomFocus = null;
+  zoomWritten = null;
   const layout = layoutFor(next.nodes, box);
   // One layout unit is one CSS pixel, so the 16px names are drawn at 16px. A panel with room to
   // spare grows the whole drawing; a panel that is too small does not shrink it — the wrap
@@ -539,14 +550,6 @@ function showZoom() {
   $('zoom-in').disabled = zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1];
   $('zoom-out').disabled = zoom === ZOOM_STEPS[0];
 }
-
-// The point a zoom step holds under the middle of the view, in the drawing's own units, and where the
-// step left the wrap. The point lasts across steps so that a step taken at the map's edge — where the
-// clamp has no room left to hold it — comes back to the edge when the step is reversed. A pan is a
-// different place: a scroll the last step did not write replaces the point with the middle of what
-// the operator moved to.
-let zoomFocus = null;
-let zoomWritten = null;
 
 function zoomTo(value) {
   if (value === zoom) return;

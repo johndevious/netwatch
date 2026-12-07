@@ -901,6 +901,158 @@ test(
         `the reload put the scrolled map back at ${afterReload}px, not ${beforeReload}px`,
       );
 
+      // A rebuild lays the cards out again, and on a panel wide enough to scale the drawing up, the
+      // drawing's own size moves with them: a point a step was holding from the old drawing maps
+      // somewhere else on the new one. The focus is set at 200%, hosts are added through the dialog
+      // until the rebuilt drawing has another size and scale, and the step out then has to hold the
+      // middle of the drawing that is there now. The window is widened for this and put back before
+      // the reset below.
+      const wideBefore = page.viewportSize();
+      const panelBefore = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
+      await page.setViewportSize({ width: 1920, height: 1000 });
+      await page.waitForFunction(
+        (was) => document.querySelector('.diagram-wrap').clientHeight !== was,
+        panelBefore,
+        { timeout: 10000 },
+      );
+      await settledWidth();
+
+      await page.click('#zoom-in');
+      await zoomIs('200%');
+      const beforeRebuild = await page.evaluate(() => {
+        const svg = document.querySelector('#diagram');
+        const [, , width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
+        return {
+          layout: `${width}x${height}`,
+          scale: Number(svg.getAttribute('width')) / (width * 2),
+        };
+      });
+      assert.ok(
+        beforeRebuild.scale > 1,
+        `the wide window drew the diagram at ${beforeRebuild.scale.toFixed(3)}x, so a rebuilt point could not be told from the middle`,
+      );
+
+      // Hosts added through the dialog join a tier that wraps once it has four cards: the third
+      // leaves the layout alone and the fourth puts it on another row. The loop stops at the first
+      // drawing that has both another layout and another scale; three tries cover the fixture, and
+      // the assertions below fail rather than pass without the reset being exercised.
+      let added = 0;
+      while (added < 3) {
+        const now = await page.evaluate(() => {
+          const svg = document.querySelector('#diagram');
+          const [, , width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
+          return {
+            layout: `${width}x${height}`,
+            scale: Number(svg.getAttribute('width')) / (width * 2),
+          };
+        });
+        if (
+          now.layout !== beforeRebuild.layout &&
+          Math.abs(now.scale - beforeRebuild.scale) > 0.01
+        ) {
+          break;
+        }
+        added += 1;
+        const rows = await page.$$eval('#hosts .host-row', (counted) => counted.length);
+        const nodes = await page.$$eval('#diagram .node-name', (counted) => counted.length);
+        const layer = await page.$('#diagram .node-layer');
+        assert.ok(layer, 'the drawing has no node layer to tell a rebuild by');
+        await page.click('#add-host');
+        await page.waitForSelector('#add-dialog[open]', { timeout: 10000 });
+        await page.fill('#add-form input[name="name"]', `zoom-${added}`);
+        await page.fill('#add-form input[name="address"]', `192.168.1.${90 + added}`);
+        await page.fill('#add-form input[name="port"]', '22');
+        await page.click('#add-form button[type="submit"]');
+        await page.waitForFunction(
+          (count) => document.querySelectorAll('#hosts .host-row').length === count,
+          rows + 1,
+          { timeout: 15000 },
+        );
+        await page.waitForFunction(
+          (count) => document.querySelectorAll('#diagram .node-name').length === count,
+          nodes + 1,
+          { timeout: 15000 },
+        );
+        await page.waitForFunction(
+          (before) => {
+            const now = document.querySelector('#diagram .node-layer');
+            return Boolean(now) && now !== before;
+          },
+          layer,
+          { timeout: 10000 },
+        );
+        await layer.dispose();
+        await page.waitForTimeout(250);
+      }
+      const rebuiltDrawing = await page.evaluate(() => {
+        const svg = document.querySelector('#diagram');
+        const [, , width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
+        return {
+          layout: `${width}x${height}`,
+          scale: Number(svg.getAttribute('width')) / (width * 2),
+        };
+      });
+      assert.notEqual(
+        rebuiltDrawing.layout,
+        beforeRebuild.layout,
+        `adding ${added} host(s) left the drawing at ${beforeRebuild.layout}, where a stale focus cannot be told from the middle`,
+      );
+      assert.ok(
+        Math.abs(rebuiltDrawing.scale - beforeRebuild.scale) > 0.01,
+        `adding ${added} host(s) left the drawing at ${rebuiltDrawing.scale.toFixed(3)}x, where a stale focus cannot be told from the middle`,
+      );
+
+      const drawnAt200 = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        const svg = document.querySelector('#diagram');
+        const [, , width, height] = svg.getAttribute('viewBox').split(' ').map(Number);
+        return {
+          layout: `${width}x${height}`,
+          top: wrap.scrollTop,
+          left: wrap.scrollLeft,
+          viewWidth: wrap.clientWidth,
+          viewHeight: wrap.clientHeight,
+          roomWidth: wrap.scrollWidth - wrap.clientWidth,
+          roomHeight: wrap.scrollHeight - wrap.clientHeight,
+        };
+      });
+
+      await page.click('#zoom-out');
+      await zoomIs('150%');
+      const steppedAfterRebuild = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        return {
+          top: wrap.scrollTop,
+          left: wrap.scrollLeft,
+          viewWidth: wrap.clientWidth,
+          viewHeight: wrap.clientHeight,
+          roomWidth: wrap.scrollWidth - wrap.clientWidth,
+          roomHeight: wrap.scrollHeight - wrap.clientHeight,
+        };
+      });
+      const clampTo = (value, room) => Math.max(0, Math.min(room, value));
+      const wantLeft = clampTo(
+        (drawnAt200.left + drawnAt200.viewWidth / 2) * 0.75 - steppedAfterRebuild.viewWidth / 2,
+        steppedAfterRebuild.roomWidth,
+      );
+      const wantTop = clampTo(
+        (drawnAt200.top + drawnAt200.viewHeight / 2) * 0.75 - steppedAfterRebuild.viewHeight / 2,
+        steppedAfterRebuild.roomHeight,
+      );
+      assert.ok(
+        Math.abs(steppedAfterRebuild.left - wantLeft) <= 2 &&
+          Math.abs(steppedAfterRebuild.top - wantTop) <= 2,
+        `the step after the rebuild landed at ${Math.round(steppedAfterRebuild.left)},${Math.round(steppedAfterRebuild.top)} where the middle of the drawing now at ${drawnAt200.layout} is ${Math.round(wantLeft)},${Math.round(wantTop)}: it held a point from the drawing it replaced`,
+      );
+
+      await page.setViewportSize(wideBefore);
+      await page.waitForFunction(
+        (was) => document.querySelector('.diagram-wrap').clientHeight === was,
+        panelBefore,
+        { timeout: 10000 },
+      );
+      await settledWidth();
+
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await zoomIs('100%');
