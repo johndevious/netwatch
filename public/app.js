@@ -183,6 +183,17 @@ function fmtDuration(seconds) {
   return `${minutes}m`;
 }
 
+// How old a reading is, in the shortest form that still says which unit: a card has one short
+// metadata line, and the age is the thing an operator compares across cards.
+function fmtAgo(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
 function fmtLeft(ms) {
   const minutes = Math.max(1, Math.ceil(ms / 60000));
   if (minutes < 60) return `${minutes}m`;
@@ -345,7 +356,10 @@ function buildCard(node, pos) {
   if (node.monitored) {
     group.setAttribute('data-host', node.id);
     const label = el('title');
-    label.textContent = `Show ${node.name} in the monitored list`;
+    // The address is here as well as in the value line, which a failed card spends on its reason.
+    label.textContent = node.address
+      ? `Show ${node.name} (${node.address}) in the monitored list`
+      : `Show ${node.name} in the monitored list`;
     group.appendChild(label);
   }
 
@@ -526,11 +540,26 @@ function buildDiagram(next, box) {
   }
 }
 
-function updateCard(node) {
+function updateCard(node, now) {
   const group = cards.get(node.id);
   if (!group) return;
 
   group.setAttribute('class', `node st-${node.status}`);
+
+  // A failed card says why instead of where: "offline" alone is the same card whether the host
+  // just fell over or the monitor stopped watching it an hour ago. The reason is carried by the
+  // state already, and the address stays in the row and in this card's title.
+  const sysUptime = node.metrics && node.metrics.sysUptime;
+  const where = node.address || node.detail || '';
+  const sub = group.querySelector('.node-sub');
+  sub.textContent = truncate(
+    node.monitored && node.error
+      ? node.error
+      : sysUptime
+        ? `${where} · up ${fmtDuration(sysUptime)}`
+        : where,
+    29,
+  );
 
   const latency = group.querySelector('.node-latency');
   latency.textContent = node.monitored
@@ -541,10 +570,14 @@ function updateCard(node) {
         : '—'
     : '';
 
+  // The metadata line says when this card's own reading was taken. A host whose check has never
+  // completed has no age to give, so it says nothing rather than inventing one.
   const tag = group.querySelector('.node-tag');
   if (!node.monitored) tag.textContent = KIND_LABEL[node.kind] || '';
-  else if (node.metrics && node.metrics.sysUptime) tag.textContent = `up ${fmtDuration(node.metrics.sysUptime)}`;
-  else tag.textContent = '';
+  else {
+    const age = node.lastCheckAt ? fmtAgo(Math.max(0, now - node.lastCheckAt)) : '';
+    tag.textContent = age ? `${node.status === 'offline' ? 'failed' : 'checked'} ${age} ago` : '';
+  }
 
   const line = group.querySelector('.spark-line');
   const samples =
@@ -1374,7 +1407,7 @@ function apply(next) {
     }
   }
 
-  for (const node of next.nodes) updateCard(node);
+  for (const node of next.nodes) updateCard(node, next.now);
   renderStale();
 }
 

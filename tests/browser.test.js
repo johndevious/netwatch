@@ -154,6 +154,47 @@ test(
       const listed = await page.$$eval('#hosts .host-row', (rows) => rows.length);
       assert.equal(listed, MONITORED, 'the host list does not match the monitored nodes');
 
+      // Each card has to say when its own check last ran, and a failed one has to say why:
+      // "offline" alone reads the same whether the host fell over a second ago or the monitor
+      // stopped watching it an hour ago. db-01 is down for the whole demo cycle, so it is the
+      // card that has a reason to show; the others have an age.
+      await page.waitForFunction(
+        () => {
+          const text = (id) => {
+            const tag = document.querySelector(`#diagram .node[data-host="${id}"] .node-tag`);
+            return tag ? tag.textContent.trim() : '';
+          };
+          return (
+            /^failed \d+[smhd] ago$/.test(text('db')) &&
+            /^(checked|failed) \d+[smhd] ago$/.test(text('web'))
+          );
+        },
+        null,
+        { timeout: 15000 },
+      );
+      const failedCard = await page.$eval('#diagram .node[data-host="db"]', (node) => ({
+        tag: node.querySelector('.node-tag').textContent.trim(),
+        sub: node.querySelector('.node-sub').textContent.trim(),
+        title: node.querySelector('title').textContent,
+      }));
+      assert.equal(
+        failedCard.sub,
+        'no route to host (simulated)',
+        `the failed card says ${JSON.stringify(failedCard.sub)} instead of why it failed`,
+      );
+      assert.match(
+        failedCard.title,
+        /192\.168\.1\.30/,
+        'the failed card kept no address once its value line took the reason',
+      );
+      const ages = await page.$$eval('#diagram .node[data-host] .node-tag', (tags) =>
+        tags.map((tag) => tag.textContent.trim()),
+      );
+      assert.ok(
+        ages.some((text) => /^checked \d+[smhd] ago$/.test(text)),
+        `no card says when its last check ran: ${ages.join(', ')}`,
+      );
+
       // A frame this test opened for itself: the page has already consumed one, so this fails only
       // if the stream itself has stopped sending.
       const raw = await page.evaluate(

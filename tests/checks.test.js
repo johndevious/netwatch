@@ -627,6 +627,14 @@ describe('retry and status rules', () => {
       [true, true, false],
     );
     assert.equal(monitor.snapshot().nodes[0].uptime, 66.7);
+    // The card dates its own reading, so the snapshot carries that host's clock and not only the
+    // monitor's: a host whose check has stopped keeps an older time than one still answering.
+    assert.ok(Number.isFinite(runtime.lastCheckAt), 'a host keeps when its own check last ran');
+    assert.equal(
+      monitor.snapshot().nodes[0].lastCheckAt,
+      runtime.lastCheckAt,
+      "the state does not carry the host's own check time",
+    );
   });
 });
 
