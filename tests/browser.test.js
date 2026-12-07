@@ -199,6 +199,17 @@ test(
       assert.equal(bars.bars, 1, `the reload left ${bars.bars} message bars showing, not one`);
       clearOfPage(bars);
 
+      // A rebuild replaces the whole drawing, so it is the other thing that can move a view an
+      // operator has scrolled — and the poll that measures the panel runs either side of it. The
+      // map is panned first, then the host is added under it, and the offset has to survive both.
+      const panned = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        wrap.scrollTop = Math.min(200, wrap.scrollHeight - wrap.clientHeight);
+        wrap.scrollLeft = Math.min(60, wrap.scrollWidth - wrap.clientWidth);
+        return { top: wrap.scrollTop, left: wrap.scrollLeft };
+      });
+      assert.ok(panned.top > 0, 'the drawing fits its panel, so a rebuild cannot be shown to keep a scroll');
+
       // The dialogs are the half of the page only a browser can test: they turn form fields into
       // a request, and what the server made of it comes back as a redraw. This adds a host the way
       // an operator would, and the assertion is on the file the test owns, not on the page saying so.
@@ -215,6 +226,15 @@ test(
         NODES.length + 1,
         { timeout: 15000 },
       );
+      const rebuilt = await page.$eval('.diagram-wrap', (wrap) => ({
+        top: wrap.scrollTop,
+        left: wrap.scrollLeft,
+      }));
+      assert.ok(
+        Math.abs(rebuilt.top - panned.top) <= 1 && Math.abs(rebuilt.left - panned.left) <= 1,
+        `adding a host moved the scrolled diagram from ${panned.top},${panned.left} to ${rebuilt.top},${rebuilt.left}`,
+      );
+
       const drawnAfterAdd = await page.$$eval('#diagram .node-name', (names) =>
         names.map((name) => name.textContent.trim()),
       );
