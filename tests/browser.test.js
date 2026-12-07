@@ -526,6 +526,20 @@ test(
         `the reload drew the zoomed topology at ${reloaded150}px where it was ${zoomed}px`,
       );
 
+      // The steps below run in a shorter window on purpose: at 100% the drawing then still covers the
+      // view, so the scroll range can hold the middle and the check that the card is left on it is
+      // exercised. At a window tall enough for the whole drawing to fit at 100% that check has
+      // nothing to assert, so the loop counts the times it ran and fails if it never did.
+      const windowBefore = page.viewportSize();
+      const tallBox = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
+      await page.setViewportSize({ width: windowBefore.width, height: 600 });
+      await page.waitForFunction(
+        (was) => document.querySelector('.diagram-wrap').clientHeight !== was,
+        tallBox,
+        { timeout: 10000 },
+      );
+      await settledWidth();
+
       // A zoom step keeps the middle of the view on the same part of the map. The view scrolls in
       // pixels, so a drawing that grows from its top-left corner slides the cards being watched out
       // of it: the card nearest the middle of the drawing is put in the middle of the view, and has
@@ -613,8 +627,11 @@ test(
       // and put back as far as the scroll range allows: while the drawing covers the view that keeps
       // the card on the middle, and once the drawing is smaller than the view there is nothing to
       // scroll — the whole map is in view and the clamp lands at 0. Every step is checked for its
-      // size and for that placement, so a step that left the scroll where it was cannot pass.
+      // size and for that placement, so a step that left the scroll where it was cannot pass; every
+      // time the range can reach the middle the card is required to be on it, and the count is
+      // asserted below so a window where that never happens fails instead of passing quietly.
       const clamp = (value, high) => Math.max(0, Math.min(high, value));
+      let centreChecks = 0;
       let fromZoom = 150;
       let was = await offsetFromMiddle(anchor);
       for (const label of ['100%', '75%', '50%']) {
@@ -639,12 +656,14 @@ test(
         // Where the scroll range can reach the middle the card has to be on it; at the drawing's
         // edge the clamp is all a step can do, and the card being in view is what is left to check.
         if (wantX > 0 && wantX < now.roomX) {
+          centreChecks += 1;
           assert.ok(
             Math.abs(now.dx) <= 3,
             `the step to ${label} put ${anchor} ${Math.round(now.dx)}px off the middle of the view across`,
           );
         }
         if (wantY > 0 && wantY < now.roomY) {
+          centreChecks += 1;
           assert.ok(
             Math.abs(now.dy) <= 3,
             `the step to ${label} put ${anchor} ${Math.round(now.dy)}px off the middle of the view down`,
@@ -652,11 +671,21 @@ test(
         }
         was = now;
       }
+      assert.ok(
+        centreChecks > 0,
+        'no step below 150% could reach the middle of the view, so the anchored card was never checked against it',
+      );
 
-      // Back to the size the rest of the checks were written for: they need a drawing with room to
-      // scroll.
+      // Back to the window and the size the rest of the checks were written for: they need a drawing
+      // with room to scroll.
       for (let i = 0; i < 3; i += 1) await page.click('#zoom-in');
       await zoomIs('150%');
+      await page.setViewportSize(windowBefore);
+      await page.waitForFunction(
+        (want) => document.querySelector('.diagram-wrap').clientHeight === want,
+        tallBox,
+        { timeout: 10000 },
+      );
 
       // The zoomed drawing is the one that scrolls, and every frame measures the panel by taking
       // the drawing out of its wrap — which empties the wrap and clamps its offset to the top. An
