@@ -431,6 +431,9 @@ test(
       // wrap — were it read from the drawing's position instead, a panned map would measure a
       // different panel and come back at another size. The height is the side that changes the
       // panel without changing the drawing's own width, so the fit stays where the zoom put it.
+      // Each redraw builds new layers, and holding the current one is what stops a resize that
+      // never rebuilt from passing: its size, cap and scroll would be unchanged for the wrong
+      // reason, and the check would prove nothing.
       const geometry = () =>
         page.evaluate(() => {
           const wrap = document.querySelector('.diagram-wrap');
@@ -447,6 +450,8 @@ test(
       const pannedAt150 = await geometry();
       const viewport = page.viewportSize();
       const resized = async (height, changed) => {
+        const layer = await page.$('#diagram .node-layer');
+        assert.ok(layer, 'the drawing has no node layer to tell a rebuild by');
         await page.setViewportSize({ width: viewport.width, height });
         await page.waitForFunction(
           ({ was, changed }) => {
@@ -456,9 +461,19 @@ test(
           { was: pannedAt150.boxHeight, changed },
           { timeout: 10000 },
         );
-        // The panel is measured on the frame after the reflow, and the drawing is rebuilt from it.
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        return geometry();
+        // The panel is measured on the frame after the reflow, and the drawing is rebuilt from it;
+        // a different node layer is that redraw having happened, not a wait long enough to hope so.
+        await page.waitForFunction(
+          (before) => {
+            const now = document.querySelector('#diagram .node-layer');
+            return Boolean(now) && now !== before;
+          },
+          layer,
+          { timeout: 10000 },
+        );
+        const now = await geometry();
+        await layer.dispose();
+        return now;
       };
       const shorter = await resized(viewport.height - 20, true);
       const back = await resized(viewport.height, false);
