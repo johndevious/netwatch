@@ -542,6 +542,20 @@ function showZoom() {
 
 function zoomTo(value) {
   if (value === zoom) return;
+  // A step keeps the middle of the view on the same part of the map. The view scrolls in pixels, so
+  // without this the drawing grows away from its top-left corner and the cards being watched slide
+  // out of the view. The point under the middle is taken in the drawing's own units before the
+  // resize and put back under the middle afterwards; the wrap clamps whatever the drawing cannot
+  // cover, which is what makes a step at the edge land where it should.
+  const wrap = svg.parentElement;
+  const scale = drawn ? drawn.fit * zoom : 0;
+  const anchor =
+    wrap && scale
+      ? {
+          x: (wrap.scrollLeft + wrap.clientWidth / 2) / scale,
+          y: (wrap.scrollTop + wrap.clientHeight / 2) / scale,
+        }
+      : null;
   zoom = value;
   try {
     sessionStorage.setItem('netwatch-zoom', String(zoom));
@@ -550,6 +564,11 @@ function zoomTo(value) {
   }
   showZoom();
   sizeDrawing();
+  if (anchor) {
+    const next = drawn.fit * zoom;
+    wrap.scrollLeft = Math.round(anchor.x * next - wrap.clientWidth / 2);
+    wrap.scrollTop = Math.round(anchor.y * next - wrap.clientHeight / 2);
+  }
 }
 
 function stepZoom(direction) {

@@ -3,9 +3,10 @@
 // Nothing else here loads the dashboard: tests/dashboard.test.js reads app.js and index.html as
 // text, so a script that compiles and then throws on its first frame is green there. This starts a
 // server on a demo config and loads the page in Chromium — the diagram has to be drawn, a state
-// frame has to arrive over the stream, the zoom pill has to resize the drawing and keep its size
-// across a reload, a host added through the dialog has to be drawn and saved, a muted host has to
-// say so, a version from history has to come back, and nothing may reach the console as an error.
+// frame has to arrive over the stream, the zoom pill has to resize the drawing, keep the middle of
+// the map in view and keep its size across a reload, a card's click has to reach its row in the
+// list, a host added through the dialog has to be drawn and saved, a muted host has to say so, a
+// version from history has to come back, and nothing may reach the console as an error.
 //
 // It runs only when asked, because a browser is not something netwatch installs:
 //
@@ -522,6 +523,78 @@ test(
       assert.ok(
         Math.abs(reloaded150 - zoomed) <= 1,
         `the reload drew the zoomed topology at ${reloaded150}px where it was ${zoomed}px`,
+      );
+
+      // A zoom step keeps the middle of the view on the same part of the map. The view scrolls in
+      // pixels, so a drawing that grows from its top-left corner slides the cards being watched out
+      // of it: the card nearest the middle of the drawing is put in the middle of the view, and has
+      // to stay there through a step in and a step back out.
+      const anchor = await page.evaluate(() => {
+        const wrap = document.querySelector('.diagram-wrap');
+        wrap.scrollLeft = (wrap.scrollWidth - wrap.clientWidth) / 2;
+        wrap.scrollTop = (wrap.scrollHeight - wrap.clientHeight) / 2;
+        const area = wrap.getBoundingClientRect();
+        let best = null;
+        for (const card of document.querySelectorAll('#diagram .node')) {
+          const box = card.getBoundingClientRect();
+          const dx = box.left + box.width / 2 - area.left - wrap.clientWidth / 2;
+          const dy = box.top + box.height / 2 - area.top - wrap.clientHeight / 2;
+          const distance = dx * dx + dy * dy;
+          if (!best || distance < best.distance) {
+            best = { name: card.querySelector('.node-name').textContent.trim(), distance };
+          }
+        }
+        return best && best.name;
+      });
+      assert.ok(anchor, 'the drawing has no card to anchor a zoom on');
+      const offsetFromMiddle = (name) =>
+        page.evaluate((want) => {
+          const wrap = document.querySelector('.diagram-wrap');
+          const card = [...document.querySelectorAll('#diagram .node')].find(
+            (node) => node.querySelector('.node-name').textContent.trim() === want,
+          );
+          const box = card.getBoundingClientRect();
+          const area = wrap.getBoundingClientRect();
+          return {
+            dx: box.left + box.width / 2 - area.left - wrap.clientWidth / 2,
+            dy: box.top + box.height / 2 - area.top - wrap.clientHeight / 2,
+          };
+        }, name);
+      await page.evaluate((name) => {
+        const wrap = document.querySelector('.diagram-wrap');
+        const card = [...document.querySelectorAll('#diagram .node')].find(
+          (node) => node.querySelector('.node-name').textContent.trim() === name,
+        );
+        const box = card.getBoundingClientRect();
+        const area = wrap.getBoundingClientRect();
+        wrap.scrollLeft += box.left + box.width / 2 - area.left - wrap.clientWidth / 2;
+        wrap.scrollTop += box.top + box.height / 2 - area.top - wrap.clientHeight / 2;
+      }, anchor);
+      const middle = await offsetFromMiddle(anchor);
+      assert.ok(
+        Math.abs(middle.dx) <= 1 && Math.abs(middle.dy) <= 1,
+        `${anchor} could not be put in the middle of the view (${Math.round(middle.dx)},${Math.round(middle.dy)})`,
+      );
+
+      const widthBeforeStep = await drawnWidth();
+      await page.click('#zoom-in');
+      await zoomIs('200%');
+      assert.ok(
+        Math.abs((await drawnWidth()) - widthBeforeStep * (200 / 150)) <= 3,
+        'the zoom step did not resize the drawing, so nothing could drift',
+      );
+      const afterIn = await offsetFromMiddle(anchor);
+      assert.ok(
+        Math.abs(afterIn.dx) <= 3 && Math.abs(afterIn.dy) <= 3,
+        `zooming in moved ${anchor} to ${Math.round(afterIn.dx)},${Math.round(afterIn.dy)} from the middle of the view`,
+      );
+
+      await page.click('#zoom-out');
+      await zoomIs('150%');
+      const afterOut = await offsetFromMiddle(anchor);
+      assert.ok(
+        Math.abs(afterOut.dx) <= 3 && Math.abs(afterOut.dy) <= 3,
+        `zooming out moved ${anchor} to ${Math.round(afterOut.dx)},${Math.round(afterOut.dy)} from the middle of the view`,
       );
 
       // The zoomed drawing is the one that scrolls, and every frame measures the panel by taking
