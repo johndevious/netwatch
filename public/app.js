@@ -27,8 +27,6 @@ let lastMessageAt = 0;
 let state = null;
 let editing = null;
 let infraEditing = null;
-let selectedHost = null; // the host a card click or the offline jump last picked
-let firstOfflineId = null;
 
 // The zoom is kept for this tab, so a reload lands on the size the operator picked rather than
 // snapping back. A value the page no longer steps by is ignored, and so is storage that is off.
@@ -967,11 +965,10 @@ function hostRow(host, now) {
 
 // Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows
 // back into order unless the caller is holding one of them (an open editor).
-// How a focused control is found again in the row that replaced the one holding it: by its name
-// when it has one (the editor's fields), otherwise by its first class, which each button in a row
-// has to itself.
+// How a focused control is found again in the row that replaced the one holding it: by its first
+// class, which each control a row keeps across a rebuild has to itself. The inline editors are left
+// out on purpose — their rows keep a constant signature, so a poll never replaces one under a caret.
 function controlSelector(node) {
-  if (node.name) return `[name="${node.name}"]`;
   const cls = String(node.className || '').trim().split(/\s+/)[0];
   return cls ? `.${cls}` : null;
 }
@@ -1040,24 +1037,16 @@ function renderList(wrap, items, store, { signature, build, empty, reorder = tru
   giveBack();
 }
 
-// A card and a row are two views of one host: selecting puts the row in view and the focus on its
-// first control, which is where the host is edited or muted. The id is remembered because the rows
-// are rebuilt as their readings move, so the mark has to be put back on the new one.
+// A card and a row are two views of one host: going to a host puts its row in view and the focus on
+// its first control, where the host is edited or muted. The focus is the selection — the list's
+// render path gives it back to a rebuilt row, and the row is styled by it — so there is no second
+// copy of "which host" to keep in step.
 function selectHost(id) {
-  const wrap = $('hosts');
-  const row = [...wrap.querySelectorAll('[data-id]')].find((el) => el.dataset.id === id);
+  const row = [...$('hosts').querySelectorAll('[data-id]')].find((el) => el.dataset.id === id);
   if (!row) return;
-  selectedHost = id;
-  markSelectedHost();
   row.scrollIntoView({ block: 'nearest' });
   const control = row.querySelector('button, select, input, a[href]');
   if (control) control.focus({ preventScroll: true });
-}
-
-function markSelectedHost() {
-  for (const row of $('hosts').querySelectorAll('[data-id]')) {
-    row.classList.toggle('selected', row.dataset.id === selectedHost);
-  }
 }
 
 function renderHosts(next) {
@@ -1074,15 +1063,12 @@ function renderHosts(next) {
     reorder: !editing,
   });
 
-  markSelectedHost();
-
   $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
 
   // The list is sorted by status, so the first offline host is at the top of it; the jump is how an
   // operator gets there without reading the list. With every host online there is nowhere to go, so
   // the button is not offered at all.
   const firstOffline = hosts.find((host) => host.status === 'offline') || null;
-  firstOfflineId = firstOffline ? firstOffline.id : null;
   const jump = $('first-offline');
   jump.hidden = !firstOffline;
   jump.title = firstOffline
@@ -1431,8 +1417,11 @@ svg.addEventListener('click', (event) => {
   if (card) selectHost(card.getAttribute('data-host'));
 });
 
+// The first offline row is the first offline host: the button's own subject, read from what the
+// list is showing rather than from a second copy of the same order.
 $('first-offline').addEventListener('click', () => {
-  if (firstOfflineId) selectHost(firstOfflineId);
+  const row = $('hosts').querySelector('.host-row.st-offline');
+  if (row) selectHost(row.dataset.id);
 });
 
 // A hand-edited network.json is adopted by the same reload SIGHUP runs; the report says what

@@ -344,16 +344,13 @@ test(
       const selection = () =>
         page.evaluate(() => {
           const list = document.querySelector('#hosts');
-          const rows = [...list.querySelectorAll('[data-id]')];
-          const marked = rows.filter((row) => row.classList.contains('selected'));
-          const row = marked[0] || null;
+          const active = document.activeElement;
+          const row = active && active.closest ? active.closest('[data-id]') : null;
           const box = row && row.getBoundingClientRect();
           const area = list.getBoundingClientRect();
-          const active = document.activeElement;
           return {
-            ids: marked.map((el) => el.dataset.id),
+            id: row ? row.dataset.id : null,
             inView: Boolean(box && box.top >= area.top - 1 && box.bottom <= area.bottom + 1),
-            focused: Boolean(row && active && row.contains(active)),
             first: Boolean(row && row.querySelector('button, select, input, a[href]') === active),
           };
         });
@@ -363,11 +360,10 @@ test(
       await page.$eval('#hosts', (list) => {
         list.scrollTop = list.scrollHeight;
       });
-      await page.click('#diagram .node[data-host="nas"] .card');
+      await page.click('#diagram .node[data-host="nas"]');
       const picked = await selection();
-      assert.deepEqual(picked.ids, ['nas'], `the card selected ${picked.ids.join(', ') || 'no row'}`);
+      assert.equal(picked.id, 'nas', `the card went to ${picked.id || 'no row'}`);
       assert.ok(picked.inView, 'the row a card selected was not scrolled into view');
-      assert.ok(picked.focused, 'the row a card selected did not take the focus');
       assert.ok(picked.first, "the focus went somewhere other than the row's first control");
 
       // A row is rebuilt when a reading changes, which is every poll for a host that answers, so the
@@ -379,8 +375,7 @@ test(
         { timeout: 10000 },
       );
       const rebuiltSelection = await selection();
-      assert.deepEqual(rebuiltSelection.ids, ['nas'], 'the poll dropped the selected row');
-      assert.ok(rebuiltSelection.focused, 'the poll took the focus out of the selected row');
+      assert.equal(rebuiltSelection.id, 'nas', 'the poll dropped the selected row');
       assert.ok(
         rebuiltSelection.first,
         'the rebuilt row did not give the focus back to its first control',
@@ -403,9 +398,9 @@ test(
       );
       await page.click('#first-offline');
       const jumped = await selection();
-      assert.deepEqual(jumped.ids, ['db'], `the jump selected ${jumped.ids.join(', ') || 'no row'}`);
+      assert.equal(jumped.id, 'db', `the jump went to ${jumped.id || 'no row'}`);
       assert.ok(
-        jumped.inView && jumped.focused && jumped.first,
+        jumped.inView && jumped.first,
         'the jump did not land on the offline row itself',
       );
 

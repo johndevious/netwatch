@@ -764,14 +764,15 @@ dialog.confirm::backdrop {
   border-color: var(--line);
 }
 
-/* The row a card click (or the offline jump) landed on, kept until another is picked. */
-.host-row.selected {
+/* The row a card click (or the offline jump) landed on. The focus is the selection — it is what
+   the page puts there and what a rebuilt row is given back — so the row is styled by it rather
+   than by a class that would say "selected" long after the focus moved on. The controls are only
+   shown on hover, so a row that has the focus has to reveal them too. */
+.host-row:focus-within {
   background: #0e2530;
   border-color: #2f6d8a;
 }
 
-/* A row's controls are revealed on hover, so a row that has the focus has to reveal them too: a
-   card's click puts the focus on the first control, which would otherwise be focused invisibly. */
 .host-row:focus-within .host-edit,
 .host-row:focus-within .host-mute,
 .host-row:focus-within .host-remove {
