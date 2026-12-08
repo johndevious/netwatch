@@ -359,6 +359,11 @@ jobs:
       # one, so it moves here — after the tag it names answered that question — and is then asked
       # it too, because a host's plain `docker pull` follows the pointer and nothing above has
       # looked at it. A failed check therefore leaves latest exactly where it was.
+      #
+      # Answering is not enough. While 1.1.9 was published and pullable, latest answered 200 and
+      # still carried 1.1.8's images, so `docker pull …:latest` gave the release before it — a
+      # pointer that answers and a pointer that names this tag are different states. So the
+      # pointer is compared with the tag's own manifests here, not merely asked to answer.
       - name: Point latest at the tested tag, and check it pulls
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -379,40 +384,126 @@ jobs:
               return 1
             fi
             token=$(node -p 'JSON.parse(require("fs").readFileSync("/tmp/ghcr-latest-token.json", "utf8")).token')
-            manifest_status=$(curl -sS -o /tmp/ghcr-latest.json -w '%{http_code}' \
-              -H "Authorization: Bearer ${token}" \
-              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-              "https://ghcr.io/v2/${repo}/manifests/latest")
-            if [ "$manifest_status" != 200 ]; then
-              reason="latest answered HTTP ${manifest_status} to an anonymous pull"
-              return 1
-            fi
+            # Both indexes are read, because a pointer that answers is not a pointer that names
+            # this tag: while 1.1.9 was published, latest answered 200 and still carried the
+            # images of 1.1.8, and only the manifests behind the two names tell those apart.
+            for name in latest "${GITHUB_REF_NAME#v}"; do
+              manifest_status=$(curl -sS -o "/tmp/ghcr-${name}.json" -w '%{http_code}' \
+                -H "Authorization: Bearer ${token}" \
+                -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+                "https://ghcr.io/v2/${repo}/manifests/${name}")
+              if [ "$manifest_status" != 200 ]; then
+                reason="${name} answered HTTP ${manifest_status} to an anonymous pull"
+                return 1
+              fi
+            done
             # A missing architecture is a reason to retry rather than an annotation, so an index
             # that is still being completed does not leave an error on a run that passes.
+            #
+            # The per-platform digests are what a host gets, so they are what is compared: an index
+            # can be rebuilt with other annotations and a new digest of its own while carrying the
+            # very same builds, and comparing the indexes' digests would fail a correct release.
             reason=$(node -e '
-              const { manifests = [] } = JSON.parse(
-                require("fs").readFileSync("/tmp/ghcr-latest.json", "utf8"),
-              );
-              const archs = manifests.map((m) => m?.platform?.architecture).filter(Boolean);
+              const { readFileSync } = require("node:fs");
+              const byArch = (file) => {
+                const { manifests = [] } = JSON.parse(readFileSync(file, "utf8"));
+                const found = {};
+                for (const { digest, platform } of manifests) {
+                  if (digest && platform?.os === "linux" && platform?.architecture) {
+                    found[platform.architecture] = digest;
+                  }
+                }
+                return found;
+              };
+              const name = process.argv[1];
+              const latest = byArch("/tmp/ghcr-latest.json");
+              const tag = byArch(`/tmp/ghcr-${name}.json`);
               for (const arch of ["amd64", "arm64"]) {
-                if (!archs.includes(arch)) {
-                  console.log(`${process.argv[1]} has no ${arch} image (found ${archs.join(", ") || "none"})`);
+                if (!latest[arch]) {
+                  console.log(`latest has no ${arch} image (found ${Object.keys(latest).join(", ") || "none"})`);
                   process.exit(0);
                 }
               }
-            ' "${image}:latest")
+              // The first twelve hex of a digest tell two apart, and a pair of whole ones bury the
+              // only thing the line has to say: that they are not the same image.
+              const short = (digest) => `${String(digest).slice(0, 19)}…`;
+              const wrong = ["amd64", "arm64"].filter((arch) => latest[arch] !== tag[arch]);
+              if (wrong.length) {
+                const say = (found) => wrong.map((arch) => `${arch} ${short(found[arch])}`).join(", ");
+                console.log(`latest carries ${say(latest)}, but ${process.argv[2]} has ${say(tag)}`);
+              }
+            ' "${GITHUB_REF_NAME#v}" "${image}:${GITHUB_REF_NAME#v}")
             [ -z "$reason" ]
           }
           attempt=1
           tries=5
           while ! verify; do
             if [ "$attempt" -ge "$tries" ]; then
-              echo "::error::${image}:latest did not answer an anonymous pull after ${tries} attempts: ${reason}"
+              echo "::error::${image}:latest is not ${image}:${GITHUB_REF_NAME#v} after ${tries} attempts: ${reason}"
               cat /tmp/ghcr-latest.json || true
               exit 1
             fi
-            echo "latest is not answerable yet (${reason}); attempt ${attempt} of ${tries}, retrying in 3s"
+            echo "latest does not name this tag yet (${reason}); attempt ${attempt} of ${tries}, retrying in 3s"
             attempt=$((attempt + 1))
             sleep 3
           done
-          echo "${image}:latest points at ${GITHUB_REF_NAME#v} and pulls without credentials, for amd64 and arm64"
+          echo "${image}:latest carries the same amd64 and arm64 images as ${image}:${GITHUB_REF_NAME#v}, and pulls without credentials"
+      # A release is two halves: the image, above, and the entry that names it. 1.1.9 went out with
+      # the image published and pullable while releases/latest still named 1.1.8, so every
+      # `--latest` install fetched the older tag and nothing failed. The entry is made by hand once
+      # the image is up — which is the safer order, since an entry naming an image that is not there
+      # breaks a host's pull, while an image waiting on its entry is simply not announced — so it is
+      # asserted last, and a tag whose entry is missing stays red.
+      - name: releases/latest names this tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          auth="Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}"
+          accept='Accept: application/vnd.github+json'
+          # The entry for this tag: a missing one cannot be superseded by a later release, and a
+          # draft or a prerelease is never what latest returns, so each is named as what it is.
+          status=$(curl -sS -o /tmp/release.json -w '%{http_code}' \
+            -H "$auth" -H "$accept" "${api}/releases/tags/${GITHUB_REF_NAME}")
+          if [ "$status" = 404 ]; then
+            echo "::error::there is no release for ${GITHUB_REF_NAME}, so no install can find it — create it (gh release create ${GITHUB_REF_NAME} --title ${GITHUB_REF_NAME#v}) and re-run this job"
+            exit 1
+          fi
+          if [ "$status" != 200 ]; then
+            echo "::error::${api}/releases/tags/${GITHUB_REF_NAME} answered HTTP ${status}"
+            exit 1
+          fi
+          state=$(node -p 'const r = JSON.parse(require("fs").readFileSync("/tmp/release.json", "utf8")); r.draft ? "a draft" : r.prerelease ? "a prerelease" : "published"')
+          if [ "$state" != published ]; then
+            echo "::error::the release for ${GITHUB_REF_NAME} is ${state}, which releases/latest never returns — publish it and re-run this job"
+            exit 1
+          fi
+          # releases/latest is the endpoint --latest reads, so it has to name this tag — unless a tag
+          # cut after this one has claimed it, since re-running an old tag must not fail on a pointer
+          # that is right where it belongs. Asked once: the entry is made by hand, so a wrong answer
+          # is a state to correct and re-run, and a retry would only delay the same red.
+          status=$(curl -sS -o /tmp/release-latest.json -w '%{http_code}' \
+            -H "$auth" -H "$accept" "${api}/releases/latest")
+          if [ "$status" != 200 ]; then
+            echo "::error::releases/latest answered HTTP ${status}"
+            exit 1
+          fi
+          complaint=$(node -e '
+            const { readFileSync } = require("node:fs");
+            const latest = JSON.parse(readFileSync("/tmp/release-latest.json", "utf8")).tag_name;
+            const tag = process.argv[1];
+            if (latest === tag) process.exit(0);
+            const parse = (name) => String(name).replace(/^v/, "").split(".").map(Number);
+            const [theirs, ours] = [parse(latest), parse(tag)];
+            const order = theirs[0] - ours[0] || theirs[1] - ours[1] || theirs[2] - ours[2];
+            if (order > 0) {
+              console.error(`releases/latest names ${latest}, which was cut after ${tag}: leaving it there`);
+              process.exit(0);
+            }
+            console.log(`releases/latest names ${latest}, not ${tag}`);
+          ' "$GITHUB_REF_NAME")
+          if [ -n "$complaint" ]; then
+            echo "::error::${complaint} — if that release was published just now, re-run this job"
+            exit 1
+          fi
+          echo "releases/latest names ${GITHUB_REF_NAME}, and that release is published"

@@ -139,8 +139,10 @@ test('a tag publishes one build, and the checks run on that build', () => {
   );
 
   // Moving the pointer is also where the pointer gets asked the same question, since nothing
-  // above has looked at `latest` itself.
-  const latestStep = workflow.slice(latest);
+  // above has looked at `latest` itself. The step ends where the release entry is asserted, so a
+  // later step cannot satisfy any of this.
+  const releaseAssertion = workflow.indexOf('releases/latest names this tag');
+  const latestStep = workflow.slice(latest, releaseAssertion < 0 ? undefined : releaseAssertion);
   assert.match(
     latestStep,
     /imagetools create --tag "\$image:latest"/,
@@ -148,7 +150,7 @@ test('a tag publishes one build, and the checks run on that build', () => {
   );
   assert.match(
     latestStep,
-    /manifests\/latest/,
+    /manifests\/\$\{name\}/,
     'the step that moves latest asks the registry about latest, anonymously',
   );
   assert.match(
@@ -178,6 +180,51 @@ test('a tag publishes one build, and the checks run on that build', () => {
     /--tag "\$image:latest"/,
     'latest is created after the checks, not pushed with the build',
   );
+});
+
+// A release is two halves — the tag's images and the GitHub release entry that names it — and both
+// can be missing while the other looks finished. 1.1.9 shipped with its image published and pullable
+// while `releases/latest` still named 1.1.8, so every `--latest` install fetched the release before
+// it; later, `latest` answered 200 while still carrying 1.1.8's images. Each is asserted by the tag
+// run now, and this holds both assertions in the workflow.
+test('a tag run asserts both halves of a release', () => {
+  const workflow = read('.github/workflows/test.yml');
+  const pointerAt = workflow.indexOf('Point latest at the tested tag');
+  const releaseAt = workflow.indexOf('releases/latest names this tag');
+  assert.ok(pointerAt >= 0, 'the workflow no longer moves latest');
+  assert.ok(
+    releaseAt > pointerAt,
+    'the release entry is asserted after the image and the pointer: an entry naming an image that ' +
+      'is not there breaks a pull, while an image waiting on its entry is only unannounced',
+  );
+
+  const pointer = workflow.slice(pointerAt, releaseAt);
+  assert.match(
+    pointer,
+    /for name in latest "\$\{GITHUB_REF_NAME#v\}"/,
+    'the step that moves latest also reads the version tag it should be carrying',
+  );
+  assert.match(
+    pointer,
+    /latest\[arch\] !== tag\[arch\]/,
+    'and compares the images behind the two names, not just whether an answer came back: latest ' +
+      'answered 200 while it still carried the previous release',
+  );
+
+  const release = workflow.slice(releaseAt);
+  assert.match(
+    release,
+    /if: startsWith\(github\.ref, 'refs\/tags\/v'\)/,
+    'the release entry is asserted on a tag only: a branch push has no release that could name it',
+  );
+  assert.match(
+    release,
+    /\/releases\/tags\/\$\{GITHUB_REF_NAME\}/,
+    'the tag has a release entry of its own, rather than only some release being newest',
+  );
+  assert.match(release, /\/releases\/latest/, 'and releases/latest, which is the endpoint --latest reads');
+  assert.match(release, /draft \? "a draft"/, 'a draft is named as such, since latest never returns one');
+  assert.match(release, /prerelease \? "a prerelease"/, 'and so is a prerelease');
 });
 
 test('the other images the Docker section names are releases of that same one', () => {
