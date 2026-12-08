@@ -14,9 +14,13 @@ const { test } = require('node:test');
 const ROOT = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 
-// The repository the README tells people to clone is the one a release tag is cut from.
+// The repository the README tells people to clone is the one a release tag is cut from. Both forms
+// of clone URL count: the README used the SSH one while the repository was private, and a clone
+// line is the only place it names the repository.
 function repository(readme) {
-  const match = readme.match(/git@github\.com:([\w.-]+)\/([\w.-]+)\.git/);
+  const match =
+    readme.match(/git@github\.com:([\w.-]+)\/([\w.-]+)\.git/) ||
+    readme.match(/https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[\s"'`]|$)/);
   assert.ok(match, 'the README names the repository to clone');
   return `${match[1]}/${match[2]}`;
 }
