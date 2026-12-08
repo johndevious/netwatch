@@ -244,6 +244,17 @@ SRC=$here
 [ "$(id -u)" -eq 0 ] || die "needs root: sudo ./install.sh"
 [ -d /run/systemd/system ] || die "systemd is not running on this host"
 
+# The unit execs /usr/bin/node and ProtectHome keeps it out of home directories, so a node
+# installed elsewhere (a tarball, /usr/local) is linked in rather than assumed to be on the
+# service's PATH. This comes before the download below, because node is what fetches it.
+if [ ! -x "$NODE" ]; then
+  found=$(command -v node) || die "no node on PATH — Netwatch needs Node 22 or newer"
+  ln -sfn "$found" "$NODE"
+  say "linked $found to $NODE"
+fi
+version=$("$NODE" -p 'process.versions.node')
+[ "${version%%.*}" -ge 22 ] || die "$NODE is $version; Netwatch needs Node 22 or newer"
+
 # A script on its own has no checkout beside it, which is the case a release install is for: the
 # tarball is fetched and unpacked, and everything below runs against that copy exactly as it runs
 # against a checkout. The download comes after the node check because node is what fetches it.
@@ -295,17 +306,6 @@ if [ "$mode" = release ] && [ -z "$force" ] && [ -f "$UNIT_FILE" ] && [ -f "$APP
   fi
   exit 0
 fi
-
-# The unit execs /usr/bin/node and ProtectHome keeps it out of home directories, so a node
-# installed elsewhere (a tarball, /usr/local) is linked in rather than assumed to be on the
-# service's PATH.
-if [ ! -x "$NODE" ]; then
-  found=$(command -v node) || die "no node on PATH — Netwatch needs Node 22 or newer"
-  ln -sfn "$found" "$NODE"
-  say "linked $found to $NODE"
-fi
-version=$("$NODE" -p 'process.versions.node')
-[ "${version%%.*}" -ge 22 ] || die "$NODE is $version; Netwatch needs Node 22 or newer"
 
 say "checking $SRC/network.json"
 # This is the template that gets installed, not a config anything is serving yet: it is copied
