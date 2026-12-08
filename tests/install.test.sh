@@ -53,7 +53,7 @@ export STUB=$H/stub
 PASS=0
 FAIL=0
 # A run that stops early has still printed nothing wrong, so the checks themselves are counted. A
-# full run makes 140 of them, or 144 as root, where the four ownership checks also run; anything
+# full run makes 143 of them, or 147 as root, where the four ownership checks also run; anything
 # under this floor means whole sections never ran.
 MIN_CHECKS=130
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$*"; }
@@ -604,6 +604,25 @@ has "P asks for the tag again" "$out" "--release needs a tag"
 out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" --nonsense 2>&1)
 is "P an unknown option is refused" "$?" 1
 has "P names the option" "$out" "unknown option: --nonsense"
+
+# ---------------------------------------------------------------- R: a node that is not there yet
+
+# install.sh links a node that lives outside /usr/bin into the path the unit execs, and it has to
+# do that before it runs node to read the version out of the source: a host that keeps node
+# anywhere else died at that read with `/usr/bin/node: No such file or directory` instead of
+# installing. The stub PATH is the whole of what install.sh can see, so a node at the front of it
+# is the only node this run can find.
+reset_stub
+rm -rf /srv/nw-node "$UNIT" /etc/default/netwatch "$H/relocated" "$H/bin-node"
+mkdir -p "$H/relocated" "$H/bin-node"
+ln -sfn "$NODE" "$H/bin-node/node"
+out=$(PATH="$H/bin-node:$H/bin-noping" NODE="$H/relocated/node" \
+  APP_DIR=/srv/nw-node SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8098 \
+  bash "$REPO/install.sh" 2>&1)
+rc=$?
+is "R a node the unit cannot exec yet exits" "$rc" 0
+has "R links that node where the unit looks" "$out" "linked $H/bin-node/node to $H/relocated/node"
+is "R reads the version through the link" "$(cat /srv/nw-node/VERSION 2>/dev/null)" "$VERSION"
 
 # ---------------------------------------------------------------- N: what the unit is allowed
 
