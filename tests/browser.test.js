@@ -538,6 +538,75 @@ test(
       assert.equal(spaced.id, 'web', `Space on a card went to ${spaced.id || 'no row'}`);
       assert.ok(spaced.first, "Space on a card did not land on the row's first control");
 
+      // The edge is the ring, and it is drawn for a keyboard user: a script focus is not one, so the
+      // card is reached with Tab, the way the keyboard reaches it.
+      let tabbed = null;
+      for (let i = 0; i < 60 && !tabbed; i += 1) {
+        await page.keyboard.press('Tab');
+        tabbed = await page.evaluate(() => {
+          const active = document.activeElement;
+          return active && active.matches('#diagram .node[data-host]')
+            ? active.getAttribute('data-host')
+            : null;
+        });
+      }
+      assert.ok(tabbed, 'Tab never reached a card in the drawing');
+      // The card's own edge and the group's outline in whatever mode is running, with the colour the
+      // mode gives a highlighted thing so the outline can be told apart from one of ours.
+      const cardRing = () =>
+        page.evaluate((host) => {
+          const node = document.querySelector(`#diagram .node[data-host="${host}"]`);
+          const card = getComputedStyle(node.querySelector('.card'));
+          const group = getComputedStyle(node);
+          const probe = document.createElement('span');
+          probe.style.color = 'Highlight';
+          document.body.append(probe);
+          const highlight = getComputedStyle(probe).color;
+          probe.remove();
+          return {
+            stroke: card.stroke,
+            width: Number.parseFloat(card.strokeWidth),
+            outline: group.outlineStyle,
+            offset: Number.parseFloat(group.outlineOffset),
+            colour: group.outlineColor,
+            highlight,
+          };
+        }, tabbed);
+      // The edge eases into the accent, so it is read once that has run.
+      await page.waitForTimeout(300);
+      const own = await cardRing();
+      assert.equal(
+        own.stroke,
+        'rgb(45, 212, 191)',
+        `the card Tab reached (${tabbed}) has a ${own.stroke} edge, not the accent`,
+      );
+      assert.equal(own.width, 2, `the card Tab reached (${tabbed}) has a ${own.width}px wide edge`);
+      assert.equal(
+        own.outline,
+        'none',
+        "the mode's outline is drawn in the page's own colours too, over the card's edge ring",
+      );
+
+      // A mode that forces every card's edge to the same system colour leaves the edge saying nothing
+      // about the focus, so the ring is an outline there instead: the system highlight colour, held
+      // off the edge the mode already draws.
+      await page.emulateMedia({ forcedColors: 'active' });
+      try {
+        const forced = await cardRing();
+        assert.equal(forced.outline, 'solid', 'a focused card has no outline in a forced colour mode');
+        assert.ok(
+          forced.width > 0 && forced.offset > 0,
+          `the forced colour outline is ${forced.width}px wide and ${forced.offset}px off the card`,
+        );
+        assert.equal(
+          forced.colour,
+          forced.highlight,
+          `the forced colour outline is ${forced.colour}, not the system highlight colour`,
+        );
+      } finally {
+        await page.emulateMedia({ forcedColors: 'none' });
+      }
+
       // The first offline host is the one the count is about, so the jump has to reach it without
       // reading the list, and it is only offered while there is one.
       await page.waitForFunction(
