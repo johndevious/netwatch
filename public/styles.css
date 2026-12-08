@@ -659,7 +659,8 @@ dialog.confirm::backdrop {
   }
 }
 
-/* Only a monitored card is a way into the list; the WAN and switches are not clickable. */
+/* Only a monitored card is a way into the list: a node without a check — the WAN cloud, a switch that
+   only carries the diagram — has no row to reach, so only a card with a row gets the pointer. */
 .node[data-host] {
   cursor: pointer;
 }

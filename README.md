@@ -191,6 +191,10 @@ The rest of the tree comes from the same dialog: **+ Host** opens it on a host a
 
 Removing a node opens a dialog: with nothing attached it is a plain removal, and with children it asks whether to **keep children** (they move up to the removed node's parent) or **remove all** of them with it. The server answers a removal that would orphan children with a 409 rather than guessing.
 
+## Keyboard
+
+Every monitored host is a button in the drawing: Tab moves through the cards in the order they are drawn, and Enter or Space on one selects that host's row in the list below, exactly as a click does. A node without a check — the WAN cloud, a switch that only carries the diagram — has no row to go to and stays out of the tab order. The focused card wears a ring on its own edge instead of the browser's outline, and keeps it across a redraw, because the focus is handed to the card for the same host rather than dropped on the page. In a forced colour mode, where every card's edge is flattened to one system colour, the ring is a system `Highlight` outline held just off the card instead.
+
 ## Alerts
 
 Set a webhook URL and netwatch POSTs a small JSON body whenever a host goes offline or comes back:
