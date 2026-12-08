@@ -25,7 +25,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { startServer } = require('./harness');
+const { startServer, launchChromium } = require('./harness');
 
 const ROOT = path.join(__dirname, '..');
 const DOCS = path.join(ROOT, 'docs');
@@ -177,10 +177,7 @@ async function main() {
   const server = await startServer({ prefix: 'netwatch-figures-', config: demoConfig() });
   let browser;
   try {
-    browser = await playwright.chromium.launch({
-      // Chromium's sandbox refuses to start as root, which is how a runner often runs.
-      args: process.getuid?.() === 0 ? ['--no-sandbox'] : [],
-    });
+    browser = await launchChromium(playwright);
     const shots = [];
     for (const figure of FIGURES) shots.push(await shoot(browser, server, figure));
     // Every figure is in hand, so the checkout may change now — both of them, together.

@@ -21,7 +21,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { test } = require('node:test');
 
-const { startServer } = require('./harness');
+const { startServer, launchChromium } = require('./harness');
 
 const REQUESTED = process.env.NETWATCH_BROWSER === 'required';
 
@@ -133,10 +133,7 @@ test(
     // started running and hold the runner open until the job's timeout.
     let browser;
     try {
-      browser = await playwright.chromium.launch({
-        // Chromium's own sandbox refuses to start as root, which is how a container often runs.
-        args: process.getuid?.() === 0 ? ['--no-sandbox'] : [],
-      });
+      browser = await launchChromium(playwright);
       const page = await browser.newPage();
       // A page that throws after load is the failure a text-only check cannot see, so both kinds
       // of console noise are collected: messages the page logs as errors, and uncaught exceptions.

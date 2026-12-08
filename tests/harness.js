@@ -4,10 +4,12 @@
 // one, tests/screenshots.js shoots the figures from one. It lives here because the two copies
 // drifted — one pinned MODE and the other did not, and MODE outranks the config file, so a shell
 // with MODE=live exported had the figures shot while every address in network.json was really
-// probed. There is one copy now, and it pins MODE.
+// probed. There is one copy now, and it pins MODE. The browser they load it in starts here too, for
+// the same reason: the sandbox rule is one rule.
 //
 // This is the shipped server run as a child process on a free port: neither check adds anything to
-// the project it starts.
+// the project it starts. Playwright is passed to the launcher rather than required here, so plain
+// `npm test`, which never installs it, can still load this file.
 
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -115,4 +117,42 @@ async function startServer({ prefix, config }) {
   }
 }
 
-module.exports = { startServer };
+// Chromium's own sandbox refuses to start as root, and in a container that forbids user namespaces it
+// refuses to start at all. Whether it can run is only visible by trying, so the launch is tried with
+// it rather than guessed at from the uid — and a browser that cannot start it fails the check that
+// asked: a runner whose sandbox broke is one to fix, not one to pass without a sandbox. A machine that
+// cannot sandbox at all says so with NETWATCH_BROWSER_SANDBOX=fallback, and even then the sandbox is
+// tried first, so only a browser that cannot run with it runs without it. Both browser-side checks
+// start their browser here, so neither can carry a different rule.
+const SANDBOX_FALLBACK = process.env.NETWATCH_BROWSER_SANDBOX === 'fallback';
+
+async function launchChromium(playwright) {
+  const launch = async (args) => {
+    const attempt = await playwright.chromium.launch({ args });
+    try {
+      // A browser that cannot start its renderer can still complete the launch and die on its
+      // first page, so one attempt is the launch and one page together.
+      const probe = await attempt.newPage();
+      await probe.goto('about:blank');
+      await probe.close();
+    } catch (error) {
+      await attempt.close().catch(() => {});
+      throw error;
+    }
+    return attempt;
+  };
+  try {
+    return await launch([]);
+  } catch (error) {
+    if (!SANDBOX_FALLBACK) throw error;
+    // Playwright's first line says only that the launch ended; the browser's own reason is in the
+    // log under it, and if the retry succeeds this is the only record of why the sandbox was
+    // dropped. So the whole message is printed, once.
+    console.log(
+      `chromium did not start with its sandbox; retrying it without one\n${error.message}`,
+    );
+    return launch(['--no-sandbox']);
+  }
+}
+
+module.exports = { startServer, launchChromium };
