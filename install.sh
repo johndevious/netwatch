@@ -294,6 +294,22 @@ done
 cd -- "$SRC"
 netwatch_version=$("$NODE" -p 'require("./package.json").version')
 
+# --release names a tag, but what installs is whatever the archive holds: a stale mirror, or an
+# archive rolled by hand for a host with no way out, can hold a version the tag does not name, and
+# that host is the one where nobody notices. This comes before the skip below, because "that
+# version is already installed" would otherwise be the only thing said about it.
+tag_version=${release_tag#v}
+if [ -n "$release_tag" ] && [ "$tag_version" != "$netwatch_version" ]; then
+  case "$tag_version" in
+    # A tag that does not look like a version — a moving `stable`, say — names none to compare.
+    [0-9]*.[0-9]*)
+      printf 'install: warning: %s names netwatch %s, but %s holds %s — the archive decides what installs, so check it is the build cut at that tag\n' \
+        "$release_tag" "$tag_version" "${NETWATCH_TARBALL:-$DOWNLOAD_BASE/refs/tags/$release_tag}" \
+        "$netwatch_version" >&2
+      ;;
+  esac
+fi
+
 # A release install asks for a version, so a host that already has it has nothing to fetch and
 # nothing to restart. A checkout does not: its code can be newer than the version still in its
 # package.json, so re-running it from a directory always installs what is in that directory.

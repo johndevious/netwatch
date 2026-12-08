@@ -53,9 +53,9 @@ export STUB=$H/stub
 PASS=0
 FAIL=0
 # A run that stops early has still printed nothing wrong, so the checks themselves are counted. A
-# full run makes 143 of them, or 147 as root, where the four ownership checks also run; anything
+# full run makes 147 of them, or 151 as root, where the four ownership checks also run; anything
 # under this floor means whole sections never ran.
-MIN_CHECKS=130
+MIN_CHECKS=134
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$*"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$*"; }
 is() { if [ "$2" = "$3" ]; then ok "$1 = $3"; else bad "$1: expected [$3] got [$2]"; fi; }
@@ -527,6 +527,10 @@ out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-rel SERVICE_USER=monitor SERVICE_GROU
 rc=$?
 is "P a release install exits" "$rc" 0
 has "P downloads the tag the tag list named" "$out" "downloading http://127.0.0.1:$http_port/tar.gz/refs/tags/v9.9.9"
+# The archive is that tag's own, so the version inside it is the one the tag names and there is
+# nothing to warn about. The ping warning this run does print is the harness's missing ping, which
+# is why this looks for the tag warning rather than for any warning.
+hasnt "P stays quiet when the archive holds the version the tag names" "$out" "v9.9.9 names netwatch"
 is "P installs the version in the archive" "$(cat /srv/nw-rel/VERSION 2>/dev/null)" 9.9.9
 is "P restarts the service once" "$(grep -c restart "$STUB/restarts")" 1
 
@@ -578,6 +582,19 @@ out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-flat SERVICE_USER=monitor SERVICE_GRO
 rc=$?
 is "P installs from an archive with the files at its root" "$rc" 0
 is "P takes its version from that archive" "$(cat /srv/nw-flat/VERSION 2>/dev/null)" "$VERSION"
+# That archive is this checkout's, so its version is $VERSION while the tag names 9.9.9: the tag is
+# not what installed, and on a host with no way out the banner alone would never say so.
+has "P warns when the archive is not the version the tag names" "$out" \
+  "v9.9.9 names netwatch 9.9.9, but $H/http/flat.tgz holds $VERSION"
+
+# A mirror's moving tag names no version for the archive to disagree with, so every install from it
+# stays quiet rather than warning each time about a difference that is not one.
+rm -rf /srv/nw-tag
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-tag SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8095 \
+  NETWATCH_TARBALL=$H/http/flat.tgz bash "$REPO/install.sh" --release vstable 2>&1)
+rc=$?
+is "P installs from a tag that names no version" "$rc" 0
+hasnt "P stays quiet when the tag names no version" "$out" "names netwatch"
 
 unset NETWATCH_DOWNLOAD_BASE NETWATCH_API
 stop_http
