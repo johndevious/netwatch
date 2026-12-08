@@ -636,10 +636,27 @@ dialog.confirm::backdrop {
 }
 
 /* A keyboard user has to see which card Enter will open, and the ring is the only thing that says
-   so, so the focused card takes the accent colour and keeps the weight. */
+   so, so the focused card takes the accent colour and keeps the weight. The card is a button, so
+   the browser draws its own ring around the card's box as well, a rectangle a few pixels out from
+   the rounded edge; two rings with a gap between them read as one blurred outline, so the card's
+   own edge is the ring. */
 .node:focus-visible .card {
   stroke: #2dd4bf;
   stroke-width: 2;
+}
+
+.node:focus-visible {
+  outline: none;
+}
+
+/* A forced colour mode spends no accent on the card: every card's edge is forced to the same system
+   colour, so the edge alone would no longer say which card has the focus. The ring comes back as an
+   outline in the system highlight colour, held just off the card so it is not read as the edge. */
+@media (forced-colors: active) {
+  .node:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
 }
 
 /* Only a monitored card is a way into the list; the WAN and switches are not clickable. */
