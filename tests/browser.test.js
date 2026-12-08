@@ -517,6 +517,27 @@ test(
         'the rebuilt row did not give the focus back to its first control',
       );
 
+      // The drawing is not a mouse-only picture: a card takes the focus and Enter opens the row a
+      // click would have opened.
+      await page.focus('#diagram .node[data-host="cam"]');
+      const focusedCard = await page.evaluate(() => {
+        const active = document.activeElement;
+        return active ? active.getAttribute('data-host') : null;
+      });
+      assert.equal(focusedCard, 'cam', 'a card in the drawing cannot be reached with the keyboard');
+      await page.keyboard.press('Enter');
+      const typed = await selection();
+      assert.equal(typed.id, 'cam', `Enter on a card went to ${typed.id || 'no row'}`);
+      assert.ok(typed.first, "Enter on a card did not land on the row's first control");
+
+      // Space is the other key a button answers to. The card has to act on it rather than let the
+      // panel scroll, so the row that changes is the one the card is for.
+      await page.focus('#diagram .node[data-host="web"]');
+      await page.keyboard.press('Space');
+      const spaced = await selection();
+      assert.equal(spaced.id, 'web', `Space on a card went to ${spaced.id || 'no row'}`);
+      assert.ok(spaced.first, "Space on a card did not land on the row's first control");
+
       // The first offline host is the one the count is about, so the jump has to reach it without
       // reading the list, and it is only offered while there is one.
       await page.waitForFunction(

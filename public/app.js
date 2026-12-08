@@ -352,9 +352,13 @@ function buildCard(node, pos) {
   const group = el('g', { class: 'node', transform: `translate(${pos.x} ${pos.y})` });
 
   // A monitored card is the drawing's copy of a row in the list, so it can be clicked to reach that
-  // row; the title is what says so on hover. The WAN cloud and the switches have no row to go to.
+  // row; the title is what says so on hover. It is a button for the keyboard too, because a drawing
+  // that can only be clicked is one the keyboard cannot use. The WAN cloud and the switches have no
+  // row to go to, so they stay pictures.
   if (node.monitored) {
     group.setAttribute('data-host', node.id);
+    group.setAttribute('role', 'button');
+    group.setAttribute('tabindex', '0');
     const label = el('title');
     // The address is here as well as in the value line, which a failed card spends on its reason.
     label.textContent = node.address
@@ -1606,12 +1610,19 @@ $('stale-retry').addEventListener('click', async () => {
   button.textContent = 'Retry';
 });
 
-// A monitored card is the drawing's copy of a row in the list, so clicking one selects that row. The
-// WAN and the switches have no row, so they stay pictures of the topology.
-svg.addEventListener('click', (event) => {
+// A monitored card is the drawing's copy of a row in the list, so activating one selects that row:
+// with a click, or with Enter or Space once the card has the focus. The WAN and the switches have no
+// row, so they stay pictures of the topology.
+function openCard(event) {
+  if (event.type === 'keydown') {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault(); // Space would otherwise scroll the panel.
+  }
   const card = event.target.closest('[data-host]');
   if (card) selectHost(card.getAttribute('data-host'));
-});
+}
+svg.addEventListener('click', openCard);
+svg.addEventListener('keydown', openCard);
 
 // The first offline row is the first offline host: the button's own subject, read from what the
 // list is showing rather than from a second copy of the same order.

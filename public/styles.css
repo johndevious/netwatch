@@ -635,6 +635,13 @@ dialog.confirm::backdrop {
   stroke: #3a5566;
 }
 
+/* A keyboard user has to see which card Enter will open, and the ring is the only thing that says
+   so, so the focused card takes the accent colour and keeps the weight. */
+.node:focus-visible .card {
+  stroke: #2dd4bf;
+  stroke-width: 2;
+}
+
 /* Only a monitored card is a way into the list; the WAN and switches are not clickable. */
 .node[data-host] {
   cursor: pointer;
