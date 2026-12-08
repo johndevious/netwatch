@@ -199,10 +199,22 @@ test('a tag run asserts both halves of a release', () => {
   );
 
   const pointer = workflow.slice(pointerAt, releaseAt);
+  assert.ok(
+    pointer.indexOf('/releases/latest') < pointer.indexOf('imagetools create'),
+    'the pointer is moved only after the newest release is read: a job re-run for an older tag ' +
+      'must not take latest back to it, and comparing the pointer with that tag cannot catch it, ' +
+      'because the two agreeing says nothing about which is newer',
+  );
+  assert.match(
+    pointer,
+    /\/releases\/tags\/\$\{GITHUB_REF_NAME\}/,
+    "the step that may move latest reads the tag's own release: a tag still waiting on its entry " +
+      'moves the pointer, and one whose release exists and is not what releases/latest names does not',
+  );
   assert.match(
     pointer,
     /for name in latest "\$\{GITHUB_REF_NAME#v\}"/,
-    'the step that moves latest also reads the version tag it should be carrying',
+    'and reads the images behind the version tag it should be carrying',
   );
   assert.match(
     pointer,

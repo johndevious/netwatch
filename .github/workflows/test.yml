@@ -370,6 +370,38 @@ jobs:
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           repo="${image#ghcr.io/}"
+          # The pointer carries whatever releases/latest names — the endpoint --latest installs —
+          # so it moves only when nothing else owns that name. Re-running 1.1.9's image job once
+          # 1.1.10 is out would otherwise point every plain `docker pull` at the older release,
+          # and the comparison below cannot catch that, because it asserts that the pointer and
+          # this tag agree rather than which of the two is newer. A tag with no release of its own
+          # is on its way to being that release and moves the pointer; a draft or a prerelease is
+          # not what releases/latest names, so it leaves it where it is.
+          mine=$(curl -sS -o /tmp/release-tag.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}")
+          newest=$(curl -sS -o /tmp/release-newest.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest")
+          claimed=$(node -e '
+            const { readFileSync } = require("node:fs");
+            // A repository with no releases answers 404, and an answer that cannot be read is
+            // left to the release step below rather than failing a pullable image.
+            const named = (file, status) => {
+              try {
+                return status === "200" ? JSON.parse(readFileSync(file, "utf8")).tag_name || "" : "";
+              } catch {
+                return "";
+              }
+            };
+            const [tag, mine, latest] = process.argv.slice(1);
+            const newest = named("/tmp/release-newest.json", latest);
+            if (newest !== tag && named("/tmp/release-tag.json", mine)) console.log(newest);
+          ' "$GITHUB_REF_NAME" "$mine" "$newest")
+          if [ -n "$claimed" ]; then
+            echo "${claimed} is the newest release, so ${image}:latest stays on it rather than moving to ${GITHUB_REF_NAME}"
+            exit 0
+          fi
           docker buildx imagetools create --tag "$image:latest" "$image:${GITHUB_REF_NAME#v}"
           # A pointer answers 404 for a moment after it is created, and latest has already moved by
           # the time this runs: one transient answer must not fail a release whose image is
