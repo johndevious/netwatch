@@ -441,6 +441,12 @@ function sizeDrawing() {
 }
 
 function buildDiagram(next, box) {
+  // A rebuild removes every card, the one the keyboard was on among them, and the focus falls back
+  // to the page: a keyboard user who resized the window, or whose topology changed under them, has
+  // lost their place. The card for the same host is given the focus back at the end, the way a
+  // rebuilt row is given it back by id.
+  const active = document.activeElement;
+  const heldHost = active && svg.contains(active) ? active.getAttribute('data-host') : null;
   // A rebuild lays the cards out again, and the panel may give the drawing another size with them: a
   // point the last zoom step held can fall somewhere else on the new drawing, or off it. The next
   // step anchors on what is in front of the operator rather than on the drawing this one replaced.
@@ -541,6 +547,15 @@ function buildDiagram(next, box) {
     const group = buildCard(node, pos);
     nodeLayer.appendChild(group);
     cards.set(node.id, group);
+  }
+
+  // Without preventScroll the card is scrolled into view, and the wrap writes that offset to
+  // sessionStorage: a redraw would move the map, and the move would outlive a reload. A host that is
+  // gone from the drawing has no card to take the focus, and nothing better to do with it than leave
+  // it where the removal put it.
+  if (heldHost) {
+    const again = cards.get(heldHost);
+    if (again) again.focus({ preventScroll: true });
   }
 }
 

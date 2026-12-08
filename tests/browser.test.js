@@ -607,6 +607,38 @@ test(
         await page.emulateMedia({ forcedColors: 'none' });
       }
 
+      // A resize redraws the drawing, and the redraw replaces every card; the focus has to land on the
+      // card for the same host rather than fall back to the page, or a keyboard user who resizes the
+      // window has lost their place and the ring with it.
+      const ringCard = `#diagram .node[data-host="${tabbed}"]`;
+      const redrawn = (before) =>
+        page.waitForFunction(
+          ({ sel, was }) => {
+            const card = document.querySelector(sel);
+            return card && card !== was;
+          },
+          { sel: ringCard, was: before },
+          { timeout: 15000 },
+        );
+      await page.focus(ringCard);
+      const windowBox = page.viewportSize();
+      const cardBefore = await page.$(ringCard);
+      await page.setViewportSize({ width: windowBox.width - 80, height: windowBox.height });
+      await redrawn(cardBefore);
+      assert.equal(
+        await page.evaluate(() => {
+          const active = document.activeElement;
+          return active ? active.getAttribute('data-host') : null;
+        }),
+        tabbed,
+        'the redraw dropped the focus the keyboard was holding',
+      );
+      // Putting the window back redraws again, and the steps below measure a drawing that has to have
+      // finished replacing itself.
+      const cardResized = await page.$(ringCard);
+      await page.setViewportSize(windowBox);
+      await redrawn(cardResized);
+
       // The first offline host is the one the count is about, so the jump has to reach it without
       // reading the list, and it is only offered while there is one.
       await page.waitForFunction(
