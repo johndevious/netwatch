@@ -146,6 +146,28 @@ test(
       });
       page.on('pageerror', (error) => errors.push(`${error.name}: ${error.message}`));
 
+      // A resize, or a host added, is picked up on the page's next frame, which lays the drawing out
+      // again by replacing its layers. Sampling the layer element to see that happen loses the race:
+      // if the frame lands between the sample and the wait, the sample is already the new layer, and
+      // no later rebuild ever replaces it — so the wait runs out its timeout on a page that is
+      // correct. The page notes the panel height its last rebuild was laid out against instead; a
+      // wait forgets that note before the action, then waits for the height the action was for to be
+      // noted. Installed before the document, because the test reloads.
+      await page.addInitScript(() => {
+        window.__rebuild = null;
+        new MutationObserver((records) => {
+          if (records.some((record) => record.target.id === 'diagram')) {
+            window.__rebuild = document.querySelector('.diagram-wrap').clientHeight;
+          }
+        }).observe(document, { childList: true, subtree: true });
+      });
+      const forgetRebuild = () =>
+        page.evaluate(() => {
+          window.__rebuild = null;
+        });
+      const rebuiltAt = (height) =>
+        page.waitForFunction((want) => window.__rebuild === want, height, { timeout: 10000 });
+
       await page.goto(`${server.base}/`, { waitUntil: 'load' });
 
       // The diagram is built from the state, so the cards appear when the page's own /api/state
@@ -886,25 +908,12 @@ test(
       // with room to scroll.
       for (let i = 0; i < 3; i += 1) await page.click('#zoom-in');
       await zoomIs('150%');
+      await forgetRebuild();
       await page.setViewportSize(windowBefore);
-      await page.waitForFunction(
-        (want) => document.querySelector('.diagram-wrap').clientHeight === want,
-        tallBox,
-        { timeout: 10000 },
-      );
       // The panel is measured on a frame and the drawing rebuilt from it; the edge check below
-      // measures cards in that drawing, so it has to wait for the rebuild rather than run against
-      // the one the 600px window left behind.
-      const tallLayer = await page.$('#diagram .node-layer');
-      await page.waitForFunction(
-        (before) => {
-          const now = document.querySelector('#diagram .node-layer');
-          return Boolean(now) && now !== before;
-        },
-        tallLayer,
-        { timeout: 10000 },
-      );
-      await tallLayer.dispose();
+      // measures cards in that drawing, so it waits for the rebuild rather than running against the
+      // one the 600px window left behind.
+      await rebuiltAt(tallBox);
 
       // A step taken at the map's edge has no room to hold the middle: a card near a corner is closer
       // to the drawing's edge than half a view on at least one axis, so it cannot be centred and the
@@ -1053,8 +1062,7 @@ test(
       const pannedAt150 = await geometry();
       const viewport = page.viewportSize();
       const resized = async (height, changed) => {
-        const layer = await page.$('#diagram .node-layer');
-        assert.ok(layer, 'the drawing has no node layer to tell a rebuild by');
+        await forgetRebuild();
         await page.setViewportSize({ width: viewport.width, height });
         await page.waitForFunction(
           ({ was, changed }) => {
@@ -1064,19 +1072,10 @@ test(
           { was: pannedAt150.boxHeight, changed },
           { timeout: 10000 },
         );
-        // The panel is measured on the frame after the reflow, and the drawing is rebuilt from it;
-        // a different node layer is that redraw having happened, not a wait long enough to hope so.
-        await page.waitForFunction(
-          (before) => {
-            const now = document.querySelector('#diagram .node-layer');
-            return Boolean(now) && now !== before;
-          },
-          layer,
-          { timeout: 10000 },
-        );
-        const now = await geometry();
-        await layer.dispose();
-        return now;
+        // The panel is measured on the frame after the reflow, and the drawing is rebuilt from it.
+        const panel = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
+        await rebuiltAt(panel);
+        return geometry();
       };
       const shorter = await resized(viewport.height - 20, true);
       assert.ok(
@@ -1128,26 +1127,17 @@ test(
       // the reset below.
       const wideBefore = page.viewportSize();
       const panelBefore = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
-      // The panel's size is measured after the reflow and the drawing is rebuilt from it. A new node
-      // layer is that redraw having happened; a width that happened to hold still can be the old
-      // drawing, and the old drawing is not scaled by the wider window at all.
-      const wideLayer = await page.$('#diagram .node-layer');
-      assert.ok(wideLayer, 'the drawing has no node layer to tell a rebuild by');
+      // The panel's size is measured after the reflow and the drawing is rebuilt from it; a width that
+      // happened to hold still can be the old drawing, and the old drawing is not scaled by the wider
+      // window at all.
+      await forgetRebuild();
       await page.setViewportSize({ width: 1920, height: 1000 });
       await page.waitForFunction(
         (was) => document.querySelector('.diagram-wrap').clientHeight !== was,
         panelBefore,
         { timeout: 10000 },
       );
-      await page.waitForFunction(
-        (before) => {
-          const now = document.querySelector('#diagram .node-layer');
-          return Boolean(now) && now !== before;
-        },
-        wideLayer,
-        { timeout: 10000 },
-      );
-      await wideLayer.dispose();
+      await rebuiltAt(await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight));
       await settledWidth();
 
       await page.click('#zoom-in');
@@ -1188,8 +1178,8 @@ test(
         added += 1;
         const rows = await page.$$eval('#hosts .host-row', (counted) => counted.length);
         const nodes = await page.$$eval('#diagram .node-name', (counted) => counted.length);
-        const layer = await page.$('#diagram .node-layer');
-        assert.ok(layer, 'the drawing has no node layer to tell a rebuild by');
+        const panel = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
+        await forgetRebuild();
         await page.click('#add-host');
         await page.waitForSelector('#add-dialog[open]', { timeout: 10000 });
         await page.fill('#add-form input[name="name"]', `zoom-${added}`);
@@ -1206,15 +1196,7 @@ test(
           nodes + 1,
           { timeout: 15000 },
         );
-        await page.waitForFunction(
-          (before) => {
-            const now = document.querySelector('#diagram .node-layer');
-            return Boolean(now) && now !== before;
-          },
-          layer,
-          { timeout: 10000 },
-        );
-        await layer.dispose();
+        await rebuiltAt(panel);
         await page.waitForTimeout(250);
       }
       const rebuiltDrawing = await page.evaluate(() => {
