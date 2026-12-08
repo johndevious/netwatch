@@ -123,10 +123,11 @@ async function startServer({ prefix, config }) {
 // asked: a runner whose sandbox broke is one to fix, not one to pass without a sandbox. A machine that
 // cannot sandbox at all says so with NETWATCH_BROWSER_SANDBOX=fallback, and even then the sandbox is
 // tried first, so only a browser that cannot run with it runs without it. Both browser-side checks
-// start their browser here, so neither can carry a different rule.
-const SANDBOX_FALLBACK = process.env.NETWATCH_BROWSER_SANDBOX === 'fallback';
+// start their browser here, so neither can carry a different rule. The switch is read at launch, not
+// once at load, so tests/harness.test.js can drive both branches in one process.
 
 async function launchChromium(playwright) {
+  const fallback = process.env.NETWATCH_BROWSER_SANDBOX === 'fallback';
   const launch = async (args) => {
     const attempt = await playwright.chromium.launch({ args });
     try {
@@ -144,7 +145,7 @@ async function launchChromium(playwright) {
   try {
     return await launch([]);
   } catch (error) {
-    if (!SANDBOX_FALLBACK) throw error;
+    if (!fallback) throw error;
     // Playwright's first line says only that the launch ended; the browser's own reason is in the
     // log under it, and if the retry succeeds this is the only record of why the sandbox was
     // dropped. So the whole message is printed, once.
