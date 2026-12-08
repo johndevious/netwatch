@@ -3,12 +3,19 @@
 # Installs Netwatch as a systemd service: the app under /opt/netwatch, a `netwatch` system
 # user, and netwatch.service enabled to start at boot.
 #
-#   sudo ./install.sh              install or upgrade, reporting the version it replaced
-#   sudo ./install.sh --uninstall  remove everything it installed
+#   sudo ./install.sh                    install or upgrade from this checkout
+#   sudo ./install.sh --latest           install the newest release, downloading it here
+#   sudo ./install.sh --release v1.1.9   install that release, downloading it here
+#   sudo ./install.sh --uninstall        remove everything it installed
 #
 # Re-running upgrades the code and restarts the service. An existing network.json and journal
 # are left in place, so an upgrade never resets a monitor that is already configured; both are
 # removed by --uninstall, so copy them first if they matter.
+#
+# A release install fetches the tag's source tarball from GitHub, so the host needs no checkout and
+# no git — running this script on its own is the case it exists for, and the newest release is what
+# it installs then. A host that already has the version --release/--latest names is left alone
+# unless --force is given.
 #
 # APP_DIR, UNIT_FILE, ENV_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden,
 # for packaging and for tests.
@@ -28,14 +35,25 @@ die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-Usage: sudo ./install.sh [--uninstall | --help]
+Usage: sudo ./install.sh [--latest | --release TAG | --force | --uninstall | --help]
 
 Installs Netwatch as a systemd service, or upgrades the one that is already here. Re-running
 keeps network.json, the journal and the service settings file.
 
+With no option the code comes from the directory this script is in, which is what a checkout
+has; a script on its own has none, so it downloads the newest release instead.
+
+  --latest     download and install the newest release, or the newest tag when the repository
+               publishes no releases
+  --release    download that tag instead, with or without the v: --release v1.1.9
+  --force      install even when that version is the one already here
   --uninstall  stop and disable the service, and remove the unit, the app directory (including
                network.json and the journal), the settings file and the account this script
                created; an account that does not look like it is reported and left alone
+
+NETWATCH_TARBALL points at a release archive on disk or at a URL, for a host with no way out to
+github.com; NETWATCH_DOWNLOAD_BASE and NETWATCH_API are where the tarball and the tag come from,
+which is a mirror or a fork rather than github.com.
 
 APP_DIR, UNIT_FILE, ENV_FILE, SERVICE_USER, SERVICE_GROUP, PORT and NODE can be overridden for
 packaging, and to point --uninstall at a non-default install.
@@ -123,26 +141,160 @@ uninstall() {
   exit 0
 }
 
-case "${1:-}" in
-  '') ;;
-  --help | -h)
-    usage
-    exit 0
-    ;;
-  --uninstall) uninstall ;;
-  *) die "unknown option: $1 — try --help" ;;
-  ["$1"]*) die "install.sh takes no arguments; try --help" ;;
-esac
+# The two places a release is fetched from: the tag's source tarball, and the API that says which
+# tag to install. A mirror, a proxy or a fork sets both — neither is derived from the other.
+DOWNLOAD_BASE=${NETWATCH_DOWNLOAD_BASE:-https://codeload.github.com/johndevious/netwatch/tar.gz}
+API_BASE=${NETWATCH_API:-https://api.github.com/repos/johndevious/netwatch}
+
+# The tag --latest installs: the newest release, and the tag list itself only for a repository
+# that publishes no releases — asking for a release there answers 404, which is not "there is
+# nothing newer". A release is preferred, so a tag cut after the last release is not what this
+# returns; --release names that one.
+latest_tag() {
+  NETWATCH_API=$API_BASE "$NODE" -e '
+    const base = process.env.NETWATCH_API;
+    const headers = { "user-agent": "netwatch-install" };
+    const ask = async (where) => {
+      const url = `${base}/${where}`;
+      const res = await fetch(url, { headers });
+      if (!res.ok) throw new Error(`${url} — status ${res.status}`);
+      return res.json();
+    };
+    ask("releases/latest")
+      .then((release) => release.tag_name)
+      .catch(() => ask("tags?per_page=1").then((tags) => (tags[0] || {}).name))
+      .then((tag) => {
+        if (!tag) throw new Error(`no tag at ${base}`);
+        process.stdout.write(String(tag));
+      })
+      .catch((error) => {
+        process.stderr.write(`install: ${error.message}\n`);
+        process.exit(1);
+      });
+  '
+}
+
+# One archive, either the one the operator already has or the tag's source tarball. A tarball on
+# disk is copied, since the unpack and the install are the same steps either way.
+download_release() {
+  local into=$1 tag=$2 url
+  if [ -n "${NETWATCH_TARBALL:-}" ]; then
+    say "using $NETWATCH_TARBALL"
+    case "$NETWATCH_TARBALL" in
+      *://*) url=$NETWATCH_TARBALL ;;
+      *)
+        cp -- "$NETWATCH_TARBALL" "$into" || die "cannot read $NETWATCH_TARBALL"
+        return 0
+        ;;
+    esac
+  else
+    url=$DOWNLOAD_BASE/refs/tags/$tag
+    say "downloading $url"
+  fi
+  "$NODE" -e '
+    const fs = require("node:fs");
+    const [url, into] = process.argv.slice(1);
+    const headers = { "user-agent": "netwatch-install" };
+    fetch(url, { redirect: "follow", headers })
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`status ${res.status}`))))
+      .then((body) => fs.writeFileSync(into, Buffer.from(body)))
+      .catch((error) => {
+        process.stderr.write(`install: ${url} — ${error.message}\n`);
+        process.exit(1);
+      });
+  ' "$url" "$into" || die "could not fetch $url"
+}
+
+mode=checkout
+release_tag=
+force=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --help | -h)
+      usage
+      exit 0
+      ;;
+    --uninstall) uninstall ;;
+    --latest)
+      [ "$mode" = release ] && die "pick one of --latest and --release"
+      mode=release
+      shift
+      ;;
+    --release)
+      [ -n "${2:-}" ] || die "--release needs a tag, e.g. --release v1.1.9"
+      case "$2" in -*) die "--release needs a tag, e.g. --release v1.1.9" ;; esac
+      [ "$mode" = release ] && die "pick one of --latest and --release"
+      mode=release
+      # 1.1.9 and v1.1.9 are the same tag, and GitHub publishes it with the v.
+      release_tag=v${2#v}
+      shift 2
+      ;;
+    --force)
+      force=1
+      shift
+      ;;
+    *) die "unknown option: $1 — try --help" ;;
+  esac
+done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-SRC=$PWD
+here=$PWD
+SRC=$here
 
 [ "$(id -u)" -eq 0 ] || die "needs root: sudo ./install.sh"
 [ -d /run/systemd/system ] || die "systemd is not running on this host"
 
+# A script on its own has no checkout beside it, which is the case a release install is for: the
+# tarball is fetched and unpacked, and everything below runs against that copy exactly as it runs
+# against a checkout. The download comes after the node check because node is what fetches it.
+workdir=
+trap '[ -n "$workdir" ] && rm -rf -- "$workdir"' EXIT
+if [ "$mode" = release ] || [ ! -e "$here/server.js" ]; then
+  mode=release
+  command -v tar >/dev/null 2>&1 || die "tar is needed to unpack a release"
+  workdir=$(mktemp -d)
+  if [ -z "$release_tag" ] && [ -z "${NETWATCH_TARBALL:-}" ]; then
+    say "asking $API_BASE which release is newest"
+    release_tag=$(latest_tag) || die "could not ask for the newest release — pass --release <tag>"
+  fi
+  download_release "$workdir/release.tar.gz" "$release_tag"
+  tar -xzf "$workdir/release.tar.gz" -C "$workdir" || die "could not unpack the release archive"
+  # GitHub's tarball is one directory named after the tag; an archive made by hand may hold the
+  # files at its root, which is the same source one level up.
+  SRC=
+  if [ -e "$workdir/server.js" ]; then
+    SRC=$workdir
+  else
+    for candidate in "$workdir"/*/; do
+      [ -d "$candidate" ] && SRC=${candidate%/}
+      break
+    done
+  fi
+  [ -n "$SRC" ] || die "the release archive held no directory"
+  say "installing from $SRC"
+fi
+
 for file in server.js package.json network.json netwatch.service lib public; do
-  [ -e "$SRC/$file" ] || die "$file is missing from $SRC — run this from a checkout"
+  [ -e "$SRC/$file" ] || die "$file is missing from $SRC"
 done
+
+# Everything below reads the source as the working directory — the config check and the ping probe
+# run `node server.js` from it — so the release copy is entered the same way a checkout is.
+cd -- "$SRC"
+netwatch_version=$("$NODE" -p 'require("./package.json").version')
+
+# A release install asks for a version, so a host that already has it has nothing to fetch and
+# nothing to restart. A checkout does not: its code can be newer than the version still in its
+# package.json, so re-running it from a directory always installs what is in that directory.
+if [ "$mode" = release ] && [ -z "$force" ] && [ -f "$UNIT_FILE" ] && [ -f "$APP_DIR/VERSION" ] \
+  && id -u "$SERVICE_USER" >/dev/null 2>&1 \
+  && [ "$(cat "$APP_DIR/VERSION")" = "$netwatch_version" ]; then
+  say "netwatch $netwatch_version is already installed in $APP_DIR — nothing to do"
+  if ! systemctl is-active --quiet netwatch.service 2>/dev/null; then
+    printf 'install: the service is not running — systemctl start netwatch.service, or --force to install again\n' >&2
+  fi
+  exit 0
+fi
 
 # The unit execs /usr/bin/node and ProtectHome keeps it out of home directories, so a node
 # installed elsewhere (a tarball, /usr/local) is linked in rather than assumed to be on the
@@ -185,7 +337,6 @@ install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$SRC"/public/* "$APP_DIR
 
 # The version that was installed, where a host can find it without a working service: the unit's
 # ExecStart, a dead process or a stopped unit all still have this file to read.
-netwatch_version=$("$NODE" -p 'require("./package.json").version')
 version_tmp=$(mktemp)
 printf '%s\n' "$netwatch_version" > "$version_tmp"
 install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0644 "$version_tmp" "$APP_DIR/VERSION"

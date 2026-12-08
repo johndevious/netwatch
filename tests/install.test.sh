@@ -53,9 +53,9 @@ export STUB=$H/stub
 PASS=0
 FAIL=0
 # A run that stops early has still printed nothing wrong, so the checks themselves are counted. A
-# full run makes 111 of them, or 115 as root, where the four ownership checks also run; anything
+# full run makes 140 of them, or 144 as root, where the four ownership checks also run; anything
 # under this floor means whole sections never ran.
-MIN_CHECKS=100
+MIN_CHECKS=130
 ok() { PASS=$((PASS + 1)); printf 'PASS %s\n' "$*"; }
 bad() { FAIL=$((FAIL + 1)); printf 'FAIL %s\n' "$*"; }
 is() { if [ "$2" = "$3" ]; then ok "$1 = $3"; else bad "$1: expected [$3] got [$2]"; fi; }
@@ -456,6 +456,154 @@ out=$(PATH="$H/bin-ping" APP_DIR=/srv/nw-up SERVICE_USER=monitor SERVICE_GROUP=m
   bash "$copy_ok/install.sh" 2>&1)
 is "K downgrade exits" "$?" 0
 has "K warns when the checkout is older than what runs" "$out" "was running 2.0.0"
+
+# ---------------------------------------------------------------- P: a release, downloaded
+
+# A host with no checkout runs the script it downloaded, so that script fetches the release
+# itself. Both fetches go over a loopback socket here — this namespace has no other network —
+# through the same two URLs a mirror or a fork points elsewhere.
+release_src=$H/release/netwatch-v9.9.9
+mkdir -p "$release_src" "$H/http/tar.gz/refs/tags"
+cp -a "$copy_ok/." "$release_src/"
+rm -rf "$release_src/.git"
+"$NODE" -e '
+  const file = process.argv[1];
+  const pkg = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+  pkg.version = "9.9.9";
+  require("node:fs").writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+' "$release_src/package.json"
+tar -czf "$H/http/tar.gz/refs/tags/v9.9.9" -C "$H/release" netwatch-v9.9.9
+
+http_port=${HTTP_PORT:-8919}
+http_pid=
+stop_http() { [ -n "$http_pid" ] && kill "$http_pid" 2>/dev/null; http_pid=; }
+trap 'stop_server; stop_http' EXIT
+start_http() {
+  "$NODE" -e '
+    const http = require("node:http");
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const [dir, port] = process.argv.slice(1);
+    http
+      .createServer((req, res) => {
+        const where = decodeURIComponent(req.url.split("?")[0]);
+        const send = (status, body) => {
+          res.writeHead(status, { "content-type": "application/octet-stream" });
+          res.end(body);
+        };
+        // This repository publishes tags without releases, which is the case the fallback is for.
+        if (where === "/api/tags") {
+          send(200, JSON.stringify([{ name: "v9.9.9" }]));
+          return;
+        }
+        const file = path.join(dir, where);
+        if (!file.startsWith(dir) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+          send(404, "not found");
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        fs.createReadStream(file).pipe(res);
+      })
+      .listen(Number(port), "127.0.0.1");
+  ' "$1" "$2" > /dev/null 2>&1 &
+  http_pid=$!
+  for _ in $(seq 1 50); do
+    if "$NODE" -e 'fetch(process.argv[1]).then(() => process.exit(0)).catch(() => process.exit(1))' \
+      "http://127.0.0.1:$2/" 2>/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+reset_stub
+stop_http
+start_http "$H/http" "$http_port" || bad "P no loopback server for the release fetch"
+export NETWATCH_DOWNLOAD_BASE="http://127.0.0.1:$http_port/tar.gz"
+export NETWATCH_API="http://127.0.0.1:$http_port/api"
+rm -rf /srv/nw-rel "$UNIT" /etc/default/netwatch
+
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-rel SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8093 \
+  bash "$REPO/install.sh" --latest 2>&1)
+rc=$?
+is "P a release install exits" "$rc" 0
+has "P downloads the tag the tag list named" "$out" "downloading http://127.0.0.1:$http_port/tar.gz/refs/tags/v9.9.9"
+is "P installs the version in the archive" "$(cat /srv/nw-rel/VERSION 2>/dev/null)" 9.9.9
+is "P restarts the service once" "$(grep -c restart "$STUB/restarts")" 1
+
+# The same request twice is a no-op: nothing is fetched over what it would fetch again, and the
+# service is not restarted to install the code it is already running.
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-rel SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8093 \
+  bash "$REPO/install.sh" --latest 2>&1)
+rc=$?
+is "P a second release install exits" "$rc" 0
+has "P says there is nothing to do" "$out" "already installed in /srv/nw-rel"
+is "P leaves the service alone" "$(grep -c restart "$STUB/restarts")" 1
+
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-rel SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8093 \
+  bash "$REPO/install.sh" --latest --force 2>&1)
+rc=$?
+is "P --force installs it again" "$rc" 0
+has "P reports the version it reinstalled" "$out" "version  9.9.9"
+is "P restarts the service for --force" "$(grep -c restart "$STUB/restarts")" 2
+
+# A tag that is not there has to say which URL answered what, because a proxy and a firewall
+# both look like "nothing was installed".
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-rel SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8093 \
+  bash "$REPO/install.sh" --release v0.0.0 2>&1)
+rc=$?
+is "P a release that is not there fails" "$([ "$rc" -ne 0 ] && echo yes)" yes
+has "P names the URL" "$out" "refs/tags/v0.0.0"
+has "P says what it answered" "$out" "status 404"
+
+# The script on its own, with no checkout beside it, is the case this exists for: it installs the
+# newest release without being told anything, and an archive already on disk stands in for the
+# fetch when there is no way out to github.com.
+alone=$H/alone
+rm -rf "$alone" /srv/nw-alone
+mkdir -p "$alone"
+cp "$REPO/install.sh" "$alone/install.sh"
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-alone SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8094 \
+  NETWATCH_TARBALL=$H/http/tar.gz/refs/tags/v9.9.9 bash "$alone/install.sh" 2>&1)
+rc=$?
+is "P a script on its own installs a release" "$rc" 0
+has "P says which archive it used" "$out" "using $H/http/tar.gz/refs/tags/v9.9.9"
+is "P installs from that archive" "$(cat /srv/nw-alone/VERSION 2>/dev/null)" 9.9.9
+
+# An archive made with tar rather than by GitHub has the files at its root, which is the shape an
+# operator air-gapping a host will produce.
+tar -czf "$H/http/flat.tgz" -C "$copy_ok" --exclude=.git .
+rm -rf /srv/nw-flat
+out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-flat SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8097 \
+  NETWATCH_TARBALL=$H/http/flat.tgz bash "$REPO/install.sh" --release v9.9.9 2>&1)
+rc=$?
+is "P installs from an archive with the files at its root" "$rc" 0
+is "P takes its version from that archive" "$(cat /srv/nw-flat/VERSION 2>/dev/null)" "$VERSION"
+
+unset NETWATCH_DOWNLOAD_BASE NETWATCH_API
+stop_http
+
+help=$(PATH="$H/bin-noping" bash "$REPO/install.sh" --help 2>&1)
+is "P help documents --latest" "$( [[ $help == *--latest* ]] && echo yes )" yes
+is "P help documents --release" "$( [[ $help == *--release* ]] && echo yes )" yes
+is "P help documents --force" "$( [[ $help == *--force* ]] && echo yes )" yes
+
+out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" --release 2>&1)
+is "P --release without a tag is refused" "$?" 1
+has "P asks for the tag" "$out" "--release needs a tag"
+
+# The two ways a request can name a release twice: asking for the newest and a specific tag, and a
+# tag that is really the next option on the line.
+out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" --latest --release v1.1.9 2>&1)
+is "P --latest with --release is refused" "$?" 1
+has "P says to pick one" "$out" "pick one of --latest and --release"
+
+out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" --release --force 2>&1)
+is "P a tag that starts with a dash is refused" "$?" 1
+has "P asks for the tag again" "$out" "--release needs a tag"
+
+out=$(PATH="$H/bin-noping" bash "$REPO/install.sh" --nonsense 2>&1)
+is "P an unknown option is refused" "$?" 1
+has "P names the option" "$out" "unknown option: --nonsense"
 
 # ---------------------------------------------------------------- N: what the unit is allowed
 
