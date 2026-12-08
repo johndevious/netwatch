@@ -155,9 +155,14 @@ test(
       // noted. Installed before the document, because the test reloads.
       await page.addInitScript(() => {
         window.__rebuild = null;
+        window.__frames = 0;
         new MutationObserver((records) => {
-          if (records.some((record) => record.target.id === 'diagram')) {
-            window.__rebuild = document.querySelector('.diagram-wrap').clientHeight;
+          for (const record of records) {
+            if (record.target.id === 'diagram') {
+              window.__rebuild = document.querySelector('.diagram-wrap').clientHeight;
+            } else if (record.target.id === 'updated') {
+              window.__frames += 1;
+            }
           }
         }).observe(document, { childList: true, subtree: true });
       });
@@ -167,6 +172,31 @@ test(
         });
       const rebuiltAt = (height) =>
         page.waitForFunction((want) => window.__rebuild === want, height, { timeout: 10000 });
+      // Every frame rewrites the page's clock, so a frame is waited for by watching that text be
+      // replaced rather than by sleeping for an interval long enough to hold one. The count is taken
+      // first and only grows, so a frame that lands before the wait is set up is not missed.
+      const nextFrame = async () => {
+        const before = await page.evaluate(() => window.__frames);
+        await page.waitForFunction((was) => window.__frames > was, before, { timeout: 10000 });
+      };
+      // The resize the sites below share: the panel takes the window's size at once, and the drawing is
+      // laid out for it on the page's next frame. The panel height is checked against the one it had
+      // before — different for a new size, the same for one the window is returning to — and the
+      // rebuild is then waited for at the height the panel has now, so whatever reads the drawing next
+      // reads the one this window gave it rather than the one it replaced.
+      const resizedTo = async (size, was, { changed = true } = {}) => {
+        await forgetRebuild();
+        await page.setViewportSize(size);
+        await page.waitForFunction(
+          ({ was, changed }) => {
+            const now = document.querySelector('.diagram-wrap').clientHeight;
+            return changed ? now !== was : now === was;
+          },
+          { was, changed },
+          { timeout: 10000 },
+        );
+        await rebuiltAt(await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight));
+      };
 
       await page.goto(`${server.base}/`, { waitUntil: 'load' });
 
@@ -594,8 +624,16 @@ test(
             highlight,
           };
         }, tabbed);
-      // The edge eases into the accent, so it is read once that has run.
-      await page.waitForTimeout(300);
+      // The edge eases into the accent over 0.2s, so the ring is read once it has landed there rather
+      // than after a guess at how long the ease takes; a ring that never gets there fails here.
+      await page.waitForFunction(
+        (host) => {
+          const node = document.querySelector(`#diagram .node[data-host="${host}"]`);
+          return getComputedStyle(node.querySelector('.card')).stroke === 'rgb(45, 212, 191)';
+        },
+        tabbed,
+        { timeout: 10000 },
+      );
       const own = await cardRing();
       assert.equal(
         own.stroke,
@@ -695,25 +733,14 @@ test(
           label,
           { timeout: 10000 },
         );
-      // A stream frame can rebuild the drawing after the first paint, so a size is compared only
-      // once it has held still for two reads.
-      const settledWidth = async () => {
-        let width = await drawnWidth();
-        for (let i = 0; i < 40; i += 1) {
-          await page.waitForTimeout(100);
-          const again = await drawnWidth();
-          if (again === width) break;
-          width = again;
-        }
-        return width;
-      };
       // The panel is measured from a finished page with the drawing out of its wrap, so a reload has
-      // to land on the size the page was already drawing.
+      // to land on the size the page was already drawing. The cards are drawn by the same build that
+      // sizes the drawing, so a width read once they are there is the built one, not a later guess.
       const reloadWidth = async (label) => {
         await page.reload({ waitUntil: 'load' });
         await page.waitForSelector('#diagram .node-name', { timeout: 15000 });
         assert.equal(await zoomLabel(), label, `the reload did not land on ${label}`);
-        return settledWidth();
+        return drawnWidth();
       };
 
       assert.equal(
@@ -721,7 +748,7 @@ test(
         '100%',
         'the pill does not start at the size the panel gives the drawing',
       );
-      const at100 = await settledWidth();
+      const at100 = await drawnWidth();
       assert.ok(at100 > 0, 'the drawing never got a size to zoom');
 
       await page.click('#zoom-in');
@@ -747,7 +774,7 @@ test(
       // And the size picked still applies over a reload, at that same size.
       await page.click('#zoom-in');
       await zoomIs('150%');
-      const zoomed = await settledWidth();
+      const zoomed = await drawnWidth();
       const reloaded150 = await reloadWidth('150%');
       assert.ok(
         Math.abs(reloaded150 - zoomed) <= 1,
@@ -760,13 +787,7 @@ test(
       // nothing to assert, so the loop counts the times it ran and fails if it never did.
       const windowBefore = page.viewportSize();
       const tallBox = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
-      await page.setViewportSize({ width: windowBefore.width, height: 600 });
-      await page.waitForFunction(
-        (was) => document.querySelector('.diagram-wrap').clientHeight !== was,
-        tallBox,
-        { timeout: 10000 },
-      );
-      await settledWidth();
+      await resizedTo({ width: windowBefore.width, height: 600 }, tallBox);
 
       // A zoom step keeps the middle of the view on the same part of the map. The view scrolls in
       // pixels, so a drawing that grows from its top-left corner slides the cards being watched out
@@ -1019,7 +1040,10 @@ test(
         return { top: wrap.scrollTop, left: wrap.scrollLeft };
       });
       assert.ok(scrolled.top > 0, 'the zoomed drawing does not scroll, so nothing holds an offset');
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      // A frame measures the panel by taking the drawing out of its wrap, which pulls the offset to the
+      // top before it is put back — one frame running is what this check needs, so it waits for the
+      // page's next frame rather than for a second to pass.
+      await nextFrame();
       const held = await page.$eval('.diagram-wrap', (wrap) => ({
         top: wrap.scrollTop,
         left: wrap.scrollLeft,
@@ -1062,19 +1086,7 @@ test(
       const pannedAt150 = await geometry();
       const viewport = page.viewportSize();
       const resized = async (height, changed) => {
-        await forgetRebuild();
-        await page.setViewportSize({ width: viewport.width, height });
-        await page.waitForFunction(
-          ({ was, changed }) => {
-            const now = document.querySelector('.diagram-wrap').clientHeight;
-            return changed ? now !== was : now === was;
-          },
-          { was: pannedAt150.boxHeight, changed },
-          { timeout: 10000 },
-        );
-        // The panel is measured on the frame after the reflow, and the drawing is rebuilt from it.
-        const panel = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
-        await rebuiltAt(panel);
+        await resizedTo({ width: viewport.width, height }, pannedAt150.boxHeight, { changed });
         return geometry();
       };
       const shorter = await resized(viewport.height - 20, true);
@@ -1127,18 +1139,9 @@ test(
       // the reset below.
       const wideBefore = page.viewportSize();
       const panelBefore = await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight);
-      // The panel's size is measured after the reflow and the drawing is rebuilt from it; a width that
-      // happened to hold still can be the old drawing, and the old drawing is not scaled by the wider
-      // window at all.
-      await forgetRebuild();
-      await page.setViewportSize({ width: 1920, height: 1000 });
-      await page.waitForFunction(
-        (was) => document.querySelector('.diagram-wrap').clientHeight !== was,
-        panelBefore,
-        { timeout: 10000 },
-      );
-      await rebuiltAt(await page.$eval('.diagram-wrap', (wrap) => wrap.clientHeight));
-      await settledWidth();
+      // A width that happened to hold still can be the old drawing, and the old drawing is not scaled by
+      // the wider window at all.
+      await resizedTo({ width: 1920, height: 1000 }, panelBefore);
 
       await page.click('#zoom-in');
       await zoomIs('200%');
@@ -1197,7 +1200,6 @@ test(
           { timeout: 15000 },
         );
         await rebuiltAt(panel);
-        await page.waitForTimeout(250);
       }
       const rebuiltDrawing = await page.evaluate(() => {
         const svg = document.querySelector('#diagram');
@@ -1260,13 +1262,7 @@ test(
         `the step after the rebuild landed at ${Math.round(steppedAfterRebuild.left)},${Math.round(steppedAfterRebuild.top)} where the middle of the drawing now at ${drawnAt200.layout} is ${Math.round(wantLeft)},${Math.round(wantTop)}: it held a point from the drawing it replaced`,
       );
 
-      await page.setViewportSize(wideBefore);
-      await page.waitForFunction(
-        (was) => document.querySelector('.diagram-wrap').clientHeight === was,
-        panelBefore,
-        { timeout: 10000 },
-      );
-      await settledWidth();
+      await resizedTo(wideBefore, panelBefore, { changed: false });
 
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
