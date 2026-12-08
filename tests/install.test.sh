@@ -530,8 +530,8 @@ has "P downloads the tag the tag list named" "$out" "downloading http://127.0.0.
 is "P installs the version in the archive" "$(cat /srv/nw-rel/VERSION 2>/dev/null)" 9.9.9
 is "P restarts the service once" "$(grep -c restart "$STUB/restarts")" 1
 
-# The same request twice is a no-op: nothing is fetched over what it would fetch again, and the
-# service is not restarted to install the code it is already running.
+# The same request twice fetches and unpacks the tag again — the version is only known once the
+# archive has been read — but nothing is installed over it and the service is left alone.
 out=$(PATH="$H/bin-noping" APP_DIR=/srv/nw-rel SERVICE_USER=monitor SERVICE_GROUP=monitor PORT=8093 \
   bash "$REPO/install.sh" --latest 2>&1)
 rc=$?
