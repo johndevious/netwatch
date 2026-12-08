@@ -571,12 +571,24 @@ function updateCard(node, now) {
     : '';
 
   // The metadata line says when this card's own reading was taken. A host whose check has never
-  // completed has no age to give, so it says nothing rather than inventing one.
+  // completed has no age to give, so it says nothing rather than inventing one. A degraded card
+  // spends the line on why it is amber instead: the colour alone cannot tell a slow link from a
+  // certificate running out, and the reason is the more useful half of that line.
   const tag = group.querySelector('.node-tag');
   if (!node.monitored) tag.textContent = KIND_LABEL[node.kind] || '';
   else {
+    // A failed check leaves the last good metrics in place, so the guard keeps the offline card's
+    // own line rather than the certificate it used to serve.
+    const certDays = node.status === 'degraded' && node.metrics ? node.metrics.tlsDaysLeft : null;
+    const reason =
+      node.degradedSince != null
+        ? `slow ${fmtAgo(Math.max(0, now - node.degradedSince))}`
+        : Number.isFinite(certDays)
+          ? `cert ${Math.max(0, certDays)}d left`
+          : '';
     const age = node.lastCheckAt ? fmtAgo(Math.max(0, now - node.lastCheckAt)) : '';
-    tag.textContent = age ? `${node.status === 'offline' ? 'failed' : 'checked'} ${age} ago` : '';
+    tag.textContent =
+      reason || (age ? `${node.status === 'offline' ? 'failed' : 'checked'} ${age} ago` : '');
   }
 
   const line = group.querySelector('.spark-line');

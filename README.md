@@ -101,7 +101,7 @@ Both have a field in the dashboard's dns editor — the nameserver it asks, and 
 
 Without `server` the host's own resolver is asked, which is what the dashboard's **DNS lookup** type adds. A check that has to name its resolver is a hand edit, and reloads like any other.
 
-An `https` check also reads the certificate it was served: with 14 days or less to expiry the host is shown as degraded rather than online, because a renewal is still possible and an outage is not. `tlsWarnDays` on the check moves that threshold; the remaining days appear as `netwatch_tls_expiry_days` in `/metrics`.
+An `https` check also reads the certificate it was served: with 14 days or less to expiry the host is shown as degraded rather than online, because a renewal is still possible and an outage is not. `tlsWarnDays` on the check moves that threshold, the card says how many days are left, and the remaining days appear as `netwatch_tls_expiry_days` in `/metrics`.
 
 A failed check is retried once after 300 ms before a host is reported offline, so a single dropped packet does not raise an alarm. The cost is that a real outage is reported about one timeout later.
 
@@ -176,7 +176,7 @@ The container runs as the unprivileged `node` user, with `cap_net_raw` set on th
 
 ## Demo vs live mode
 
-- `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, and `sysName` fills in the SNMP name.
+- `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, `sysName` fills in the SNMP name, and `tlsDaysLeft` gives the host a certificate that many days from expiry.
 - `"mode": "live"` runs the real TCP, HTTP, ping and SNMP checks against the configured addresses.
 
 The **Demo data** badge in the header switches modes (`POST /api/mode`): it writes `mode` to `network.json` and the running loop changes at once, so the demo a fresh install starts on is one click from watching real devices, and one from going back. Every host starts over across a switch — its counters, sparkline and 24-hour buckets — because a simulated uptime is not evidence about a real device. The demo loop also polls faster, so `/api/state` reports the interval actually in use. An env `MODE` (`MODE=live node server.js`) still outranks the file, and the badge refuses to change a mode it could not make stick.

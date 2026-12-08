@@ -617,8 +617,16 @@ describe('retry and status rules', () => {
 
     monitor.apply(runtime, { ok: true, latency: 250, error: null });
     assert.equal(runtime.status, 'degraded');
+    // A card says how long it has been amber, so the state carries when the stretch began.
+    assert.ok(Number.isFinite(runtime.degradedSince), 'a slow host keeps when its stretch began');
+    assert.equal(
+      monitor.snapshot().nodes[0].degradedSince,
+      runtime.degradedSince,
+      'the state does not carry when the slow stretch began',
+    );
     monitor.apply(runtime, { ok: true, latency: 90, error: null });
     assert.equal(runtime.status, 'online', 'exactly at the threshold is not slow');
+    assert.equal(runtime.degradedSince, null, 'a normal sample ends the stretch');
     monitor.apply(runtime, { ok: false, latency: null, error: 'connection refused' });
     assert.equal(runtime.status, 'offline');
 

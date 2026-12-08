@@ -32,7 +32,7 @@ try {
   // optional, and the skip below is what says so
 }
 
-// Demo mode simulates every check, so no address here is ever contacted. Five monitored hosts and
+// Demo mode simulates every check, so no address here is ever contacted. Seven monitored hosts and
 // the tree above them give the diagram and the host list something to draw — enough rows that the
 // list is a scroller, which is what a card's click has to bring a row into.
 const NODES = [
@@ -63,6 +63,26 @@ const NODES = [
     tier: 2,
     parent: 'sw',
     check: { type: 'tcp', host: '192.168.1.40', port: 80 },
+  },
+  {
+    id: 'tls',
+    name: 'tls-01',
+    kind: 'server',
+    tier: 2,
+    parent: 'sw',
+    // Answering, with a certificate three days from expiry: amber for a reason the card has to
+    // name. The simulated certificate never expires, so the card keeps that reason.
+    check: { type: 'http', url: 'https://192.168.1.50/', demo: { base: 3, tlsDaysLeft: 3 } },
+  },
+  {
+    id: 'slow',
+    name: 'slow-01',
+    kind: 'server',
+    tier: 2,
+    parent: 'sw',
+    // Answering on every poll, slower than its own threshold: the other way a card is amber, and it
+    // has to say how long it has been that way.
+    check: { type: 'tcp', host: '192.168.1.51', port: 8080, slowMs: 5, demo: { base: 20 } },
   },
   {
     id: 'cam',
@@ -193,6 +213,28 @@ test(
       assert.ok(
         ages.some((text) => /^checked \d+[smhd] ago$/.test(text)),
         `no card says when its last check ran: ${ages.join(', ')}`,
+      );
+
+      // Amber has two meanings and the colour alone does not tell them apart: a certificate close
+      // to expiry, or a link slower than its check's threshold. Each card has to say which.
+      await page.waitForFunction(
+        () =>
+          document.querySelector('#diagram .node[data-host="slow"].st-degraded') &&
+          document.querySelector('#diagram .node[data-host="tls"].st-degraded'),
+        null,
+        { timeout: 15000 },
+      );
+      const tagOf = (id) =>
+        page.$eval(`#diagram .node[data-host="${id}"] .node-tag`, (tag) => tag.textContent.trim());
+      assert.match(
+        await tagOf('slow'),
+        /^slow \d+[smhd]$/,
+        'the slow card does not say how long it has been slow',
+      );
+      assert.equal(
+        await tagOf('tls'),
+        'cert 3d left',
+        'the card with an expiring certificate does not say why it is amber',
       );
 
       // A frame this test opened for itself: the page has already consumed one, so this fails only
