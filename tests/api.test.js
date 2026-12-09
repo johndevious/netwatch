@@ -1245,6 +1245,66 @@ describe('node API', () => {
     });
   });
 
+  describe('snmp walk endpoint', () => {
+    // The dashboard's Walk button: the same read --snmp-walk makes, through the API.
+    test('lists the objects of the saved check as lines a page can show', async () => {
+      const objects = [
+        ['1.3.6.1.2.1.1.1.0', ber(0x04, Buffer.from('TrueNAS-SCALE-24.04'))],
+        ['1.3.6.1.2.1.1.3.0', ber(0x43, unsignedBytes(123456700))],
+        ['1.3.6.1.2.1.2.2.1.6.1', ber(0x04, Buffer.from([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]))],
+      ];
+      const agent = await fakeAgent((request) => nextInTable(request, objects, '1.3.6.1.2.1'));
+      try {
+        const added = await api(server, 'POST', '/api/hosts', {
+          name: 'snmp-01',
+          address: '127.0.0.1',
+          type: 'snmp',
+          port: agent.port,
+          parent: 'sw',
+        });
+        assert.equal(added.status, 201, added.text);
+
+        const res = await api(server, 'POST', '/api/snmp/walk', { node: find(added.body, 'snmp-01').id });
+        assert.equal(res.status, 200, res.text);
+        assert.equal(res.body.address, `127.0.0.1:${agent.port}`);
+        assert.equal(res.body.truncated, false);
+        assert.deepEqual(res.body.objects, [
+          { oid: '1.3.6.1.2.1.1.1.0', value: 'TrueNAS-SCALE-24.04' },
+          { oid: '1.3.6.1.2.1.1.3.0', value: '123456700' },
+          { oid: '1.3.6.1.2.1.2.2.1.6.1', value: '0x001122334455' },
+        ]);
+      } finally {
+        closeAgents();
+      }
+    });
+
+    test('refuses a node that is not there or has no SNMP check', async () => {
+      refused(await api(server, 'POST', '/api/snmp/walk', { node: 'ghost' }), 404, 'Node not found');
+      refused(
+        await api(server, 'POST', '/api/snmp/walk', { node: 'nas-01' }),
+        400,
+        'nas-01 has no SNMP check',
+      );
+    });
+
+    test('answers 502 with the reason a walk failed', async () => {
+      const agent = await fakeAgent(() => null);
+      try {
+        const added = await api(server, 'POST', '/api/hosts', {
+          name: 'silent-01',
+          address: '127.0.0.1',
+          type: 'snmp',
+          port: agent.port,
+          parent: 'sw',
+        });
+        assert.equal(added.status, 201, added.text);
+        refused(await api(server, 'POST', '/api/snmp/walk', { node: 'silent-01' }), 502, 'no SNMP response (timed out)');
+      } finally {
+        closeAgents();
+      }
+    });
+  });
+
   describe('http expectations', () => {
     test('stores an expect block and keeps it in the file', async () => {
       const added = await api(server, 'POST', '/api/hosts', {

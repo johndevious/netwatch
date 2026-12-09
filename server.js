@@ -525,6 +525,18 @@ function checkProblems(id, check) {
   return problems;
 }
 
+// Where a node's SNMP check points, with the same fallbacks the checker uses: port 161, the
+// environment's community when the config has none, and the config's timeout.
+function snmpTarget(check) {
+  return {
+    host: check.host,
+    port: Number(check.port) || 161,
+    community: check.community || process.env.NETWATCH_SNMP_COMMUNITY || 'public',
+    version: check.version,
+    timeoutMs: Number(config.timeoutMs) || 3000,
+  };
+}
+
 // One host's subtree, read object by object, so an operator can see what an agent offers before
 // deciding what the dashboard should read from it. It talks to the device even in demo mode, as
 // --probe does, because the device's answer is the whole point.
@@ -542,24 +554,17 @@ async function walkConfig(id, rootOid) {
     return 1;
   }
 
-  const port = Number(check.port) || 161;
+  const target = snmpTarget(check);
   const root = rootOid || WALK_ROOT;
-  const result = await snmpWalk({
-    host: check.host,
-    port,
-    community: check.community || process.env.NETWATCH_SNMP_COMMUNITY || 'public',
-    version: check.version,
-    root,
-    timeoutMs: Number(config.timeoutMs) || 3000,
-  });
+  const result = await snmpWalk({ ...target, root });
   if (!result.ok) {
-    console.error(`✗ ${node.name} (${check.host}:${port}) — ${result.error}`);
+    console.error(`✗ ${node.name} (${target.host}:${target.port}) — ${result.error}`);
     return 1;
   }
 
   // The community is left out on purpose: it is the config's secret, and this output is made to be
   // pasted somewhere.
-  console.log(`${node.name} — ${check.host}:${port}, SNMPv${check.version === '1' ? '1' : '2c'}, from ${root}`);
+  console.log(`${node.name} — ${target.host}:${target.port}, SNMPv${check.version === '1' ? '1' : '2c'}, from ${root}`);
   for (const { oid, value } of result.objects) {
     // Text is quoted so an empty value and its edges are visible; binary carries the prefix that
     // says it is not a name.
@@ -573,6 +578,36 @@ async function walkConfig(id, rootOid) {
   else if (result.truncated) console.log(`${count} objects, stopped at the limit — pass a narrower root OID to see further`);
   else console.log(`${count} object${count === 1 ? '' : 's'}`);
   return 0;
+}
+
+// A page waits on this route, and each object may take the check's timeout. The whole walk gets
+// 15 seconds: enough for a LAN agent's MIB-II subtree, short enough that a sick device cannot pin
+// the request. A longer read belongs in --snmp-walk, which no page is waiting on.
+const WALK_BUDGET_MS = 15000;
+
+// The Walk button in a host's editor: the same read --snmp-walk makes, but it reads the saved
+// check, so the address it names is the one the monitor uses. Values leave as text because a page
+// shows lines; binary keeps its 0x prefix so a MAC address is not shown as a name.
+async function walkRoute(req, res) {
+  const body = await readJson(req);
+  const id = String((body && body.node) || '');
+  const node = config.nodes.find((entry) => entry && entry.id === id);
+  if (!node) return send(res, 404, { error: 'Node not found' });
+  const check = node.check || {};
+  if (check.type !== 'snmp') return send(res, 400, { error: `${node.name} has no SNMP check` });
+
+  const target = snmpTarget(check);
+  const result = await snmpWalk({ ...target, root: WALK_ROOT, budgetMs: WALK_BUDGET_MS });
+  if (!result.ok) return send(res, 502, { error: result.error });
+
+  return send(res, 200, {
+    address: `${target.host}:${target.port}`,
+    truncated: result.truncated,
+    objects: result.objects.map(({ oid, value }) => ({
+      oid,
+      value: value && typeof value === 'object' ? `0x${value.hex}` : String(value),
+    })),
+  });
 }
 
 // One live pass over every configured host, so a config can be checked against reality before
@@ -1259,6 +1294,8 @@ const server = http.createServer(async (req, res) => {
     // One host's recent history, or every host's: what the dashboard already receives, without
     // the diagram, for a script that wants the numbers rather than a picture.
     if (url.pathname === '/api/history') return history(res, url);
+    // What the Walk button in a host's editor asks for, instead of a shell.
+    if (url.pathname === '/api/snmp/walk' && req.method === 'POST') return await walkRoute(req, res);
     if (url.pathname === '/api/alerts/test' && req.method === 'POST') {
       if (!monitor.alerts.enabled) {
         return send(res, 400, {

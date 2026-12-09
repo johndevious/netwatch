@@ -481,6 +481,28 @@ describe('snmp walks', () => {
     assert.deepEqual(result, { ok: false, error: 'no SNMP response (timed out)' });
     assert.equal(agent.requests.length, 1, 'a walk stops at the first unanswered request');
   });
+
+  test('gives a slow agent no more than the deadline of the whole walk', async () => {
+    const many = Array.from({ length: 40 }, (_, index) => [
+      `1.3.6.1.2.1.1.9.1.${index}`,
+      ber(0x02, Buffer.from([index])),
+    ]);
+    // Every object is answered, but 40 ms late: without a budget the walk would take 1.6 s.
+    const agent = await fakeAgent((request) => nextInTable(request, many, ROOT), 40);
+
+    const started = Date.now();
+    const result = await snmpWalk({
+      host: '127.0.0.1',
+      port: agent.port,
+      timeoutMs: 1000,
+      budgetMs: 150,
+    });
+    const elapsed = Date.now() - started;
+
+    assert.equal(result.ok, false);
+    assert.ok(elapsed < 600, `the walk ran for ${elapsed}ms`);
+    assert.ok(agent.requests.length < many.length, 'the budget did not stop the walk early');
+  });
 });
 
 describe('environment overrides', () => {

@@ -863,6 +863,52 @@ function editorRow(host) {
   parent.setAttribute('aria-label', 'Attach to');
   fillParents(parent, state ? state.nodes : [], host);
 
+  // The walk asks the device what it holds, which is how an OID is found without a shell. It reads
+  // the saved check, not the form: a port typed but not saved is not the host the monitor checks.
+  const walk = document.createElement('button');
+  walk.type = 'button';
+  walk.className = 'snmp-walk';
+  walk.textContent = 'Walk OIDs';
+  walk.title = 'Read the saved SNMP check';
+
+  const walked = document.createElement('pre');
+  walked.className = 'snmp-walk-out';
+  walked.hidden = true;
+
+  walk.addEventListener('click', async () => {
+    walk.disabled = true;
+    walk.textContent = 'Walking…';
+    walked.hidden = false;
+    walked.className = 'snmp-walk-out';
+    walked.textContent = 'Asking the device…';
+    try {
+      const res = await mutate('/api/snmp/walk', {
+        method: 'POST',
+        body: JSON.stringify({ node: host.id }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+      if (!payload.objects.length) {
+        walked.textContent = `${payload.address} — no objects answered.`;
+      } else {
+        const count = payload.objects.length;
+        walked.textContent = [
+          `${payload.address} — ${count} object${count === 1 ? '' : 's'}`,
+          ...payload.objects.map(({ oid, value }) => `${oid} = ${value}`),
+        ].join('\n');
+        if (payload.truncated) {
+          walked.textContent += '\n… stopped at the limit — use the CLI with a narrower root to see further.';
+        }
+      }
+    } catch (err) {
+      walked.className = 'snmp-walk-out bad';
+      walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;
+    } finally {
+      walk.disabled = false;
+      walk.textContent = 'Walk OIDs';
+    }
+  });
+
   // SNMP falls back to 161 on the server, so only a TCP port is genuinely required.
   const sync = () => {
     const unmonitored = type.value === '';
@@ -873,14 +919,18 @@ function editorRow(host) {
     port.placeholder = type.value === 'snmp' ? '161' : '22';
     nameserver.hidden = type.value !== 'dns';
     want.hidden = type.value !== 'dns';
+    // Only a saved SNMP check can be walked, so switching the type to SNMP shows the button after
+    // the save, not before it.
+    walk.hidden = type.value !== 'snmp' || check.type !== 'snmp';
+    if (walk.hidden) walked.hidden = true;
     address.placeholder = type.value === 'http' ? 'https://192.168.1.21/health' : '192.168.1.21';
   };
   sync();
   type.addEventListener('change', sync);
 
-  return inlineEditor(host, {
+  const row = inlineEditor(host, {
     rowClass: 'host-row editing',
-    fields: [type, address, port, nameserver, want, parent],
+    fields: [type, address, port, nameserver, want, parent, walk],
     body: () => {
       if (type.value === '') return { type: '', parent: parent.value || null };
       return {
@@ -909,6 +959,9 @@ function editorRow(host) {
       apply(payload);
     },
   });
+  // The list sits under the form rather than in it, so Save keeps its place while a walk runs.
+  row.appendChild(walked);
+  return row;
 }
 
 function descendantsOf(nodes, id) {

@@ -1039,6 +1039,24 @@ dialog.confirm::backdrop {
   cursor: default;
 }
 
+/* A walk can answer 100 lines; it scrolls instead of stretching the row it belongs to. */
+.snmp-walk-out {
+  max-height: 220px;
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid #1e2c39;
+  border-radius: 7px;
+  background: #08111a;
+  color: var(--text);
+  font: 11px/1.55 var(--mono);
+  white-space: pre;
+}
+
+.snmp-walk-out.bad {
+  color: var(--bad);
+}
+
 .host-edit-msg {
   margin: 6px 0 0;
   font-size: 10.5px;

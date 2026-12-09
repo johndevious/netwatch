@@ -153,9 +153,14 @@ function closeAgents() {
 }
 
 // A UDP agent in this process; `reply` returns the bytes to answer with, or null to stay quiet.
-function fakeAgent(reply) {
+// `delayMs` holds each answer back, which is how a slow agent is tested.
+function fakeAgent(reply, delayMs = 0) {
   const socket = dgram.createSocket('udp4');
   const requests = [];
+  let closed = false;
+  socket.on('close', () => {
+    closed = true;
+  });
   socket.on('message', (message, from) => {
     let request;
     try {
@@ -165,7 +170,10 @@ function fakeAgent(reply) {
     }
     requests.push(request);
     const response = reply(request);
-    if (response) socket.send(response, from.port, from.address);
+    if (!response) return;
+    // A reply still pending when the suite closes the socket would throw on send.
+    if (delayMs) setTimeout(() => !closed && socket.send(response, from.port, from.address), delayMs);
+    else socket.send(response, from.port, from.address);
   });
 
   return new Promise((resolve, reject) => {

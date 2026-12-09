@@ -22,6 +22,7 @@ const fs = require('node:fs');
 const { test } = require('node:test');
 
 const { startServer, launchChromium } = require('./harness');
+const { ber, unsignedBytes, fakeAgent, nextInTable, closeAgents } = require('./fake-snmp');
 
 const REQUESTED = process.env.NETWATCH_BROWSER === 'required';
 
@@ -1264,6 +1265,53 @@ test(
       // Left at its own size, so whatever runs after this sees the page the way it loaded.
       await page.click('#zoom-level');
       await zoomIs('100%');
+
+      // The Walk button in a host's editor reads the saved check and lists what the device holds,
+      // which is how an OID is found without a shell. The host is added over the API and points at
+      // a fake agent in this process, so the page runs a real walk while the test waits. It runs
+      // before the offline check below, which counts the rows and names that must stay put.
+      const walkObjects = [
+        ['1.3.6.1.2.1.1.1.0', ber(0x04, Buffer.from('TrueNAS-SCALE-24.04'))],
+        ['1.3.6.1.2.1.1.3.0', ber(0x43, unsignedBytes(123456700))],
+      ];
+      const walkAgent = await fakeAgent((request) => nextInTable(request, walkObjects, '1.3.6.1.2.1'));
+      try {
+        const added = await fetch(`${server.base}/api/hosts`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            name: 'snmp-01',
+            address: '127.0.0.1',
+            type: 'snmp',
+            port: walkAgent.port,
+            parent: 'sw',
+          }),
+        });
+        const addedText = await added.text();
+        assert.equal(added.status, 201, addedText);
+        const walkId = JSON.parse(addedText).nodes.find((node) => node.name === 'snmp-01').id;
+        await page.waitForSelector(`#hosts .host-row[data-id="${walkId}"] .host-edit`, { timeout: 15000 });
+        await page.click(`#hosts .host-row[data-id="${walkId}"] .host-edit`);
+        await page.click('#hosts .host-row.editing .snmp-walk');
+        await page.waitForFunction(
+          () => {
+            const out = document.querySelector('#hosts .host-row.editing .snmp-walk-out');
+            return out && !out.hidden && out.textContent.includes('1.3.6.1.2.1.1.1.0');
+          },
+          null,
+          { timeout: 15000 },
+        );
+        const walked = await page.textContent('#hosts .host-row.editing .snmp-walk-out');
+        assert.match(walked, /^127\.0\.0\.1:\d+ — 2 objects$/m);
+        assert.match(walked, /1\.3\.6\.1\.2\.1\.1\.1\.0 = TrueNAS-SCALE-24\.04/);
+        assert.match(walked, /1\.3\.6\.1\.2\.1\.1\.3\.0 = 123456700/);
+        // The walk disabled its own button, so the focus is not in the form anymore: Cancel is
+        // clicked, and the page that the later steps see is the one that loaded.
+        await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
+        await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
+      } finally {
+        closeAgents();
+      }
 
       // A page that stops hearing from the server has to say so instead of keeping its last
       // colours as if they were current: the banner names the moment the data is from, the values
