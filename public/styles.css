@@ -1153,8 +1153,9 @@ dialog.confirm::backdrop {
   color: var(--text);
 }
 
-/* The readings the check already makes. Change points a label at another line's OID, Remove takes
-   the reading out, so a wrong one is fixed here rather than in the file. */
+/* The readings the saved check makes, in the host's editor. Change asks for another OID, Limit
+   takes the number it warns above, Remove takes the reading out, so a wrong one is fixed here
+   rather than in the file. */
 .snmp-extra-list {
   margin-top: 6px;
   padding-top: 6px;
@@ -1169,6 +1170,7 @@ dialog.confirm::backdrop {
 
 .snmp-extra {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -1206,6 +1208,28 @@ dialog.confirm::backdrop {
   gap: 6px;
 }
 
+/* Change asks for a typed OID, which is wider than a number, so its field takes a line under the
+   label rather than the rest of the line. Its form carries the editor's class, so the field and
+   the buttons match the ones around them. */
+.snmp-extra-change-form {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 6px;
+}
+
+/* What a Change, a Limit or a Remove says it did, and why one was refused: both sit under the
+   rows, where the reason stays after the row that was open has been put back. */
+.snmp-extra-msg,
+.snmp-extra-list .snmp-add-msg {
+  margin: 2px 0 0;
+}
+
+.snmp-extra-msg {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
 /* What a line's Add opens: the OID it will read, the label the card shows, and one button. */
 .snmp-add-form {
   display: flex;
@@ -1222,9 +1246,10 @@ dialog.confirm::backdrop {
   color: var(--muted);
 }
 
-/* The one field the walk panel asks for: a label to add a line under, a limit to set on a reading. */
-.snmp-add-label,
-.snmp-extra-limit-input {
+/* The label field a walk line's Add opens. The readings' own fields sit in the host editor, so
+   they take its field style instead. */
+.snmp-add-label {
+  width: 104px;
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: 5px;
@@ -1233,13 +1258,15 @@ dialog.confirm::backdrop {
   font: inherit;
 }
 
-.snmp-add-label {
-  width: 104px;
-}
-
-/* A limit is one number, so its field is narrower than a label's. */
+/* A limit is one number, so its field is narrower than the editor's other fields. */
 .snmp-extra-limit-input {
   width: 72px;
+}
+
+/* A typed OID takes the rest of its line. */
+.snmp-extra-oid-input {
+  flex: 1;
+  min-width: 0;
 }
 
 .snmp-add-save,

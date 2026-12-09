@@ -1352,8 +1352,58 @@ test(
         const addedText = await added.text();
         assert.equal(added.status, 201, addedText);
         const walkId = JSON.parse(addedText).nodes.find((node) => node.name === 'snmp-01').id;
+        // A saved reading goes in over the API, so the editor has one to show before any walk: a
+        // host that cannot be walked is exactly when its readings still have to be fixed.
+        const seeded = await fetch(`${server.base}/api/nodes/${walkId}/oids`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ label: 'descr', oid: '1.3.6.1.2.1.1.1.0' }),
+        });
+        assert.equal(seeded.status, 200, await seeded.text());
+        // The page takes the reading from the next state frame, and builds the editor from that.
+        await page.waitForFunction(
+          (id) => {
+            const node = state.nodes.find((entry) => entry.id === id);
+            return Boolean(node && node.check && node.check.oids && node.check.oids.descr);
+          },
+          walkId,
+          { timeout: 15000 },
+        );
         await page.waitForSelector(`#hosts .host-row[data-id="${walkId}"] .host-edit`, { timeout: 15000 });
         await page.click(`#hosts .host-row[data-id="${walkId}"] .host-edit`);
+
+        // The reading is listed as soon as the editor opens, with the three buttons that fix it,
+        // and a limit is set without a walk: the list reads the saved check, not a walk's answer.
+        const beforeWalk = await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
+          rows.map((row) => ({
+            label: row.querySelector('.snmp-extra-label').textContent,
+            oid: row.querySelector('.snmp-extra-oid').textContent,
+            buttons: [...row.querySelectorAll('button')].map((button) => button.textContent),
+          })),
+        );
+        assert.deepEqual(beforeWalk, [
+          { label: 'descr', oid: '1.3.6.1.2.1.1.1.0', buttons: ['Change', 'Limit', 'Remove'] },
+        ]);
+        await page.click('#hosts .host-row.editing .snmp-extra-limit');
+        await page.fill('#hosts .host-row.editing .snmp-extra-limit-input', '70');
+        await page.click('#hosts .host-row.editing .snmp-extra-limit-form .snmp-add-save');
+        await page.waitForFunction(
+          () =>
+            document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent ===
+            'descr warns above 70',
+          null,
+          { timeout: 15000 },
+        );
+        assert.equal(
+          await page.$eval('#hosts .host-row.editing .snmp-extra-above', (above) => above.textContent),
+          'above 70',
+        );
+        assert.deepEqual(
+          JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
+            .check.oids,
+          { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 } },
+        );
+
         await page.click('#hosts .host-row.editing .snmp-walk');
         await page.waitForFunction(
           () => {
@@ -1410,79 +1460,57 @@ test(
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.3.0');
 
         // Add on a line makes that OID part of the check, saved to network.json the way the
-        // editor's own fields are. The label is typed, and the walk panel stays where it is: the
-        // editor is open, so its row keeps its place across the redraw the add brings.
-        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(1) .snmp-add');
-        await page.fill('#hosts .host-row.editing .snmp-add-label', 'descr');
+        // editor's own fields are. The saved list takes the new reading without a second request,
+        // and the walk panel stays where it is: the editor is open, so its row keeps its place
+        // across the redraw the add brings.
+        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add');
+        await page.fill('#hosts .host-row.editing .snmp-add-label', 'temp');
         await page.click('#hosts .host-row.editing .snmp-add-save');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'Added descr',
+          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'Added temp',
           null,
           { timeout: 15000 },
         );
-        const saved = JSON.parse(fs.readFileSync(server.configPath, 'utf8'));
-        assert.deepEqual(saved.nodes.find((node) => node.name === 'snmp-01').check.oids, {
-          descr: '1.3.6.1.2.1.1.1.0',
-        });
-
-        // The reading the check now makes is listed under the result. Limit is the one number the
-        // entry carries beside its OID, so the row takes the number and shows it back.
-        await page.click('#hosts .host-row.editing .snmp-extra-limit');
-        await page.fill('#hosts .host-row.editing .snmp-extra-limit-input', '70');
-        await page.click('#hosts .host-row.editing .snmp-extra-limit-form .snmp-add-save');
-        await page.waitForFunction(
-          () =>
-            document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent ===
-            'descr warns above 70',
-          null,
-          { timeout: 15000 },
+        const readings = await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
+          rows.map((row) => row.querySelector('.snmp-extra-label').textContent),
         );
-        assert.equal(
-          await page.$eval('#hosts .host-row.editing .snmp-extra-above', (above) => above.textContent),
-          'above 70',
-        );
+        assert.deepEqual(readings, ['descr', 'temp']);
         assert.deepEqual(
           JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
             .check.oids,
-          { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 } },
+          { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 }, temp: '1.3.6.1.2.1.1.3.0' },
         );
 
-        // Change takes its new OID from another line, because a typed one is the mistake being
-        // fixed, and Remove takes the reading out of the check again.
-        const listed = await page.$eval('#hosts .host-row.editing .snmp-extra', (row) => ({
-          label: row.querySelector('.snmp-extra-label').textContent,
-          oid: row.querySelector('.snmp-extra-oid').textContent,
-        }));
-        assert.deepEqual(listed, { label: 'descr', oid: '1.3.6.1.2.1.1.1.0' });
-
-        await page.click('#hosts .host-row.editing .snmp-extra-change');
+        // Change asks for the OID in the row, because a typed one is what an unreachable host
+        // leaves, and the limit stays with the label it belongs to.
+        await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(1) .snmp-extra-change');
+        await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1.3.6.1.2.1.1.2.0');
+        await page.click('#hosts .host-row.editing .snmp-extra-change-form .snmp-add-save');
         await page.waitForFunction(
           () =>
-            document.querySelector('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add')
-              .textContent === 'Use',
-          null,
-          { timeout: 5000 },
-        );
-        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add');
-        await page.waitForFunction(
-          () =>
-            document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent ===
-            'Changed descr to 1.3.6.1.2.1.1.3.0',
+            document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent ===
+            'Changed descr to 1.3.6.1.2.1.1.2.0',
           null,
           { timeout: 15000 },
         );
         const changed = await page.$eval('#hosts .host-row.editing .snmp-extra-oid', (oid) => oid.textContent);
-        assert.equal(changed, '1.3.6.1.2.1.1.3.0');
-        // The limit belongs to the label, so the moved reading still carries it.
+        assert.equal(changed, '1.3.6.1.2.1.1.2.0');
         assert.deepEqual(
           JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
             .check.oids,
-          { descr: { oid: '1.3.6.1.2.1.1.3.0', above: 70 } },
+          { descr: { oid: '1.3.6.1.2.1.1.2.0', above: 70 }, temp: '1.3.6.1.2.1.1.3.0' },
         );
 
+        // Remove takes each reading out of the check, and the last one takes the list with it.
+        await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(2) .snmp-extra-remove');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Removed temp',
+          null,
+          { timeout: 15000 },
+        );
         await page.click('#hosts .host-row.editing .snmp-extra-remove');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'Removed descr',
+          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Removed descr',
           null,
           { timeout: 15000 },
         );
@@ -1491,11 +1519,11 @@ test(
         );
         // The last reading went with its map, so the file still passes --check.
         assert.equal('oids' in dropped.check, false);
-        assert.equal(
-          await page.evaluate(
-            () => document.querySelectorAll('#hosts .host-row.editing .snmp-extra').length,
-          ),
-          0,
+        // The list hides with the last reading, after the message it left has cleared.
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-extra-list').hidden,
+          null,
+          { timeout: 5000 },
         );
 
         // The walk disabled its own button, so the focus is not in the form anymore: Cancel is

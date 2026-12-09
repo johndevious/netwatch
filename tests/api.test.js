@@ -1364,8 +1364,6 @@ describe('node API', () => {
           { oid: '1.3.6.1.2.1.1.3.0', value: '123456700' },
           { oid: '1.3.6.1.2.1.2.2.1.6.1', value: '0x001122334455' },
         ]);
-        // A new host reads no extra OIDs, and the panel needs the field to know that.
-        assert.deepEqual(res.body.oids, []);
       } finally {
         closeAgents();
       }
@@ -1562,6 +1560,12 @@ describe('node API', () => {
         assert.deepEqual(fileNode(own, 'nas-02').check.oids.load, {
           oid: '1.3.6.1.2.1.99.1.1.1.5.1',
           above: 4,
+        });
+        // The editor builds its saved-reading list from the snapshot, so the map travels with it.
+        const state = await api(own, 'GET', '/api/state');
+        assert.deepEqual(find(state.body, 'nas-02').check.oids, {
+          load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+          temp: '1.3.6.1.2.1.99.2.1.1.4.1',
         });
       } finally {
         await own.stop();

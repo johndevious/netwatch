@@ -617,21 +617,6 @@ async function walkConfig(id, rootOid) {
 // the request. A longer read belongs in --snmp-walk, which no page is waiting on.
 const WALK_BUDGET_MS = 15000;
 
-// The extra OIDs a check reads, in the shape the walk panel lists them: a label, the OID it reads
-// and the limit it warns above when it has one, which a replacement keeps.
-function extraOidEntries(check) {
-  const map = check && check.oids;
-  if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
-  return Object.entries(map).map(([label, spec]) => {
-    const object = spec && typeof spec === 'object' && !Array.isArray(spec);
-    return {
-      label,
-      oid: object ? String(spec.oid) : String(spec),
-      above: object && Number.isFinite(spec.above) ? spec.above : null,
-    };
-  });
-}
-
 // The Walk button in a host's editor: the same read --snmp-walk makes, but it reads the saved
 // check, so the address it names is the one the monitor uses. Values leave as text because a page
 // shows lines; binary keeps its 0x prefix so a MAC address is not shown as a name.
@@ -651,8 +636,6 @@ async function walkRoute(req, res) {
     address: `${target.host}:${target.port}`,
     truncated: result.truncated,
     objects: result.objects.map(({ oid, value }) => ({ oid, value: valueText(value) })),
-    // The readings the check already makes, so the panel can show a wrong one and offer to fix it.
-    oids: extraOidEntries(check),
   });
 }
 
