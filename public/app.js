@@ -911,10 +911,10 @@ function extraOidEditor(host) {
   status.className = 'snmp-extra-msg';
   status.setAttribute('role', 'status');
 
-  // Where a refused Change, Limit or Remove is shown: under the rows, so the reason is still there
-  // when the row that was open has been put back.
+  // Where a refused Add, Change, Limit or Remove is shown: under the rows, so the reason is still
+  // there when the row that was open has been put back.
   const problem = document.createElement('p');
-  problem.className = 'snmp-add-msg';
+  problem.className = 'snmp-extra-msg bad';
   problem.setAttribute('role', 'status');
 
   let reset = 0;
@@ -924,9 +924,7 @@ function extraOidEditor(host) {
     clearTimeout(reset);
     reset = setTimeout(() => {
       status.textContent = '';
-      render();
     }, 1600);
-    render();
   };
   const clear = () => {
     status.textContent = '';
@@ -942,16 +940,43 @@ function extraOidEditor(host) {
     return el;
   };
 
+  // Add sits in the heading, so a reading can join the check while the host is unreachable and no
+  // walk can list one.
+  const addButton = button('snmp-extra-add', 'Add', 'Read one more OID with this check');
+  addButton.addEventListener('click', () => startAdd());
+  head.append(addButton);
+
   const saveButton = () => {
     const save = document.createElement('button');
     save.type = 'submit';
-    save.className = 'snmp-add-save';
     save.textContent = 'Save';
     return save;
   };
 
+  // The editor keeps its own Save and Cancel together, so a wrapped row never leaves one behind.
+  const actionsOf = (save, cancel) => {
+    const actions = document.createElement('span');
+    actions.className = 'host-edit-actions';
+    actions.append(save, cancel);
+    return actions;
+  };
+
+  const cancelButton = (title, onClick) => {
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel';
+    cancel.title = title;
+    cancel.addEventListener('click', onClick);
+    return cancel;
+  };
+
+  // The add form while it is open: it sits under the rows, because that is where the new reading
+  // will be listed.
+  let adding = null;
+
   const render = () => {
-    box.hidden = !shown || (!extras.length && !status.textContent && !problem.textContent);
+    box.hidden = !shown;
+    addButton.hidden = Boolean(adding);
     const rows = extras.map((entry) => {
       const row = document.createElement('div');
       row.className = 'snmp-extra';
@@ -986,9 +1011,66 @@ function extraOidEditor(host) {
       row.append(change, limit, remove);
       return row;
     });
-    box.replaceChildren(head, ...rows, status, problem);
+    box.replaceChildren(head, ...rows, ...(adding ? [adding] : []), status, problem);
   };
   render();
+
+  // Add asks for the label and the OID, so a reading can join the check while the host is
+  // unreachable. A walk line's Add opens the same form with the OID filled in, because that is
+  // where the reading was found.
+  const startAdd = (oid = '') => {
+    clear();
+    const addForm = document.createElement('form');
+    addForm.className = 'host-edit-form snmp-extra-add-form';
+
+    const label = document.createElement('input');
+    label.className = 'snmp-extra-add-label';
+    label.maxLength = 24;
+    label.placeholder = 'label';
+    label.required = true;
+    label.setAttribute('aria-label', 'Label for this OID');
+
+    const field = document.createElement('input');
+    field.className = 'snmp-extra-oid-input';
+    field.value = oid;
+    field.placeholder = 'OID';
+    field.required = true;
+    field.setAttribute('aria-label', 'OID to read');
+
+    const save = saveButton();
+    const cancel = cancelButton('Close without adding a reading', () => {
+      adding = null;
+      clear();
+      render();
+    });
+
+    addForm.append(label, field, actionsOf(save, cancel));
+    addForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = label.value.trim();
+      const wanted = field.value.trim();
+      save.disabled = true;
+      try {
+        const body = await sendChange(`/api/nodes/${encodeURIComponent(host.id)}/oids`, {
+          method: 'POST',
+          body: JSON.stringify({ label: text, oid: wanted }),
+        });
+        extras = [...extras, { label: text, oid: wanted, above: null }];
+        adding = null;
+        render();
+        apply(body);
+        tell(`Added ${text}`);
+      } catch (err) {
+        problem.textContent = err.message || 'Could not add the OID';
+        save.disabled = false;
+      }
+    });
+
+    adding = addForm;
+    render();
+    label.focus();
+    addForm.scrollIntoView({ block: 'nearest' });
+  };
 
   // Change points the label at a typed OID. A walk is the wrong place to look for the new one when
   // the old one is broken, so the field starts at the OID the label reads now and takes another.
@@ -1005,14 +1087,13 @@ function extraOidEditor(host) {
     field.setAttribute('aria-label', `OID to read as ${entry.label}`);
 
     const save = saveButton();
-    const cancel = button('snmp-add-cancel', 'Cancel', 'Keep the OID this label reads now');
     // A refusal was about the row that is now closed, so it goes with it.
-    cancel.addEventListener('click', () => {
+    const cancel = cancelButton('Keep the OID this label reads now', () => {
       clear();
       render();
     });
 
-    changeForm.append(field, save, cancel);
+    changeForm.append(field, actionsOf(save, cancel));
     changeForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const oid = field.value.trim();
@@ -1053,13 +1134,12 @@ function extraOidEditor(host) {
     input.setAttribute('aria-label', `Warn above this value for ${entry.label}`);
 
     const save = saveButton();
-    const cancel = button('snmp-add-cancel', 'Cancel', 'Keep the limit this reading has now');
-    cancel.addEventListener('click', () => {
+    const cancel = cancelButton('Keep the limit this reading has now', () => {
       clear();
       render();
     });
 
-    limitForm.append(input, save, cancel);
+    limitForm.append(input, actionsOf(save, cancel));
     limitForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const text = input.value.trim();
@@ -1111,11 +1191,9 @@ function extraOidEditor(host) {
 
   return {
     box,
-    // A walk's Add saves a reading the page already found, so the list takes it without a fetch.
-    add(entry) {
-      extras = [...extras, entry];
-      render();
-    },
+    // A walk line's Add opens the form with the OID it found: a typed one is a typo waiting to
+    // happen when there is a line to pick from.
+    start: startAdd,
     show(on) {
       shown = on;
       render();
@@ -1123,11 +1201,12 @@ function extraOidEditor(host) {
   };
 }
 
-// One row per object: the line copies its OID and Add makes it one the check reads, and Copy all
-// copies every line. The status line says what reached the clipboard, because a copy that failed
-// must not look like one that worked. The check's own readings are not listed here: they live in
-// the editor row, where they can be fixed while the host is unreachable and this list is empty.
-function showWalk(panel, payload, host, addReading) {
+// One row per object: the line copies its OID, and Add hands that OID to the editor's reading form,
+// where the label is typed and saved. Copy all copies every line. The status line says what reached
+// the clipboard, because a copy that failed must not look like one that worked. The check's own
+// readings are not listed here: they live in the editor row, where they can be fixed while the host
+// is unreachable and this list is empty.
+function showWalk(panel, payload, startAdd) {
   const count = payload.objects.length;
   const head = document.createElement('p');
   head.className = 'snmp-walk-head';
@@ -1148,14 +1227,9 @@ function showWalk(panel, payload, host, addReading) {
     }, 1600);
   };
 
-  // Where a refused Add is shown: below the form, so the error does not vanish with the form.
-  const problem = document.createElement('span');
-  problem.className = 'snmp-add-msg';
-  problem.setAttribute('role', 'status');
-
   if (!count) {
     status.textContent = 'No objects answered.';
-    panel.replaceChildren(head, problem);
+    panel.replaceChildren(head);
     return;
   }
 
@@ -1169,71 +1243,6 @@ function showWalk(panel, payload, host, addReading) {
     tell((await copyText(lines.join('\n'))) ? `${count} line${count === 1 ? '' : 's'} copied` : 'Copy failed');
   });
   head.append(copyAll);
-
-  // The OID a line's Add chose and the label it will be saved under. The label is the card's name
-  // for the reading, so it is typed rather than cut out of the OID's last number.
-  let chosenOid = '';
-  const form = document.createElement('form');
-  form.className = 'snmp-add-form';
-  form.hidden = true;
-
-  const chosen = document.createElement('span');
-  chosen.className = 'snmp-add-oid';
-
-  const label = document.createElement('input');
-  label.className = 'snmp-add-label';
-  label.name = 'label';
-  label.maxLength = 24;
-  label.required = true;
-  label.placeholder = 'label';
-  label.setAttribute('aria-label', 'Label for this OID');
-
-  const add = document.createElement('button');
-  add.type = 'submit';
-  add.className = 'snmp-add-save';
-  add.textContent = 'Add';
-
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.className = 'snmp-add-cancel';
-  cancel.textContent = 'Cancel';
-  cancel.addEventListener('click', () => {
-    form.hidden = true;
-  });
-
-  form.append(chosen, label, add, cancel);
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const text = label.value.trim();
-    if (!text || !chosenOid) {
-      problem.textContent = 'Type a label of 1 to 24 characters';
-      label.focus();
-      return;
-    }
-    add.disabled = true;
-    problem.textContent = '';
-    try {
-      const res = await mutate(`/api/nodes/${encodeURIComponent(host.id)}/oids`, {
-        method: 'POST',
-        body: JSON.stringify({ label: text, oid: chosenOid }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
-      // The editor is open, so its row keeps its place and this panel stays where it is; only the
-      // rest of the page takes the reading the check now also makes. The saved list above takes the
-      // new reading without a second request.
-      addReading({ label: text, oid: chosenOid, above: null });
-      apply(body);
-      form.hidden = true;
-      label.value = '';
-      tell(`Added ${text}`);
-    } catch (err) {
-      problem.textContent = err.message || 'Could not add the OID';
-    } finally {
-      add.disabled = false;
-    }
-  });
 
   const list = document.createElement('div');
   list.className = 'snmp-walk-list';
@@ -1255,23 +1264,15 @@ function showWalk(panel, payload, host, addReading) {
     use.className = 'snmp-add';
     use.textContent = 'Add';
     use.title = 'Read this OID with the check';
-    use.addEventListener('click', () => {
-      chosenOid = oid;
-      chosen.textContent = oid;
-      problem.textContent = '';
-      label.value = '';
-      form.hidden = false;
-      label.focus();
-      // The list scrolls, so a form opened below its edge would be a field the operator has to
-      // scroll to find; the focus reaches the input, and this reaches the buttons under it.
-      form.scrollIntoView({ block: 'nearest' });
-    });
+    // The reading form is in the editor, above this list: it opens with this OID filled in, and the
+    // label is the one thing left to type.
+    use.addEventListener('click', () => startAdd(oid));
 
     line.append(row, use);
     list.append(line);
   });
 
-  panel.replaceChildren(head, list, form, problem);
+  panel.replaceChildren(head, list);
   if (payload.truncated) {
     const note = document.createElement('p');
     note.className = 'snmp-walk-note';
@@ -1360,7 +1361,7 @@ function editorRow(host) {
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
-      showWalk(walked, payload, host, readings.add);
+      showWalk(walked, payload, readings.start);
     } catch (err) {
       walked.className = 'snmp-walk-out bad';
       walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;

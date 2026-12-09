@@ -1128,6 +1128,7 @@ dialog.confirm::backdrop {
 }
 
 .snmp-add,
+.snmp-extra-add,
 .snmp-extra-change,
 .snmp-extra-limit,
 .snmp-extra-remove {
@@ -1144,6 +1145,8 @@ dialog.confirm::backdrop {
 
 .snmp-add:hover,
 .snmp-add:focus-visible,
+.snmp-extra-add:hover,
+.snmp-extra-add:focus-visible,
 .snmp-extra-change:hover,
 .snmp-extra-change:focus-visible,
 .snmp-extra-limit:hover,
@@ -1163,9 +1166,17 @@ dialog.confirm::backdrop {
 }
 
 .snmp-extra-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 2px;
   color: var(--dim);
   font-size: 10.5px;
+}
+
+/* Add keeps to the right of the heading, where its own action does not look like a row's. */
+.snmp-extra-add {
+  margin-left: auto;
 }
 
 .snmp-extra {
@@ -1218,44 +1229,25 @@ dialog.confirm::backdrop {
   gap: 6px;
 }
 
-/* What a Change, a Limit or a Remove says it did, and why one was refused: both sit under the
-   rows, where the reason stays after the row that was open has been put back. */
-.snmp-extra-msg,
-.snmp-extra-list .snmp-add-msg {
-  margin: 2px 0 0;
-}
-
+/* What an Add, a Change, a Limit or a Remove says it did, and why one was refused: both sit under
+   the rows, where the reason stays after the row that was open has been put back. */
 .snmp-extra-msg {
+  margin: 2px 0 0;
   color: var(--muted);
   font-size: 10.5px;
 }
 
-/* What a line's Add opens: the OID it will read, the label the card shows, and one button. */
-.snmp-add-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid #1e2c39;
+.snmp-extra-msg.bad {
+  color: var(--bad);
 }
 
-.snmp-add-oid {
-  flex-basis: 100%;
-  color: var(--muted);
+/* Add asks for a label and an OID: one form whether the reading is typed in or found in a walk. */
+.snmp-extra-add-form {
+  margin-top: 4px;
 }
 
-/* The label field a walk line's Add opens. The readings' own fields sit in the host editor, so
-   they take its field style instead. */
-.snmp-add-label {
+.snmp-extra-add-label {
   width: 104px;
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: #0d1a23;
-  color: var(--text);
-  font: inherit;
 }
 
 /* A limit is one number, so its field is narrower than the editor's other fields. */
@@ -1263,37 +1255,10 @@ dialog.confirm::backdrop {
   width: 72px;
 }
 
-/* A typed OID takes the rest of its line. */
+/* A typed OID keeps room to read, and grows into the line it has. */
 .snmp-extra-oid-input {
-  flex: 1;
+  flex: 1 0 120px;
   min-width: 0;
-}
-
-.snmp-add-save,
-.snmp-add-cancel {
-  padding: 1px 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: #0d1a23;
-  color: var(--muted);
-  font: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-
-.snmp-add-save {
-  border-color: #1f9e9e;
-  color: #eafffa;
-}
-
-.snmp-add-save:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-.snmp-add-msg {
-  color: var(--bad);
-  font-size: 10.5px;
 }
 
 .snmp-oid:hover,

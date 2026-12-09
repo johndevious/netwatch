@@ -1352,28 +1352,20 @@ test(
         const addedText = await added.text();
         assert.equal(added.status, 201, addedText);
         const walkId = JSON.parse(addedText).nodes.find((node) => node.name === 'snmp-01').id;
-        // A saved reading goes in over the API, so the editor has one to show before any walk: a
-        // host that cannot be walked is exactly when its readings still have to be fixed.
-        const seeded = await fetch(`${server.base}/api/nodes/${walkId}/oids`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ label: 'descr', oid: '1.3.6.1.2.1.1.1.0' }),
-        });
-        assert.equal(seeded.status, 200, await seeded.text());
-        // The page takes the reading from the next state frame, and builds the editor from that.
-        await page.waitForFunction(
-          (id) => {
-            const node = state.nodes.find((entry) => entry.id === id);
-            return Boolean(node && node.check && node.check.oids && node.check.oids.descr);
-          },
-          walkId,
-          { timeout: 15000 },
-        );
         await page.waitForSelector(`#hosts .host-row[data-id="${walkId}"] .host-edit`, { timeout: 15000 });
         await page.click(`#hosts .host-row[data-id="${walkId}"] .host-edit`);
 
-        // The reading is listed as soon as the editor opens, with the three buttons that fix it,
-        // and a limit is set without a walk: the list reads the saved check, not a walk's answer.
+        // A reading joins the check by typing its label and its OID, with no walk: a host that
+        // cannot be walked is exactly when a reading has to be added by hand.
+        await page.click('#hosts .host-row.editing .snmp-extra-add');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'descr');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.1.0');
+        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="submit"]');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Added descr',
+          null,
+          { timeout: 15000 },
+        );
         const beforeWalk = await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
           rows.map((row) => ({
             label: row.querySelector('.snmp-extra-label').textContent,
@@ -1384,9 +1376,14 @@ test(
         assert.deepEqual(beforeWalk, [
           { label: 'descr', oid: '1.3.6.1.2.1.1.1.0', buttons: ['Change', 'Limit', 'Remove'] },
         ]);
+        assert.deepEqual(
+          JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
+            .check.oids,
+          { descr: '1.3.6.1.2.1.1.1.0' },
+        );
         await page.click('#hosts .host-row.editing .snmp-extra-limit');
         await page.fill('#hosts .host-row.editing .snmp-extra-limit-input', '70');
-        await page.click('#hosts .host-row.editing .snmp-extra-limit-form .snmp-add-save');
+        await page.click('#hosts .host-row.editing .snmp-extra-limit-form button[type="submit"]');
         await page.waitForFunction(
           () =>
             document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent ===
@@ -1459,15 +1456,13 @@ test(
         await page.evaluate(() => delete navigator.clipboard);
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.3.0');
 
-        // Add on a line makes that OID part of the check, saved to network.json the way the
-        // editor's own fields are. The saved list takes the new reading without a second request,
-        // and the walk panel stays where it is: the editor is open, so its row keeps its place
-        // across the redraw the add brings.
+        // Add on a walk line opens the same form with that OID filled in, so the label is the one
+        // thing left to type and the reading lands in the list above.
         await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add');
-        await page.fill('#hosts .host-row.editing .snmp-add-label', 'temp');
-        await page.click('#hosts .host-row.editing .snmp-add-save');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'temp');
+        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="submit"]');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'Added temp',
+          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Added temp',
           null,
           { timeout: 15000 },
         );
@@ -1485,7 +1480,7 @@ test(
         // leaves, and the limit stays with the label it belongs to.
         await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(1) .snmp-extra-change');
         await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1.3.6.1.2.1.1.2.0');
-        await page.click('#hosts .host-row.editing .snmp-extra-change-form .snmp-add-save');
+        await page.click('#hosts .host-row.editing .snmp-extra-change-form button[type="submit"]');
         await page.waitForFunction(
           () =>
             document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent ===
@@ -1519,11 +1514,14 @@ test(
         );
         // The last reading went with its map, so the file still passes --check.
         assert.equal('oids' in dropped.check, false);
-        // The list hides with the last reading, after the message it left has cleared.
-        await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-extra-list').hidden,
-          null,
-          { timeout: 5000 },
+        // The section stays with its Add button, so a reading can be added by hand again.
+        assert.equal(
+          await page.evaluate(() => document.querySelectorAll('#hosts .host-row.editing .snmp-extra').length),
+          0,
+        );
+        assert.equal(
+          await page.evaluate(() => document.querySelector('#hosts .host-row.editing .snmp-extra-add').hidden),
+          false,
         );
 
         // The walk disabled its own button, so the focus is not in the form anymore: Cancel is
