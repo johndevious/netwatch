@@ -15,6 +15,8 @@ const path = require('node:path');
 const { afterEach, describe, test } = require('node:test');
 
 const { Monitor, parsePingOutput, tlsDaysLeft } = require('../lib/monitor');
+const { snmpWalk } = require('../lib/snmp');
+const { ber, berOid, unsignedBytes, fakeAgent, getResponse, nextInTable, closeAgents } = require('./fake-snmp');
 
 const TIMEOUT_MS = 200;
 // httpCheck uses the global agent, whose keep-alive sockets would otherwise hold the test's
@@ -72,6 +74,7 @@ afterEach(async () => {
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(() => resolve()));
   }
+  closeAgents();
 });
 
 describe('tcp checks', () => {
@@ -291,148 +294,14 @@ describe('ping checks', { skip: posixPing }, () => {
   }
 });
 
-// The client is a hand-rolled BER codec, so the fake agent encodes and decodes BER itself
-// rather than borrowing it: a bug shared by both sides would answer its own question.
+// The two scalars every check asks for, and the values the fake agent answers them with.
 const SNMP_UPTIME = '1.3.6.1.2.1.1.3.0';
 const SNMP_NAME = '1.3.6.1.2.1.1.5.0';
-
-function berLength(length) {
-  if (length < 0x80) return Buffer.from([length]);
-  const bytes = [];
-  for (let value = length; value > 0; value = Math.floor(value / 256)) bytes.unshift(value & 0xff);
-  return Buffer.from([0x80 | bytes.length, ...bytes]);
-}
-
-function ber(tag, body) {
-  return Buffer.concat([Buffer.from([tag]), berLength(body.length), body]);
-}
-
-function unsignedBytes(value) {
-  const bytes = [value & 0xff];
-  for (let rest = Math.floor(value / 256); rest > 0; rest = Math.floor(rest / 256)) bytes.unshift(rest & 0xff);
-  return Buffer.from(bytes);
-}
-
-function berInteger(value) {
-  const bytes = unsignedBytes(value);
-  if (bytes[0] & 0x80) return ber(0x02, Buffer.concat([Buffer.from([0]), bytes]));
-  return ber(0x02, bytes);
-}
-
-function berOid(text) {
-  const parts = text.split('.').map(Number);
-  const bytes = [parts[0] * 40 + parts[1]];
-  for (const part of parts.slice(2)) {
-    const chunk = [part & 0x7f];
-    for (let rest = Math.floor(part / 128); rest > 0; rest = Math.floor(rest / 128)) {
-      chunk.unshift((rest & 0x7f) | 0x80);
-    }
-    bytes.push(...chunk);
-  }
-  return ber(0x06, Buffer.from(bytes));
-}
 
 const AGENT_VALUES = {
   [SNMP_UPTIME]: ber(0x43, unsignedBytes(123456700)),
   [SNMP_NAME]: ber(0x04, Buffer.from('core-sw', 'utf8')),
 };
-
-function readTlv(buffer, offset) {
-  const tag = buffer[offset];
-  let length = buffer[offset + 1];
-  let header = 2;
-  if (length & 0x80) {
-    const count = length & 0x7f;
-    length = 0;
-    for (let index = 0; index < count; index += 1) length = length * 256 + buffer[offset + 2 + index];
-    header += count;
-  }
-  return { tag, start: offset + header, end: offset + header + length };
-}
-
-function childrenOf(buffer, node) {
-  const nodes = [];
-  for (let offset = node.start; offset < node.end; ) {
-    const child = readTlv(buffer, offset);
-    nodes.push(child);
-    offset = child.end;
-  }
-  return nodes;
-}
-
-function unsignedOf(buffer, node) {
-  let value = 0;
-  for (let index = node.start; index < node.end; index += 1) value = value * 256 + buffer[index];
-  return value;
-}
-
-function oidOf(buffer, node) {
-  const parts = [Math.floor(buffer[node.start] / 40), buffer[node.start] % 40];
-  let value = 0;
-  for (let index = node.start + 1; index < node.end; index += 1) {
-    value = value * 128 + (buffer[index] & 0x7f);
-    if (!(buffer[index] & 0x80)) {
-      parts.push(value);
-      value = 0;
-    }
-  }
-  return parts.join('.');
-}
-
-// What the client actually put on the wire: version, community, request id and the OIDs it
-// asked for, so the fake answers those and a wrong request cannot pass.
-function parseGetRequest(message) {
-  const root = readTlv(message, 0);
-  const [version, community, pdu] = childrenOf(message, root);
-  const [requestId, , , varbinds] = childrenOf(message, pdu);
-  return {
-    version: unsignedOf(message, version),
-    community: message.subarray(community.start, community.end).toString('utf8'),
-    requestId: unsignedOf(message, requestId),
-    oids: childrenOf(message, varbinds).map((varbind) => oidOf(message, childrenOf(message, varbind)[0])),
-  };
-}
-
-function getResponse(request, values, errorStatus = 0) {
-  const varbinds = request.oids.map((oid) =>
-    ber(0x30, Buffer.concat([berOid(oid), values[oid] || ber(0x80, Buffer.alloc(0))])),
-  );
-  const pdu = ber(
-    0xa2,
-    Buffer.concat([
-      berInteger(request.requestId),
-      berInteger(errorStatus),
-      berInteger(0),
-      ber(0x30, Buffer.concat(varbinds)),
-    ]),
-  );
-  return ber(0x30, Buffer.concat([berInteger(request.version), ber(0x04, Buffer.from(request.community)), pdu]));
-}
-
-// A UDP agent in this process; `reply` returns the bytes to answer with, or null to stay quiet.
-function fakeAgent(reply) {
-  const socket = dgram.createSocket('udp4');
-  const requests = [];
-  socket.on('message', (message, from) => {
-    let request;
-    try {
-      request = parseGetRequest(message);
-    } catch {
-      return;
-    }
-    requests.push(request);
-    const response = reply(request);
-    if (response) socket.send(response, from.port, from.address);
-  });
-
-  return new Promise((resolve, reject) => {
-    socket.once('error', reject);
-    socket.bind(0, '127.0.0.1', () => {
-      track(socket);
-      resolve({ port: socket.address().port, requests });
-    });
-  });
-}
 
 describe('snmp checks', () => {
   test('reads sysUpTime and sysName from the agent', async () => {
@@ -539,6 +408,78 @@ describe('snmp checks', () => {
     assert.equal(runtime.error, 'no SNMP response (timed out)');
     assert.equal(runtime.metrics, null);
     assert.equal(agent.requests.length, 2, 'both attempts reached the agent');
+  });
+});
+
+describe('snmp walks', () => {
+  const ROOT = '1.3.6.1.2.1';
+  const OBJECTS = [
+    ['1.3.6.1.2.1.1.1.0', ber(0x04, Buffer.from('TrueNAS-SCALE-24.04'))],
+    ['1.3.6.1.2.1.1.2.0', berOid('1.3.6.1.4.1.50536')],
+    ['1.3.6.1.2.1.1.3.0', ber(0x43, unsignedBytes(123456700))],
+    ['1.3.6.1.2.1.1.4.0', ber(0x04, Buffer.from('ops@lab.test'))],
+    // A MAC address and a 64-bit counter, which must not print as a name or a rounded number.
+    ['1.3.6.1.2.1.2.2.1.6.1', ber(0x04, Buffer.from([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]))],
+    ['1.3.6.1.2.1.2.2.1.10.1', ber(0x46, Buffer.from([0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]))],
+  ];
+
+  test('lists the subtree in order and stops at the end of the view', async () => {
+    const agent = await fakeAgent((request) => nextInTable(request, OBJECTS, ROOT));
+
+    const result = await snmpWalk({ host: '127.0.0.1', port: agent.port, timeoutMs: 1000 });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.objects, [
+      { oid: '1.3.6.1.2.1.1.1.0', value: 'TrueNAS-SCALE-24.04' },
+      // An OID value is read as an OID, not as hex.
+      { oid: '1.3.6.1.2.1.1.2.0', value: '1.3.6.1.4.1.50536' },
+      { oid: '1.3.6.1.2.1.1.3.0', value: 123456700 },
+      { oid: '1.3.6.1.2.1.1.4.0', value: 'ops@lab.test' },
+      { oid: '1.3.6.1.2.1.2.2.1.6.1', value: { hex: '001122334455' } },
+      { oid: '1.3.6.1.2.1.2.2.1.10.1', value: 18446744073709551615n },
+    ]);
+    assert.equal(result.truncated, false);
+    assert.ok(agent.requests.every((request) => request.type === 0xa1), 'every request is a GETNEXT');
+    assert.equal(agent.requests[0].oids[0], ROOT);
+    assert.equal(agent.requests[0].community, 'public');
+  });
+
+  test('stops when the agent steps outside the root', async () => {
+    const objects = [
+      ['1.3.6.1.2.1.1.1.0', ber(0x04, Buffer.from('core-sw'))],
+      ['1.3.6.1.2.2.0.0', ber(0x02, Buffer.from([1]))],
+    ];
+    const agent = await fakeAgent((request) => nextInTable(request, objects, ROOT));
+
+    const result = await snmpWalk({ host: '127.0.0.1', port: agent.port, timeoutMs: 1000 });
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.objects, [{ oid: '1.3.6.1.2.1.1.1.0', value: 'core-sw' }]);
+    // The root, then the one object in it; the answer that left the tree ends the walk.
+    assert.equal(agent.requests.length, 2);
+  });
+
+  test('stops at the cap and says the list was cut', async () => {
+    const agent = await fakeAgent((request) => nextInTable(request, OBJECTS, ROOT));
+
+    const result = await snmpWalk({ host: '127.0.0.1', port: agent.port, timeoutMs: 1000, maxOids: 2 });
+
+    assert.deepEqual(
+      result.objects.map((entry) => entry.oid),
+      ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.2.0'],
+    );
+    assert.equal(result.truncated, true);
+    // Root, first, second: the third is asked for only to learn that more exists.
+    assert.equal(agent.requests.length, 3);
+  });
+
+  test('reports a silent agent and asks nothing further', async () => {
+    const agent = await fakeAgent(() => null);
+
+    const result = await snmpWalk({ host: '127.0.0.1', port: agent.port, timeoutMs: 100 });
+
+    assert.deepEqual(result, { ok: false, error: 'no SNMP response (timed out)' });
+    assert.equal(agent.requests.length, 1, 'a walk stops at the first unanswered request');
   });
 });
 

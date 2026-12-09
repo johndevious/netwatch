@@ -3,12 +3,14 @@
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
+const dgram = require('node:dgram');
 const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { beforeEach, afterEach, describe, test } = require('node:test');
 const { smtpServer } = require('./fake-smtp');
+const { ber, unsignedBytes, fakeAgent, nextInTable, closeAgents } = require('./fake-snmp');
 
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'server.js');
@@ -147,8 +149,8 @@ async function api(server, method, pathname, body, extra = {}) {
   return { status: res.status, body: json, text };
 }
 
-// --check and --probe both read a file and exit, so they share one synchronous spawn.
-function runCli(nodes, flag, settings = {}, env = {}) {
+// --check, --probe and --snmp-walk all read a file and exit, so they share one synchronous spawn.
+function runCli(nodes, flag, settings = {}, env = {}, args = []) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-cli-'));
   const configPath = path.join(dir, 'network.json');
   fs.writeFileSync(
@@ -156,7 +158,7 @@ function runCli(nodes, flag, settings = {}, env = {}) {
     `${JSON.stringify({ title: 'Scratch', mode: 'demo', ...settings, nodes }, null, 2)}\n`,
   );
   try {
-    return spawnSync(process.execPath, [SERVER, flag], {
+    return spawnSync(process.execPath, [SERVER, flag, ...args], {
       env: { ...process.env, CONFIG: configPath, ...env },
       encoding: 'utf8',
       // A CLI that lingers would block this process for good; cap it so it fails instead.
@@ -1149,6 +1151,97 @@ describe('node API', () => {
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stdout, /✗ down \(127\.0\.0\.1:\d+\) — connection refused/);
       assert.match(result.stdout, /0\/1 hosts answered/);
+    });
+  });
+
+  describe('snmp walk', () => {
+    test('explains a missing node, one that is not SNMP, and a call with no node', () => {
+      const missing = runCli(baseNodes(), '--snmp-walk', {}, {}, ['ghost']);
+      assert.equal(missing.status, 1);
+      assert.match(missing.stderr, /no node "ghost"/);
+
+      const noNode = runCli(baseNodes(), '--snmp-walk');
+      assert.equal(noNode.status, 1);
+      assert.match(noNode.stderr, /usage: node server\.js --snmp-walk <node id> \[root OID\]/);
+
+      const notSnmp = runCli(baseNodes(), '--snmp-walk', {}, {}, ['nas-01']);
+      assert.equal(notSnmp.status, 1);
+      assert.match(notSnmp.stderr, /nas-01 \(nas-01\) has no SNMP check to walk/);
+    });
+
+    test('names the reason when the walked agent does not answer', async () => {
+      // Bound but silent: the packet is delivered, and nothing comes back.
+      const agent = dgram.createSocket('udp4');
+      await new Promise((resolve) => agent.bind(0, '127.0.0.1', resolve));
+      try {
+        const result = runCli(
+          [{ id: 'nas', name: 'nas', kind: 'server', check: { type: 'snmp', host: '127.0.0.1', port: agent.address().port } }],
+          '--snmp-walk',
+          { timeoutMs: 100 },
+          {},
+          ['nas'],
+        );
+        assert.equal(result.status, 1, result.stdout);
+        assert.match(result.stderr, /✗ nas \(127\.0\.0\.1:\d+\) — no SNMP response \(timed out\)/);
+      } finally {
+        agent.close();
+      }
+    });
+
+    test('prints the header, every object and the count for a live agent', async () => {
+      const objects = [
+        ['1.3.6.1.2.1.1.1.0', ber(0x04, Buffer.from('TrueNAS-SCALE-24.04'))],
+        ['1.3.6.1.2.1.1.3.0', ber(0x43, unsignedBytes(123456700))],
+        ['1.3.6.1.2.1.2.2.1.6.1', ber(0x04, Buffer.from([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]))],
+      ];
+      const root = '1.3.6.1.2';
+      const agent = await fakeAgent((request) => nextInTable(request, objects, root));
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-walk-'));
+      const config = path.join(dir, 'network.json');
+      fs.writeFileSync(
+        config,
+        `${JSON.stringify(
+          {
+            mode: 'demo',
+            timeoutMs: 1000,
+            nodes: [
+              { id: 'nas', name: 'nas-01', kind: 'server', check: { type: 'snmp', host: '127.0.0.1', port: agent.port } },
+            ],
+          },
+          null,
+          2,
+        )}\n`,
+      );
+
+      try {
+        // Spawned rather than runCli: spawnSync would stop this process from answering the agent.
+        // The root is the second argument, and one outside the default proves it is read: the MAC
+        // address below sits under 1.2.2, which the default root would leave out.
+        const child = spawn(process.execPath, [SERVER, '--snmp-walk', 'nas', root], {
+          env: { ...process.env, CONFIG: config },
+        });
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk) => {
+          stdout += chunk;
+        });
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk;
+        });
+        const code = await new Promise((resolve) => child.on('close', resolve));
+
+        assert.equal(code, 0, stderr);
+        assert.deepEqual(stdout.trimEnd().split('\n'), [
+          `nas-01 — 127.0.0.1:${agent.port}, SNMPv2c, from ${root}`,
+          '1.3.6.1.2.1.1.1.0 = "TrueNAS-SCALE-24.04"',
+          '1.3.6.1.2.1.1.3.0 = 123456700',
+          '1.3.6.1.2.1.2.2.1.6.1 = 0x001122334455',
+          '3 objects',
+        ]);
+      } finally {
+        closeAgents();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
   });
 

@@ -8,6 +8,7 @@ const { Monitor } = require('./lib/monitor');
 const { Journal } = require('./lib/journal');
 const { SseHub } = require('./lib/sse');
 const { readEmailSettings } = require('./lib/smtp');
+const { snmpWalk, WALK_ROOT } = require('./lib/snmp');
 const { version: VERSION } = require('./package.json');
 
 const ROOT = __dirname;
@@ -100,6 +101,15 @@ for (const problem of secretWarnings) console.error(`netwatch: config: ${problem
 if (process.argv.includes('--probe')) {
   probeConfig().then((failed) => {
     process.exitCode = failed ? 1 : 0;
+  });
+  return;
+}
+
+// The node id follows the flag, and the root OID is optional after it.
+const walkIndex = process.argv.indexOf('--snmp-walk');
+if (walkIndex !== -1) {
+  walkConfig(process.argv[walkIndex + 1], process.argv[walkIndex + 2]).then((code) => {
+    process.exitCode = code;
   });
   return;
 }
@@ -513,6 +523,56 @@ function checkProblems(id, check) {
     problems.push(`node "${id}" has an SNMP port outside 1 to 65535`);
   }
   return problems;
+}
+
+// One host's subtree, read object by object, so an operator can see what an agent offers before
+// deciding what the dashboard should read from it. It talks to the device even in demo mode, as
+// --probe does, because the device's answer is the whole point.
+async function walkConfig(id, rootOid) {
+  const node = id ? config.nodes.find((entry) => entry && entry.id === id) : null;
+  if (!node) {
+    console.error(
+      id ? `${CONFIG_PATH}: no node "${id}"` : 'usage: node server.js --snmp-walk <node id> [root OID]',
+    );
+    return 1;
+  }
+  const check = node.check || {};
+  if (check.type !== 'snmp') {
+    console.error(`${node.name} (${node.id}) has no SNMP check to walk`);
+    return 1;
+  }
+
+  const port = Number(check.port) || 161;
+  const root = rootOid || WALK_ROOT;
+  const result = await snmpWalk({
+    host: check.host,
+    port,
+    community: check.community || process.env.NETWATCH_SNMP_COMMUNITY || 'public',
+    version: check.version,
+    root,
+    timeoutMs: Number(config.timeoutMs) || 3000,
+  });
+  if (!result.ok) {
+    console.error(`✗ ${node.name} (${check.host}:${port}) — ${result.error}`);
+    return 1;
+  }
+
+  // The community is left out on purpose: it is the config's secret, and this output is made to be
+  // pasted somewhere.
+  console.log(`${node.name} — ${check.host}:${port}, SNMPv${check.version === '1' ? '1' : '2c'}, from ${root}`);
+  for (const { oid, value } of result.objects) {
+    // Text is quoted so an empty value and its edges are visible; binary carries the prefix that
+    // says it is not a name.
+    let shown = value;
+    if (typeof value === 'string') shown = JSON.stringify(value);
+    else if (value && typeof value === 'object') shown = `0x${value.hex}`;
+    console.log(`${oid} = ${shown}`);
+  }
+  const count = result.objects.length;
+  if (!count) console.log(`no objects answered under ${root}`);
+  else if (result.truncated) console.log(`${count} objects, stopped at the limit — pass a narrower root OID to see further`);
+  else console.log(`${count} object${count === 1 ? '' : 's'}`);
+  return 0;
 }
 
 // One live pass over every configured host, so a config can be checked against reality before
