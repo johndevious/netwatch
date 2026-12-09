@@ -873,10 +873,10 @@ function inlineEditor(node, options) {
   return row;
 }
 
-// One row per object, each a button that copies its OID; Copy all copies every line. The status
-// line says what reached the clipboard, because a copy that failed must not look like one that
-// worked.
-function showWalk(panel, payload) {
+// One row per object: the line copies its OID, Add makes it one the check reads, and Copy all
+// copies every line. The status line says what reached the clipboard, because a copy that failed
+// must not look like one that worked.
+function showWalk(panel, payload, host) {
   const count = payload.objects.length;
   const head = document.createElement('p');
   head.className = 'snmp-walk-head';
@@ -888,6 +888,14 @@ function showWalk(panel, payload) {
   status.setAttribute('role', 'status');
   head.append(summary, status);
 
+  // The check's own readings, as the walk found them saved: a label, the OID it reads, and the
+  // limit it warns above when it has one.
+  let extras = Array.isArray(payload.oids) ? payload.oids.slice() : [];
+  // The label a Change is re-pointing, empty while the form is adding. One form serves both,
+  // because both end with one label and one OID.
+  let replacing = '';
+  const useButtons = [];
+
   let reset = 0;
   const tell = (text) => {
     status.textContent = text;
@@ -897,9 +905,70 @@ function showWalk(panel, payload) {
     }, 1600);
   };
 
+  // Where a refused Change or Remove is shown: below the form, so the error does not vanish with
+  // the form that was open when it happened.
+  const problem = document.createElement('span');
+  problem.className = 'snmp-add-msg';
+  problem.setAttribute('role', 'status');
+
+  // The check's own readings, each with the two ways to fix one: Change re-points the label at an
+  // OID picked from the list, Remove takes the reading out of the check, so a mistyped OID is a
+  // wrong line here and not a hand edit of network.json and a reload.
+  const extrasBox = document.createElement('div');
+  extrasBox.className = 'snmp-extra-list';
+
+  const extrasHead = document.createElement('p');
+  extrasHead.className = 'snmp-extra-head';
+  extrasHead.textContent = 'Extra OIDs this check reads';
+
+  const renderExtras = () => {
+    extrasBox.hidden = !extras.length;
+    const rows = extras.map((entry) => {
+      const row = document.createElement('div');
+      row.className = 'snmp-extra';
+
+      const name = document.createElement('span');
+      name.className = 'snmp-extra-label';
+      name.textContent = entry.label;
+      name.title = entry.label;
+
+      const oidText = document.createElement('span');
+      oidText.className = 'snmp-extra-oid';
+      oidText.textContent = entry.oid;
+
+      const change = document.createElement('button');
+      change.type = 'button';
+      change.className = 'snmp-extra-change';
+      change.textContent = 'Change';
+      change.title = 'Read another OID as this label';
+      change.addEventListener('click', () => startReplace(entry.label));
+
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'snmp-extra-remove';
+      remove.textContent = 'Remove';
+      remove.title = 'Stop reading this OID';
+      remove.addEventListener('click', () => dropOid(entry, remove));
+
+      row.append(name, oidText);
+      // A limit belongs to the label, so a Change keeps it: it is shown beside the OID it applies to.
+      if (entry.above != null) {
+        const above = document.createElement('span');
+        above.className = 'snmp-extra-above';
+        above.textContent = `above ${entry.above}`;
+        above.title = 'The card warns when the reading goes above this';
+        row.append(above);
+      }
+      row.append(change, remove);
+      return row;
+    });
+    extrasBox.replaceChildren(extrasHead, ...rows);
+  };
+  renderExtras();
+
   if (!count) {
     status.textContent = 'No objects answered.';
-    panel.replaceChildren(head);
+    panel.replaceChildren(head, extrasBox, problem);
     return;
   }
 
@@ -914,9 +983,151 @@ function showWalk(panel, payload) {
   });
   head.append(copyAll);
 
+  // The OID a line's Add chose and the label it will be saved under. The label is the card's name
+  // for the reading, so it is typed rather than cut out of the OID's last number.
+  let chosenOid = '';
+  const form = document.createElement('form');
+  form.className = 'snmp-add-form';
+  form.hidden = true;
+
+  const chosen = document.createElement('span');
+  chosen.className = 'snmp-add-oid';
+
+  const label = document.createElement('input');
+  label.className = 'snmp-add-label';
+  label.name = 'label';
+  label.maxLength = 24;
+  label.required = true;
+  label.placeholder = 'label';
+  label.setAttribute('aria-label', 'Label for this OID');
+
+  const add = document.createElement('button');
+  add.type = 'submit';
+  add.className = 'snmp-add-save';
+  add.textContent = 'Add';
+
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'snmp-add-cancel';
+  cancel.textContent = 'Cancel';
+  cancel.addEventListener('click', () => closeForm());
+
+  form.append(chosen, label, add, cancel);
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const text = label.value.trim();
+    if (!text || !chosenOid) {
+      problem.textContent = 'Type a label of 1 to 24 characters';
+      label.focus();
+      return;
+    }
+    add.disabled = true;
+    problem.textContent = '';
+    try {
+      const res = await mutate(`/api/nodes/${encodeURIComponent(host.id)}/oids`, {
+        method: 'POST',
+        body: JSON.stringify({ label: text, oid: chosenOid }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
+      // The editor is open, so its row keeps its place and this panel stays where it is; only the
+      // rest of the page takes the reading the check now also makes.
+      extras = [...extras, { label: text, oid: chosenOid, above: null }];
+      apply(body);
+      form.hidden = true;
+      label.value = '';
+      renderExtras();
+      tell(`Added ${text}`);
+    } catch (err) {
+      problem.textContent = err.message || 'Could not add the OID';
+    } finally {
+      add.disabled = false;
+    }
+  });
+
+  // Back to adding: the form hides the label and its button while a Change is open, and the line
+  // buttons say Add again, so one Cancel undoes the whole of either mode.
+  const closeForm = () => {
+    form.hidden = true;
+    replacing = '';
+    label.hidden = false;
+    label.required = true;
+    add.hidden = false;
+    for (const use of useButtons) {
+      use.textContent = 'Add';
+      use.title = 'Read this OID with the check';
+    }
+  };
+
+  // A Change takes its OID from the walk list, because a typed one is exactly the mistake being
+  // fixed: the form says which label it moves, and the next line clicked is what it moves to.
+  const startReplace = (labelName) => {
+    replacing = labelName;
+    chosen.textContent = `Pick the OID to read as ${labelName}`;
+    label.hidden = true;
+    label.required = false;
+    add.hidden = true;
+    problem.textContent = '';
+    form.hidden = false;
+    for (const use of useButtons) {
+      use.textContent = 'Use';
+      use.title = `Read this OID as ${labelName}`;
+    }
+    form.scrollIntoView({ block: 'nearest' });
+  };
+
+  const changeOid = async (oid) => {
+    const labelName = replacing;
+    if (!labelName) return;
+    problem.textContent = '';
+    for (const use of useButtons) use.disabled = true;
+    try {
+      const res = await mutate(
+        `/api/nodes/${encodeURIComponent(host.id)}/oids/${encodeURIComponent(labelName)}`,
+        { method: 'PUT', body: JSON.stringify({ oid }) },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
+      extras = extras.map((entry) => (entry.label === labelName ? { ...entry, oid } : entry));
+      closeForm();
+      renderExtras();
+      apply(body);
+      tell(`Changed ${labelName} to ${oid}`);
+    } catch (err) {
+      problem.textContent = err.message || 'Could not change the OID';
+    } finally {
+      for (const use of useButtons) use.disabled = false;
+    }
+  };
+
+  const dropOid = async (entry, button) => {
+    button.disabled = true;
+    problem.textContent = '';
+    try {
+      const res = await mutate(
+        `/api/nodes/${encodeURIComponent(host.id)}/oids/${encodeURIComponent(entry.label)}`,
+        { method: 'DELETE' },
+      );
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
+      if (replacing === entry.label) closeForm();
+      extras = extras.filter((other) => other !== entry);
+      renderExtras();
+      apply(body);
+      tell(`Removed ${entry.label}`);
+    } catch (err) {
+      problem.textContent = err.message || 'Could not remove the OID';
+      button.disabled = false;
+    }
+  };
+
   const list = document.createElement('div');
   list.className = 'snmp-walk-list';
   payload.objects.forEach(({ oid }, index) => {
+    const line = document.createElement('div');
+    line.className = 'snmp-oid-row';
+
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'snmp-oid';
@@ -925,10 +1136,32 @@ function showWalk(panel, payload) {
     row.addEventListener('click', async () => {
       tell((await copyText(oid)) ? 'OID copied' : 'Copy failed');
     });
-    list.append(row);
+
+    const use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'snmp-add';
+    use.textContent = 'Add';
+    use.title = 'Read this OID with the check';
+    use.addEventListener('click', () => {
+      // While a Change is open the line is the OID it moves to, so the pick is the save.
+      if (replacing) return changeOid(oid);
+      chosenOid = oid;
+      chosen.textContent = oid;
+      problem.textContent = '';
+      label.value = '';
+      form.hidden = false;
+      label.focus();
+      // The list scrolls, so a form opened below its edge would be a field the operator has to
+      // scroll to find; the focus reaches the input, and this reaches the buttons under it.
+      form.scrollIntoView({ block: 'nearest' });
+    });
+
+    useButtons.push(use);
+    line.append(row, use);
+    list.append(line);
   });
 
-  panel.replaceChildren(head, list);
+  panel.replaceChildren(head, list, extrasBox, form, problem);
   if (payload.truncated) {
     const note = document.createElement('p');
     note.className = 'snmp-walk-note';
@@ -1013,7 +1246,7 @@ function editorRow(host) {
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
-      showWalk(walked, payload);
+      showWalk(walked, payload, host);
     } catch (err) {
       walked.className = 'snmp-walk-out bad';
       walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;

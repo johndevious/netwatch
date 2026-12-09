@@ -1400,7 +1400,7 @@ test(
         await page.evaluate(() =>
           Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }),
         );
-        await page.click('#hosts .host-row.editing .snmp-oid:nth-of-type(2)');
+        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-oid');
         await page.waitForFunction(
           () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'OID copied',
           null,
@@ -1408,6 +1408,73 @@ test(
         );
         await page.evaluate(() => delete navigator.clipboard);
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.3.0');
+
+        // Add on a line makes that OID part of the check, saved to network.json the way the
+        // editor's own fields are. The label is typed, and the walk panel stays where it is: the
+        // editor is open, so its row keeps its place across the redraw the add brings.
+        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(1) .snmp-add');
+        await page.fill('#hosts .host-row.editing .snmp-add-label', 'descr');
+        await page.click('#hosts .host-row.editing .snmp-add-save');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'Added descr',
+          null,
+          { timeout: 15000 },
+        );
+        const saved = JSON.parse(fs.readFileSync(server.configPath, 'utf8'));
+        assert.deepEqual(saved.nodes.find((node) => node.name === 'snmp-01').check.oids, {
+          descr: '1.3.6.1.2.1.1.1.0',
+        });
+
+        // The reading the check now makes is listed under the result. Change takes its new OID
+        // from another line, because a typed one is the mistake being fixed, and Remove takes the
+        // reading out of the check again.
+        const listed = await page.$eval('#hosts .host-row.editing .snmp-extra', (row) => ({
+          label: row.querySelector('.snmp-extra-label').textContent,
+          oid: row.querySelector('.snmp-extra-oid').textContent,
+        }));
+        assert.deepEqual(listed, { label: 'descr', oid: '1.3.6.1.2.1.1.1.0' });
+
+        await page.click('#hosts .host-row.editing .snmp-extra-change');
+        await page.waitForFunction(
+          () =>
+            document.querySelector('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add')
+              .textContent === 'Use',
+          null,
+          { timeout: 5000 },
+        );
+        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add');
+        await page.waitForFunction(
+          () =>
+            document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent ===
+            'Changed descr to 1.3.6.1.2.1.1.3.0',
+          null,
+          { timeout: 15000 },
+        );
+        const changed = await page.$eval('#hosts .host-row.editing .snmp-extra-oid', (oid) => oid.textContent);
+        assert.equal(changed, '1.3.6.1.2.1.1.3.0');
+        assert.deepEqual(
+          JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
+            .check.oids,
+          { descr: '1.3.6.1.2.1.1.3.0' },
+        );
+
+        await page.click('#hosts .host-row.editing .snmp-extra-remove');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'Removed descr',
+          null,
+          { timeout: 15000 },
+        );
+        const dropped = JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find(
+          (node) => node.name === 'snmp-01',
+        );
+        // The last reading went with its map, so the file still passes --check.
+        assert.equal('oids' in dropped.check, false);
+        assert.equal(
+          await page.evaluate(
+            () => document.querySelectorAll('#hosts .host-row.editing .snmp-extra').length,
+          ),
+          0,
+        );
 
         // The walk disabled its own button, so the focus is not in the form anymore: Cancel is
         // clicked, and the page that the later steps see is the one that loaded.

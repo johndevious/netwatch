@@ -45,6 +45,9 @@ const OPEN_TO_LAN = !TOKEN && !LOOPBACK_HOST.test(HOST);
 const CONFIG_IS_TEMPLATE = process.env.NETWATCH_CONFIG_TEMPLATE === '1';
 const MAX_BODY = 16384;
 const HOST_PATTERN = /^[A-Za-z0-9._:%-]{1,253}$/;
+// An extra OID is a dotted number and nothing else: a walk prints one, and a typo here is read by
+// every poll, so it is refused once rather than reported forever.
+const OID_PATTERN = /^\d+(\.\d+)+$/;
 const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
 const KINDS = new Set([...INFRA_KINDS, 'server', 'storage', 'client']);
 
@@ -542,7 +545,7 @@ function checkProblems(id, check) {
         const entry = extra[label];
         const spec = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
         const oid = spec ? spec.oid : entry;
-        if (typeof oid !== 'string' || !/^\d+(\.\d+)+$/.test(oid)) {
+        if (typeof oid !== 'string' || !OID_PATTERN.test(oid)) {
           problems.push(`node "${id}" has an extra OID "${oid}" that is not a dotted number`);
         }
         if (spec && !(typeof spec.above === 'number' && Number.isFinite(spec.above))) {
@@ -614,6 +617,21 @@ async function walkConfig(id, rootOid) {
 // the request. A longer read belongs in --snmp-walk, which no page is waiting on.
 const WALK_BUDGET_MS = 15000;
 
+// The extra OIDs a check reads, in the shape the walk panel lists them: a label, the OID it reads
+// and the limit it warns above when it has one, which a replacement keeps.
+function extraOidEntries(check) {
+  const map = check && check.oids;
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return [];
+  return Object.entries(map).map(([label, spec]) => {
+    const object = spec && typeof spec === 'object' && !Array.isArray(spec);
+    return {
+      label,
+      oid: object ? String(spec.oid) : String(spec),
+      above: object && Number.isFinite(spec.above) ? spec.above : null,
+    };
+  });
+}
+
 // The Walk button in a host's editor: the same read --snmp-walk makes, but it reads the saved
 // check, so the address it names is the one the monitor uses. Values leave as text because a page
 // shows lines; binary keeps its 0x prefix so a MAC address is not shown as a name.
@@ -633,7 +651,127 @@ async function walkRoute(req, res) {
     address: `${target.host}:${target.port}`,
     truncated: result.truncated,
     objects: result.objects.map(({ oid, value }) => ({ oid, value: valueText(value) })),
+    // The readings the check already makes, so the panel can show a wrong one and offer to fix it.
+    oids: extraOidEntries(check),
   });
+}
+
+// The Walk button lists what a device holds, and this is how one of those OIDs joins the check
+// without a hand edit: the label is what the card calls the reading, and the OID is read with the
+// fixed three. It is a request of its own because the editor's Save owns the fields it shows, and
+// this changes the map the editor deliberately keeps as it is.
+async function addOidRoute(req, res, id) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+
+  const node = config.nodes.find((entry) => entry && entry.id === id);
+  if (!node) return send(res, 404, { error: 'Node not found' });
+  if (!node.check || node.check.type !== 'snmp') {
+    return send(res, 400, { error: `${node.name} has no SNMP check` });
+  }
+
+  const label = String(body.label == null ? '' : body.label).trim();
+  const oid = String(body.oid == null ? '' : body.oid).trim();
+  if (!label || label.length > 24) {
+    return send(res, 400, { error: 'Label must be between 1 and 24 characters' });
+  }
+  if (!OID_PATTERN.test(oid)) return send(res, 400, { error: 'OID must be a dotted number' });
+
+  const extra =
+    node.check.oids && typeof node.check.oids === 'object' && !Array.isArray(node.check.oids)
+      ? node.check.oids
+      : {};
+  // A label is the card's name for the reading, so a second OID under one would hide the first,
+  // and a second label for one OID would read the same object twice.
+  if (Object.hasOwn(extra, label)) {
+    return send(res, 400, { error: `An OID is already read as "${label}"` });
+  }
+  const same = Object.entries(extra).find(
+    ([, spec]) => (typeof spec === 'string' ? spec : spec && spec.oid) === oid,
+  );
+  if (same) return send(res, 400, { error: `That OID is already read as "${same[0]}"` });
+  // The cap keeps the reply inside what a small agent will send, which is why they ride in one GET.
+  if (Object.keys(extra).length >= MAX_EXTRA_OIDS) {
+    return send(res, 400, { error: `An SNMP check reads at most ${MAX_EXTRA_OIDS} extra OIDs` });
+  }
+
+  const saved = snapshotNodes();
+  // A new check object rather than an edit in place: the monitor holds the check it was given, and
+  // a save that fails has to put back the one that was there.
+  node.check = { ...node.check, oids: { ...extra, [label]: oid } };
+  try {
+    saveConfig();
+  } catch (err) {
+    restoreNodes(saved);
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+
+  // The same host with one more reading: its counters, history and stretch clocks stay. Re-pointing
+  // a host is what updateNode resets.
+  monitor.setCheck(id, node.check);
+  monitor.describeChange(`${node.name} now also reads ${label} (${oid})`, id);
+  return send(res, 200, monitor.snapshot());
+}
+
+// A label can point at the wrong OID — a typo, or a column the device moved — and the panel's list
+// of the check's own readings is where that is fixed: PUT reads the same label from another OID,
+// DELETE takes the reading out. Both are requests of their own for the reason Add is: the editor's
+// Save owns the fields it shows, and keeps this map as it finds it.
+async function changeOidRoute(req, res, id, label) {
+  const node = config.nodes.find((entry) => entry && entry.id === id);
+  if (!node) return send(res, 404, { error: 'Node not found' });
+  if (!node.check || node.check.type !== 'snmp') {
+    return send(res, 400, { error: `${node.name} has no SNMP check` });
+  }
+
+  const extra =
+    node.check.oids && typeof node.check.oids === 'object' && !Array.isArray(node.check.oids)
+      ? node.check.oids
+      : {};
+  if (!Object.hasOwn(extra, label)) {
+    return send(res, 404, { error: `No extra OID is read as "${label}"` });
+  }
+
+  // A PUT names the new OID; a DELETE names none, and its own method says what to do with the label.
+  let entry;
+  if (req.method === 'PUT') {
+    const body = await readJson(req);
+    if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+    const oid = String(body.oid == null ? '' : body.oid).trim();
+    if (!OID_PATTERN.test(oid)) return send(res, 400, { error: 'OID must be a dotted number' });
+    // One object, one label: a second label for this OID would read the same object twice.
+    const same = Object.entries(extra).find(
+      ([other, spec]) => other !== label && (typeof spec === 'string' ? spec : spec && spec.oid) === oid,
+    );
+    if (same) return send(res, 400, { error: `That OID is already read as "${same[0]}"` });
+    const saved = extra[label];
+    // The limit belongs to the label — it is what the card warns about — so the new OID keeps it.
+    entry = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved, oid } : oid;
+  }
+
+  const next = { ...extra };
+  if (entry === undefined) delete next[label];
+  else next[label] = entry;
+
+  const saved = snapshotNodes();
+  // A new check object rather than an edit in place: a save that fails has to put back the one
+  // the monitor is still reading.
+  node.check = { ...node.check };
+  // The config refuses an empty map, so the last removal drops the field with it.
+  if (Object.keys(next).length) node.check.oids = next;
+  else delete node.check.oids;
+  try {
+    saveConfig();
+  } catch (err) {
+    restoreNodes(saved);
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+
+  // The same host, reading one OID more or less: its counters, history and stretch clocks stay.
+  monitor.setCheck(id, node.check);
+  if (entry === undefined) monitor.describeChange(`${node.name} no longer reads ${label}`, id);
+  else monitor.describeChange(`${node.name} now reads ${label} (${entry.oid || entry})`, id);
+  return send(res, 200, monitor.snapshot());
 }
 
 // One live pass over every configured host, so a config can be checked against reality before
@@ -1358,6 +1496,23 @@ const server = http.createServer(async (req, res) => {
     }
     if (nodeMatch && req.method === 'DELETE') {
       return removeNodeRoute(res, nodeMatch[1], url.searchParams.get('mode'));
+    }
+
+    // The walk lists a device's objects; this makes one of them part of the check.
+    const oidMatch = url.pathname.match(/^\/api\/nodes\/([A-Za-z0-9_-]{1,64})\/oids$/);
+    if (oidMatch && req.method === 'POST') return await addOidRoute(req, res, oidMatch[1]);
+
+    // One of those readings, named by the label it is read as: PUT moves it to another OID, and
+    // DELETE takes it out. The label is encoded, so a space or a slash in one still reaches here.
+    const labelMatch = url.pathname.match(/^\/api\/nodes\/([A-Za-z0-9_-]{1,64})\/oids\/(.+)$/);
+    if (labelMatch && (req.method === 'PUT' || req.method === 'DELETE')) {
+      let label;
+      try {
+        label = decodeURIComponent(labelMatch[2]);
+      } catch {
+        return send(res, 400, { error: 'Invalid label' });
+      }
+      return await changeOidRoute(req, res, labelMatch[1], label);
     }
 
     const muteMatch = url.pathname.match(/^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/mute$/);

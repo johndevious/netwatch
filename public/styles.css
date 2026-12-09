@@ -1101,6 +1101,14 @@ dialog.confirm::backdrop {
   overflow: auto;
 }
 
+/* The copy line and its Add button sit side by side: one click copies an OID, the other puts it
+   into the check, so they must not be easy to hit by mistake. */
+.snmp-oid-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .snmp-oid {
   padding: 1px 4px;
   border: 0;
@@ -1111,6 +1119,131 @@ dialog.confirm::backdrop {
   text-align: left;
   white-space: pre;
   cursor: copy;
+}
+
+.snmp-oid-row .snmp-oid {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.snmp-add,
+.snmp-extra-change,
+.snmp-extra-remove {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid #1e2c39;
+  border-radius: 5px;
+  background: #0d1a23;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.snmp-add:hover,
+.snmp-add:focus-visible,
+.snmp-extra-change:hover,
+.snmp-extra-change:focus-visible,
+.snmp-extra-remove:hover,
+.snmp-extra-remove:focus-visible {
+  color: var(--text);
+}
+
+/* The readings the check already makes. Change points a label at another line's OID, Remove takes
+   the reading out, so a wrong one is fixed here rather than in the file. */
+.snmp-extra-list {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #1e2c39;
+}
+
+.snmp-extra-head {
+  margin: 0 0 2px;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+
+.snmp-extra {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.snmp-extra-label {
+  flex: none;
+  max-width: 96px;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snmp-extra-oid {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  color: var(--muted);
+  white-space: pre;
+}
+
+.snmp-extra-above {
+  flex: none;
+  color: var(--dim);
+  font-size: 10.5px;
+}
+
+/* What a line's Add opens: the OID it will read, the label the card shows, and one button. */
+.snmp-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #1e2c39;
+}
+
+.snmp-add-oid {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.snmp-add-label {
+  width: 104px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #0d1a23;
+  color: var(--text);
+  font: inherit;
+}
+
+.snmp-add-save,
+.snmp-add-cancel {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: #0d1a23;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.snmp-add-save {
+  border-color: #1f9e9e;
+  color: #eafffa;
+}
+
+.snmp-add-save:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.snmp-add-msg {
+  color: var(--bad);
+  font-size: 10.5px;
 }
 
 .snmp-oid:hover,

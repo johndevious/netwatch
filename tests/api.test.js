@@ -1364,6 +1364,8 @@ describe('node API', () => {
           { oid: '1.3.6.1.2.1.1.3.0', value: '123456700' },
           { oid: '1.3.6.1.2.1.2.2.1.6.1', value: '0x001122334455' },
         ]);
+        // A new host reads no extra OIDs, and the panel needs the field to know that.
+        assert.deepEqual(res.body.oids, []);
       } finally {
         closeAgents();
       }
@@ -1392,6 +1394,168 @@ describe('node API', () => {
         refused(await api(server, 'POST', '/api/snmp/walk', { node: 'silent-01' }), 502, 'no SNMP response (timed out)');
       } finally {
         closeAgents();
+      }
+    });
+  });
+
+  describe('extra OIDs', () => {
+    // A check that reads OIDs of its own, one of them with a limit, so an add has something to keep.
+    const withSnmp = (oids) => [
+      ...baseNodes(),
+      {
+        id: 'nas-02',
+        name: 'nas-02',
+        kind: 'server',
+        tier: 3,
+        parent: 'sw',
+        check: { type: 'snmp', host: '127.0.0.1', oids },
+      },
+    ];
+
+    test('adds a walked OID to a check and leaves the one with a limit alone', async () => {
+      const own = await startServer(withSnmp({ load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 } }));
+      try {
+        const res = await api(own, 'POST', '/api/nodes/nas-02/oids', {
+          label: 'temp',
+          oid: '1.3.6.1.2.1.99.1.1.1.4.1',
+        });
+        assert.equal(res.status, 200, res.text);
+        // The add lands in the file, and the entry that carried a limit keeps it.
+        const check = fileNode(own, 'nas-02').check;
+        assert.equal(check.host, '127.0.0.1');
+        assert.deepEqual(check.oids, {
+          load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+          temp: '1.3.6.1.2.1.99.1.1.1.4.1',
+        });
+      } finally {
+        await own.stop();
+      }
+    });
+
+    test('refuses a label or an OID the check already reads, and an eleventh OID', async () => {
+      const ten = {};
+      for (let index = 0; index < 10; index += 1) ten[`oid${index}`] = `1.3.6.1.2.1.99.1.1.1.${index}.1`;
+      const own = await startServer(withSnmp(ten));
+      try {
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-02/oids', { label: 'oid0', oid: '1.3.6.1.2.1.99.2.1.1.4.1' }),
+          400,
+          'An OID is already read as "oid0"',
+        );
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-02/oids', { label: 'again', oid: '1.3.6.1.2.1.99.1.1.1.3.1' }),
+          400,
+          'That OID is already read as "oid3"',
+        );
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-02/oids', { label: 'temp', oid: '1.3.6.1.2.1.99.2.1.1.4.1' }),
+          400,
+          'An SNMP check reads at most 10 extra OIDs',
+        );
+        // None of the three changed the file.
+        assert.equal(Object.keys(fileNode(own, 'nas-02').check.oids).length, 10);
+      } finally {
+        await own.stop();
+      }
+    });
+
+    test('refuses a bad label, a bad OID, a host without an SNMP check and an unknown node', async () => {
+      const own = await startServer(withSnmp());
+      try {
+        const oid = '1.3.6.1.2.1.1.1.0';
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-02/oids', { label: '   ', oid }),
+          400,
+          'Label must be between 1 and 24 characters',
+        );
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-02/oids', { label: 'x'.repeat(25), oid }),
+          400,
+          'Label must be between 1 and 24 characters',
+        );
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-02/oids', { label: 'descr', oid: 'not-an-oid' }),
+          400,
+          'OID must be a dotted number',
+        );
+        refused(
+          await api(own, 'POST', '/api/nodes/nas-01/oids', { label: 'descr', oid }),
+          400,
+          'nas-01 has no SNMP check',
+        );
+        refused(await api(own, 'POST', '/api/nodes/ghost/oids', { label: 'descr', oid }), 404, 'Node not found');
+      } finally {
+        await own.stop();
+      }
+    });
+
+    test('points a label at another OID and keeps the limit it warns above', async () => {
+      const own = await startServer(
+        withSnmp({
+          load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+          temp: '1.3.6.1.2.1.99.2.1.1.4.1',
+        }),
+      );
+      try {
+        const moved = await api(own, 'PUT', '/api/nodes/nas-02/oids/load', {
+          oid: '1.3.6.1.2.1.99.1.1.1.6.1',
+        });
+        assert.equal(moved.status, 200, moved.text);
+        // The limit is the label's, not the OID's, so the new OID keeps it and the other entry is untouched.
+        assert.deepEqual(fileNode(own, 'nas-02').check.oids, {
+          load: { oid: '1.3.6.1.2.1.99.1.1.1.6.1', above: 4 },
+          temp: '1.3.6.1.2.1.99.2.1.1.4.1',
+        });
+
+        // A refusal changes nothing, so the OID the label read before is still the one in the file.
+        refused(
+          await api(own, 'PUT', '/api/nodes/nas-02/oids/load', { oid: '1.3.6.1.2.1.99.2.1.1.4.1' }),
+          400,
+          'That OID is already read as "temp"',
+        );
+        refused(
+          await api(own, 'PUT', '/api/nodes/nas-02/oids/load', { oid: 'not-an-oid' }),
+          400,
+          'OID must be a dotted number',
+        );
+        refused(
+          await api(own, 'PUT', '/api/nodes/nas-02/oids/ghost', { oid: '1.3.6.1.2.1.99.1.1.1.7.1' }),
+          404,
+          'No extra OID is read as "ghost"',
+        );
+        refused(
+          await api(own, 'PUT', '/api/nodes/nas-01/oids/load', { oid: '1.3.6.1.2.1.99.1.1.1.7.1' }),
+          400,
+          'nas-01 has no SNMP check',
+        );
+        assert.equal(fileNode(own, 'nas-02').check.oids.load.oid, '1.3.6.1.2.1.99.1.1.1.6.1');
+      } finally {
+        await own.stop();
+      }
+    });
+
+    test('removes an extra OID by an encoded label and drops the map with the last one', async () => {
+      const own = await startServer(
+        withSnmp({
+          'disk space': '1.3.6.1.2.1.99.2.1.1.4.1',
+          temp: '1.3.6.1.2.1.99.1.1.1.5.1',
+        }),
+      );
+      try {
+        const removed = await api(own, 'DELETE', `/api/nodes/nas-02/oids/${encodeURIComponent('disk space')}`);
+        assert.equal(removed.status, 200, removed.text);
+        assert.deepEqual(fileNode(own, 'nas-02').check.oids, { temp: '1.3.6.1.2.1.99.1.1.1.5.1' });
+
+        // The config refuses an empty map, so the last removal takes the field with it.
+        assert.equal((await api(own, 'DELETE', '/api/nodes/nas-02/oids/temp')).status, 200);
+        assert.equal(fileNode(own, 'nas-02').check.oids, undefined);
+        refused(
+          await api(own, 'DELETE', '/api/nodes/nas-02/oids/temp'),
+          404,
+          'No extra OID is read as "temp"',
+        );
+      } finally {
+        await own.stop();
       }
     });
   });
