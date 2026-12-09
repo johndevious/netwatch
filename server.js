@@ -8,7 +8,7 @@ const { Monitor } = require('./lib/monitor');
 const { Journal } = require('./lib/journal');
 const { SseHub } = require('./lib/sse');
 const { readEmailSettings } = require('./lib/smtp');
-const { snmpWalk, WALK_ROOT } = require('./lib/snmp');
+const { snmpWalk, WALK_ROOT, MAX_EXTRA_OIDS, valueText } = require('./lib/snmp');
 const { version: VERSION } = require('./package.json');
 
 const ROOT = __dirname;
@@ -522,6 +522,35 @@ function checkProblems(id, check) {
   if (type === 'snmp' && port != null && !(Number.isInteger(port) && port > 0 && port <= 65535)) {
     problems.push(`node "${id}" has an SNMP port outside 1 to 65535`);
   }
+  if (check.oids != null && type !== 'snmp') {
+    problems.push(`node "${id}" has extra OIDs, which only snmp checks use`);
+  } else if (type === 'snmp' && check.oids != null) {
+    const extra = check.oids;
+    const labels =
+      extra && typeof extra === 'object' && !Array.isArray(extra) ? Object.keys(extra) : null;
+    if (!labels) {
+      problems.push(`node "${id}" needs extra OIDs as a map of label to OID`);
+    } else if (!labels.length) {
+      problems.push(`node "${id}" has an empty extra OIDs map`);
+    } else if (labels.length > MAX_EXTRA_OIDS) {
+      problems.push(`node "${id}" has more than ${MAX_EXTRA_OIDS} extra OIDs`);
+    } else {
+      for (const label of labels) {
+        if (!label.trim() || label.length > 24) {
+          problems.push(`node "${id}" needs an extra OID label of 1 to 24 characters`);
+        }
+        const entry = extra[label];
+        const spec = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : null;
+        const oid = spec ? spec.oid : entry;
+        if (typeof oid !== 'string' || !/^\d+(\.\d+)+$/.test(oid)) {
+          problems.push(`node "${id}" has an extra OID "${oid}" that is not a dotted number`);
+        }
+        if (spec && !(typeof spec.above === 'number' && Number.isFinite(spec.above))) {
+          problems.push(`node "${id}" needs a number for "above" on its extra OID "${label}"`);
+        }
+      }
+    }
+  }
   return problems;
 }
 
@@ -603,10 +632,7 @@ async function walkRoute(req, res) {
   return send(res, 200, {
     address: `${target.host}:${target.port}`,
     truncated: result.truncated,
-    objects: result.objects.map(({ oid, value }) => ({
-      oid,
-      value: value && typeof value === 'object' ? `0x${value.hex}` : String(value),
-    })),
+    objects: result.objects.map(({ oid, value }) => ({ oid, value: valueText(value) })),
   });
 }
 
@@ -967,6 +993,10 @@ async function editNode(req, res, id) {
       version: body.version || (node.check && node.check.version),
     });
     if (built.error) return send(res, 400, { error: built.error });
+    // The editor has no field for extra OIDs, so an edit keeps the map already in the file.
+    if (built.check.type === 'snmp' && node.check && node.check.type === 'snmp' && node.check.oids) {
+      built.check.oids = node.check.oids;
+    }
     changes.check = built.check;
   }
 

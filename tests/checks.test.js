@@ -330,6 +330,112 @@ describe('snmp checks', () => {
     assert.equal(agent.requests[0].version, 1);
   });
 
+  test('reads the extra OIDs a check names, with their labels', async () => {
+    const extra = {
+      temp: '1.3.6.1.2.1.99.1.1.1.4.1',
+      load: '1.3.6.1.2.1.99.1.1.1.5.1',
+      gone: '1.3.6.1.2.1.99.1.1.1.6.1',
+    };
+    const values = {
+      ...AGENT_VALUES,
+      [extra.temp]: ber(0x04, Buffer.from('42 C', 'utf8')),
+      [extra.load]: ber(0x42, unsignedBytes(1234)),
+    };
+    const agent = await fakeAgent((request) => getResponse(request, values));
+
+    const { runtime } = await runCheck(
+      { type: 'snmp', host: '127.0.0.1', port: agent.port, oids: extra },
+      { timeoutMs: 1000 },
+    );
+
+    assert.equal(runtime.status, 'online');
+    assert.deepEqual(agent.requests[0].oids, [
+      SNMP_UPTIME,
+      SNMP_NAME,
+      SNMP_DESCR,
+      extra.temp,
+      extra.load,
+      extra.gone,
+    ]);
+    assert.deepEqual(runtime.metrics.extra, [
+      { label: 'temp', value: '42 C' },
+      { label: 'load', value: '1234' },
+      // An OID the agent does not have stays visible as missing, not as an empty line.
+      { label: 'gone', value: null },
+    ]);
+  });
+
+  test('marks a host degraded and alerts when an extra OID is over its limit', async () => {
+    const oid = '1.3.6.1.2.1.99.1.1.1.4.1';
+    let reading = 72;
+    const agent = await fakeAgent((request) =>
+      getResponse(request, { ...AGENT_VALUES, [oid]: ber(0x02, Buffer.from([reading])) }),
+    );
+    const monitor = monitorFor(
+      [
+        {
+          id: 'target',
+          name: 'target',
+          kind: 'server',
+          check: {
+            type: 'snmp',
+            host: '127.0.0.1',
+            port: agent.port,
+            oids: { temp: { oid, above: 70 } },
+          },
+        },
+      ],
+      { timeoutMs: 1000, alerts: { webhook: 'http://127.0.0.1:1/x', degradedMs: 0 } },
+    );
+    const runtime = monitor.runtimes.get('target');
+    const sent = [];
+    monitor.alerts.notify = (alert) => sent.push(alert);
+
+    await monitor.run(runtime);
+    assert.equal(runtime.status, 'degraded');
+    assert.ok(
+      Number.isFinite(runtime.degradedSince),
+      'an over-limit host keeps when its stretch began',
+    );
+    assert.deepEqual(runtime.metrics.extra, [
+      { label: 'temp', value: '72', above: 70, over: true },
+    ]);
+    monitor.flushAlerts();
+    assert.equal(sent.length, 1, 'the over-limit sample raised no alert');
+    assert.equal(sent[0].event, 'degraded');
+    assert.equal(sent[0].message, 'target is over its limit: temp 72 > 70');
+
+    // Exactly at the limit is not above it, and the next live sample ends the stretch.
+    reading = 70;
+    await monitor.run(runtime);
+    assert.equal(runtime.status, 'online');
+    assert.deepEqual(runtime.metrics.extra, [
+      { label: 'temp', value: '70', above: 70, over: false },
+    ]);
+    assert.equal(runtime.degradedAlerted, false);
+    monitor.flushAlerts();
+    assert.equal(sent.at(-1).event, 'recovered');
+  });
+
+  test('never crosses a limit with a value that is not a number', async () => {
+    const oid = '1.3.6.1.2.1.99.1.1.1.4.1';
+    const agent = await fakeAgent((request) =>
+      getResponse(request, { ...AGENT_VALUES, [oid]: ber(0x04, Buffer.from('hot')) }),
+    );
+
+    const { runtime } = await runCheck({
+      type: 'snmp',
+      host: '127.0.0.1',
+      port: agent.port,
+      oids: { temp: { oid, above: 70 } },
+    });
+
+    assert.equal(runtime.status, 'online');
+    assert.deepEqual(runtime.metrics.extra, [
+      { label: 'temp', value: 'hot', above: 70, over: false },
+    ]);
+  });
+
   test('sends the configured community and SNMP version', async () => {
     const agent = await fakeAgent((request) => getResponse(request, AGENT_VALUES));
 

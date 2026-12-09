@@ -22,7 +22,7 @@ Then open <http://localhost:3000>. The page receives state over SSE, so it updat
 
 `node server.js --probe` runs every configured check once, live, and prints one line per host — the answer and latency, or the error — then exits non-zero if any host failed. It opens no port and sends no alerts, so it answers "did I point this at the right thing" before a daemon exists.
 
-`node server.js --snmp-walk <node>` asks an SNMP host for every object under the standard MIB-II root (`1.3.6.1.2.1`), one GETNEXT at a time, and prints each OID and value. It stops at 100 objects, so pass a narrower root as the second argument — `--snmp-walk nas-01 1.3.6.1.2.1.25` — when the answer is longer. Like `--probe`, it talks to the device in demo mode too. Values print as the agent sent them — text in quotes, binary as `0x…`, counters in full — so a MAC address is not shown as a name. Use it to find the OIDs worth reading; the check itself still reads only `sysUpTime`, `sysName` and `sysDescr`. The same walk is the **Walk OIDs** button in a host's inline editor: it lists the saved check's OIDs and values. Click a line to copy its OID, or use **Copy all** for every line, so they can be pasted into the config without a shell.
+`node server.js --snmp-walk <node>` asks an SNMP host for every object under the standard MIB-II root (`1.3.6.1.2.1`), one GETNEXT at a time, and prints each OID and value. It stops at 100 objects, so pass a narrower root as the second argument — `--snmp-walk nas-01 1.3.6.1.2.1.25` — when the answer is longer. Like `--probe`, it talks to the device in demo mode too. Values print as the agent sent them — text in quotes, binary as `0x…`, counters in full — so a MAC address is not shown as a name. Use it to find the OIDs worth reading; the check itself reads only `sysUpTime`, `sysName`, `sysDescr` and the extra OIDs a check names. The same walk is the **Walk OIDs** button in a host's inline editor: it lists the saved check's OIDs and values. Click a line to copy its OID, or use **Copy all** for every line, so they can be pasted into the config without a shell.
 
 `node server.js --version` prints the build's version and exits before any config is read, which is the one question a host whose service will not start can still answer.
 
@@ -80,10 +80,26 @@ A node without `check` is drawn but not monitored, which is how routers and swit
 | `tcp` | `host`, `port` | the TCP connection opens |
 | `http` | `url`, `expect` | the response status is below 400, and matches `expect` if set |
 | `ping` | `host` | one ICMP echo reply arrives |
-| `snmp` | `host`, `port` (`161`), `community` (`public`), `version` (`2c` or `1`) | a GET for `sysUpTime`, `sysName` and `sysDescr` returns; name and description show on the card hover |
+| `snmp` | `host`, `port` (`161`), `community` (`public`), `version` (`2c` or `1`), `oids` (label to OID or `{oid, above}`, optional) | a GET for `sysUpTime`, `sysName`, `sysDescr` and the extra OIDs returns; name, description and extra OIDs show on the card hover |
 | `dns` | `host`, `server` (the host's own resolver), `expect` (one address) | the nameserver returns an address, matching `expect` if set |
 
 Every check accepts `slowMs`, the latency above which the host is shown as degraded instead of online. It defaults to 90 ms in `network.json`; hosts added from the dashboard get 120 ms (tcp, ping), 100 ms (dns), 150 ms (http) or 200 ms (snmp).
+
+An `snmp` check can read OIDs of its own, each with a label. They ride in the same GET as the fixed three, and each label and value appears on the card hover:
+
+```json
+{ "type": "snmp", "host": "192.168.1.20", "oids": { "temp": "1.3.6.1.2.1.99.1.1.1.4.1" } }
+```
+
+Up to 10 labels, each 1 to 24 characters. This is a hand edit; the host editor keeps the map when it saves.
+
+An entry can also carry a limit. The OID's value must be a number: a value above the limit marks the host degraded at once, and the degraded alert follows once it has stayed above for `alerts.degradedMs` (15 minutes by default).
+
+```json
+{ "type": "snmp", "host": "192.168.1.20", "oids": { "temp": { "oid": "1.3.6.1.2.1.99.1.1.1.4.1", "above": 70 } } }
+```
+
+A value that is not a number, such as text or a MAC address, never crosses a limit.
 
 `http` checks also take an `expect` block, for services that answer 200 with a maintenance page:
 
@@ -228,8 +244,8 @@ The dialog shows what is set without handing it back: the webhook URL is never s
 - `quietMs` (default 60000) throttles each kind of alert per host, so a flapping host sends at most one `down` and one `up` per window — enough to know it is bouncing, without a message every poll.
 - Alerts follow the diagram. When two or more monitored hosts below one node stop answering together and that node explains it — a switch or firewall with no check of its own whose every monitored host has failed, or one whose own check has failed too — you get one message for that node with the failing hosts in `affects` instead of one per host. A single host under a switch is not an outage to group, so it is reported as itself. A parent without its own check is reported with `"inferred": true`, and its recovery message follows the same shape.
 - `windowMs` (default: the poll interval, capped at 30 s; `0` sends immediately) is how long a transition waits for siblings to fail before grouping. Recovery messages use the same window.
-- A host that stays slow is its own alert, because it is the one problem nothing else reports: every check still succeeds, so no outage ever fires. `alerts.degradedMs` (default 900000 — 15 minutes) is how long a host has to be slower than its check's `slowMs` on **every** sample before one `degraded` message goes out, and one `recovered` message follows when it is normal again. The clock restarts on any sample inside the threshold, so a link bouncing across `slowMs` never accumulates its way into a page; a host that falls offline mid-stretch gets the down alert only, since the outage is the news. Raise `slowMs` on the check to stop classing it as slow at all.
-- A host alerts when it is reported offline and again when it comes back. Apart from the slow alert above, a host that only dips into degraded stays quiet, and the first check after a start is never treated as a recovery.
+- A host that stays slow is its own alert, because it is a problem nothing else reports: every check still succeeds, so no outage ever fires. `alerts.degradedMs` (default 900000 — 15 minutes) is how long a host has to be slower than its check's `slowMs` on **every** sample before one `degraded` message goes out, and one `recovered` message follows when it is normal again. The clock restarts on any sample inside the threshold, so a link bouncing across `slowMs` never accumulates its way into a page; a host that falls offline mid-stretch gets the down alert only, since the outage is the news. Raise `slowMs` on the check to stop classing it as slow at all.
+- A host alerts when it is reported offline and again when it comes back. Apart from the slow alert above and an extra SNMP OID over its limit, a host that only dips into degraded stays quiet, and the first check after a start is never treated as a recovery.
 - Alerts are live-mode only. Demo checks never send them, so a simulated outage cannot page anyone.
 - A failed POST is retried twice with a short backoff (0.5 s, then 1.5 s), and then kept. The alert waits in a short outbox and is tried again after 30 s, 2 minutes, 5 minutes and 15 minutes, one alert at a time. Checks never wait on delivery, and a relay that restarts for a minute costs a delay instead of the page. The outbox is written to the journal, so a netwatch that restarts still owes what it owed. An alert nobody could take within an hour is dropped and the log says so; an email the server already accepted is never asked for again, because that would page twice for one outage. A queue that comes back while the process is in demo mode waits instead of arriving — the checks are not real, so nothing is delivered. `alerts.queued` in `/api/state` says how many are waiting, and `dropped` how many were given up on.
 - `POST /api/alerts/test` — the **Test alert** button on the dashboard — sends a `test` payload to every channel that is set and reports what each one answered, so you can confirm the setup without unplugging anything. It returns 400 when neither a webhook nor email is configured, and 502 when a channel refused it.
@@ -284,7 +300,7 @@ A mailbox is the second way out. The **Alerts** dialog writes the relay, its por
 - A relay with a certificate from a private CA is trusted through the system store or `NODE_EXTRA_CA_CERTS` in the settings file. A certificate that does not verify is an error, never a reason to carry on in the clear.
 - The client is `node:net` and `node:tls` directly, so a default install still has nothing to install. There is no `ca` setting: a private CA belongs in the system store, where the rest of the host's TLS traffic already finds it.
 
-`event` is `down` for an outage, `up` for the recovery from one, `degraded` for a host that has stayed slow past `alerts.degradedMs`, `recovered` for the end of that stretch, and `test` for a test alert; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
+`event` is `down` for an outage, `up` for the recovery from one, `degraded` for a host that has stayed slow or over an extra OID's limit past `alerts.degradedMs`, `recovered` for the end of that stretch, and `test` for a test alert; `latency` is null when the check never got a reply. Grouped alerts name the parent in `host`, list the hosts it covers in `affects`, and add `"inferred": true` when that parent has no check of its own.
 
 ## Muting alerts
 

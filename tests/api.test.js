@@ -804,6 +804,40 @@ describe('node API', () => {
       assert.equal(check.host, '10.0.0.10');
     });
 
+    test('keeps the extra OIDs a hand edit gave an SNMP check', async () => {
+      const own = await startServer([
+        ...baseNodes(),
+        {
+          id: 'extra-01',
+          name: 'extra-01',
+          kind: 'server',
+          parent: 'sw',
+          check: {
+            type: 'snmp',
+            host: '127.0.0.1',
+            oids: {
+              temp: '1.3.6.1.2.1.99.1.1.1.4.1',
+              load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+            },
+          },
+        },
+      ]);
+      try {
+        const res = await api(own, 'PATCH', '/api/nodes/extra-01', {
+          type: 'snmp',
+          address: '10.0.0.12',
+        });
+        assert.equal(res.status, 200, res.text);
+        assert.equal(fileNode(own, 'extra-01').check.host, '10.0.0.12');
+        assert.deepEqual(fileNode(own, 'extra-01').check.oids, {
+          temp: '1.3.6.1.2.1.99.1.1.1.4.1',
+          load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+        });
+      } finally {
+        await own.stop();
+      }
+    });
+
     test('keeps a dns nameserver and expected answer the caller does not mention', async () => {
       const added = await api(server, 'POST', '/api/hosts', {
         name: 'dns-01',
@@ -1116,6 +1150,63 @@ describe('node API', () => {
       assert.match(result.stderr, /check type "ftp"/);
       assert.match(result.stderr, /expects a status outside 100 to 599/);
       assert.match(result.stderr, /needs a name of 1 to 40 characters/);
+    });
+
+    test('accepts extra OIDs as a map of labels to OIDs', () => {
+      const result = runCli(
+        [
+          {
+            id: 'nas',
+            name: 'nas',
+            kind: 'server',
+            check: {
+              type: 'snmp',
+              host: '127.0.0.1',
+              oids: {
+                temp: '1.3.6.1.2.1.99.1.1.1.4.1',
+                load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+              },
+            },
+          },
+        ],
+        '--check',
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /ok, 1 node/);
+    });
+
+    test('refuses extra OIDs that are not a map of labels to OIDs', () => {
+      const result = runCli(
+        [
+          {
+            id: 'nas',
+            name: 'nas',
+            kind: 'server',
+            check: { type: 'snmp', host: '127.0.0.1', oids: { temp: 'not-an-oid' } },
+          },
+          {
+            id: 'web',
+            name: 'web',
+            kind: 'server',
+            check: { type: 'http', url: 'http://127.0.0.1/', oids: { temp: '1.3.6.1.2.1.1.1.0' } },
+          },
+          {
+            id: 'hot',
+            name: 'hot',
+            kind: 'server',
+            check: {
+              type: 'snmp',
+              host: '127.0.0.1',
+              oids: { temp: { oid: '1.3.6.1.2.1.99.1.1.1.4.1', above: '70' } },
+            },
+          },
+        ],
+        '--check',
+      );
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, /"nas" has an extra OID "not-an-oid" that is not a dotted number/);
+      assert.match(result.stderr, /"web" has extra OIDs, which only snmp checks use/);
+      assert.match(result.stderr, /"hot" needs a number for "above" on its extra OID "temp"/);
     });
   });
 

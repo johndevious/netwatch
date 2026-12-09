@@ -302,6 +302,31 @@ test(
         `the SNMP card hover says ${JSON.stringify(snmpTitle)}`,
       );
 
+      // Extra OIDs arrive with the same metrics; each label gets a hover line of its own. A value
+      // over its limit is why the card is amber, so the tag names it instead of claiming slow.
+      const extraHover = await page.evaluate(async () => {
+        const frame = await (await fetch('/api/state')).json();
+        const node = frame.nodes.find((entry) => entry.id === 'ups');
+        node.status = 'degraded';
+        node.degradedSince = Date.now() - 60000;
+        node.metrics = {
+          ...node.metrics,
+          extra: [
+            { label: 'temp', value: '72', above: 70, over: true },
+            { label: 'fan', value: null },
+          ],
+        };
+        apply(frame);
+        const card = document.querySelector('#diagram .node[data-host="ups"]');
+        return {
+          title: card.querySelector('title').textContent,
+          tag: card.querySelector('.node-tag').textContent,
+        };
+      });
+      assert.match(extraHover.title, /temp: 72 \(limit 70\)/);
+      assert.match(extraHover.title, /fan: —/);
+      assert.match(extraHover.tag, /temp over 70/);
+
       // Amber has two meanings and the colour alone does not tell them apart: a certificate close
       // to expiry, or a link slower than its check's threshold. Each card has to say which.
       await page.waitForFunction(

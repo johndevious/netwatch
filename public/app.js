@@ -377,14 +377,21 @@ function sparkPath(history, width, height) {
   return d;
 }
 
-// What a card says on hover: the strings an SNMP agent names itself with, then how to reach its
-// row. A card whose check cannot read them shows only the second line.
+// What a card says on hover: the strings an SNMP agent names itself with, one line for each OID
+// the check adds, then how to reach its row. A card whose check cannot read them shows only the
+// last line.
 function cardLabel(node) {
   const at = node.address ? ` (${node.address})` : '';
   const facts = [node.metrics && node.metrics.sysName, node.metrics && node.metrics.sysDescr]
     .filter(Boolean)
     .join(' — ');
-  return [facts, `Show ${node.name}${at} in the monitored list`].filter(Boolean).join('\n');
+  const extra = (node.metrics && Array.isArray(node.metrics.extra) ? node.metrics.extra : []).map(
+    ({ label, value, above }) =>
+      `${String(label).replace(/\s+/g, ' ')}: ${value == null ? '—' : value}${above != null ? ` (limit ${above})` : ''}`,
+  );
+  return [facts, ...extra, `Show ${node.name}${at} in the monitored list`]
+    .filter(Boolean)
+    .join('\n');
 }
 
 function buildCard(node, pos) {
@@ -634,15 +641,23 @@ function updateCard(node, now) {
   // The metadata line says when this card's own reading was taken. A host whose check has never
   // completed has no age to give, so it says nothing rather than inventing one. A degraded card
   // spends the line on why it is amber instead: the colour alone cannot tell a slow link from a
-  // certificate running out, and the reason is the more useful half of that line.
+  // certificate running out or an OID over its limit, and the reason is the more useful half of
+  // that line.
   const tag = group.querySelector('.node-tag');
   if (!node.monitored) tag.textContent = KIND_LABEL[node.kind] || '';
   else {
     // A failed check leaves the last good metrics in place, so the guard keeps the offline card's
     // own line rather than the certificate it used to serve.
     const certDays = node.status === 'degraded' && node.metrics ? node.metrics.tlsDaysLeft : null;
-    const reason =
-      node.degradedSince != null
+    // An over-limit OID is the reason the card is amber, so it comes before the slow stretch, which
+    // would otherwise claim a card that is not slow at all.
+    const overLimit =
+      node.status === 'degraded' && node.metrics && Array.isArray(node.metrics.extra)
+        ? node.metrics.extra.find((entry) => entry.over)
+        : null;
+    const reason = overLimit
+      ? truncate(`${overLimit.label} over ${overLimit.above}`, 26)
+      : node.degradedSince != null
         ? `slow ${fmtAgo(Math.max(0, now - node.degradedSince))}`
         : Number.isFinite(certDays)
           ? `cert ${Math.max(0, certDays)}d left`
