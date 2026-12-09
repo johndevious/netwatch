@@ -126,6 +126,35 @@ async function mutate(url, options = {}) {
   return attempt();
 }
 
+// Copying a walk's OID is how it reaches network.json, and the dashboard is often plain HTTP on a
+// LAN, where navigator.clipboard does not exist. A hidden textarea is the fallback for that page.
+async function copyText(text) {
+  // Only a secure page exposes the clipboard API, so its absence is the whole test for the fallback.
+  if (navigator.clipboard) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // A refused permission is not the end of the copy: the textarea still works.
+    }
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    copied = false;
+  }
+  area.remove();
+  return copied;
+}
+
 const ICONS = {
   cloud: ['M3.4 13.4a3.5 3.5 0 0 1 .7-6.9 4.7 4.7 0 0 1 9 .3 3.3 3.3 0 0 1-.5 6.6z'],
   firewall: ['M9 2.2 15 4.8v4.4c0 3.3-2.4 5.5-6 6.6-3.6-1.1-6-3.3-6-6.6V4.8z', 'M9 6.6v3.8'],
@@ -812,6 +841,70 @@ function inlineEditor(node, options) {
   return row;
 }
 
+// One row per object, each a button that copies its OID; Copy all copies every line. The status
+// line says what reached the clipboard, because a copy that failed must not look like one that
+// worked.
+function showWalk(panel, payload) {
+  const count = payload.objects.length;
+  const head = document.createElement('p');
+  head.className = 'snmp-walk-head';
+  const summary = document.createElement('span');
+  summary.className = 'snmp-walk-summary';
+  summary.textContent = `${payload.address} — ${count} object${count === 1 ? '' : 's'}`;
+  const status = document.createElement('span');
+  status.className = 'snmp-walk-msg';
+  status.setAttribute('role', 'status');
+  head.append(summary, status);
+
+  let reset = 0;
+  const tell = (text) => {
+    status.textContent = text;
+    clearTimeout(reset);
+    reset = setTimeout(() => {
+      status.textContent = '';
+    }, 1600);
+  };
+
+  if (!count) {
+    status.textContent = 'No objects answered.';
+    panel.replaceChildren(head);
+    return;
+  }
+
+  const lines = payload.objects.map(({ oid, value }) => `${oid} = ${value}`);
+  const copyAll = document.createElement('button');
+  copyAll.type = 'button';
+  copyAll.className = 'snmp-copy-all';
+  copyAll.textContent = 'Copy all';
+  copyAll.title = 'Copy every OID and value';
+  copyAll.addEventListener('click', async () => {
+    tell((await copyText(lines.join('\n'))) ? `${count} line${count === 1 ? '' : 's'} copied` : 'Copy failed');
+  });
+  head.append(copyAll);
+
+  const list = document.createElement('div');
+  list.className = 'snmp-walk-list';
+  payload.objects.forEach(({ oid }, index) => {
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'snmp-oid';
+    row.textContent = lines[index];
+    row.title = 'Copy this OID';
+    row.addEventListener('click', async () => {
+      tell((await copyText(oid)) ? 'OID copied' : 'Copy failed');
+    });
+    list.append(row);
+  });
+
+  panel.replaceChildren(head, list);
+  if (payload.truncated) {
+    const note = document.createElement('p');
+    note.className = 'snmp-walk-note';
+    note.textContent = 'Stopped at the limit — use the CLI with a narrower root to see further.';
+    panel.append(note);
+  }
+}
+
 // Inline editor for one host: check type, address and port, plus the two fields only a dns
 // check has.
 function editorRow(host) {
@@ -871,7 +964,7 @@ function editorRow(host) {
   walk.textContent = 'Walk OIDs';
   walk.title = 'Read the saved SNMP check';
 
-  const walked = document.createElement('pre');
+  const walked = document.createElement('div');
   walked.className = 'snmp-walk-out';
   walked.hidden = true;
 
@@ -888,18 +981,7 @@ function editorRow(host) {
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
-      if (!payload.objects.length) {
-        walked.textContent = `${payload.address} — no objects answered.`;
-      } else {
-        const count = payload.objects.length;
-        walked.textContent = [
-          `${payload.address} — ${count} object${count === 1 ? '' : 's'}`,
-          ...payload.objects.map(({ oid, value }) => `${oid} = ${value}`),
-        ].join('\n');
-        if (payload.truncated) {
-          walked.textContent += '\n… stopped at the limit — use the CLI with a narrower root to see further.';
-        }
-      }
+      showWalk(walked, payload);
     } catch (err) {
       walked.className = 'snmp-walk-out bad';
       walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;

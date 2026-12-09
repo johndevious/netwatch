@@ -136,6 +136,10 @@ test(
     try {
       browser = await launchChromium(playwright);
       const page = await browser.newPage();
+      // The Walk result copies through the clipboard API on this page, which is loopback and so a
+      // secure context; the test then reads it back to prove what was copied, not just that a
+      // status line said so.
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
       // A page that throws after load is the failure a text-only check cannot see, so both kinds
       // of console noise are collected: messages the page logs as errors, and uncaught exceptions.
       const errors = [];
@@ -1301,10 +1305,52 @@ test(
           null,
           { timeout: 15000 },
         );
-        const walked = await page.textContent('#hosts .host-row.editing .snmp-walk-out');
-        assert.match(walked, /^127\.0\.0\.1:\d+ — 2 objects$/m);
-        assert.match(walked, /1\.3\.6\.1\.2\.1\.1\.1\.0 = TrueNAS-SCALE-24\.04/);
-        assert.match(walked, /1\.3\.6\.1\.2\.1\.1\.3\.0 = 123456700/);
+        const walked = await page.$eval('#hosts .host-row.editing .snmp-walk-out', (panel) => ({
+          summary: panel.querySelector('.snmp-walk-summary').textContent,
+          rows: [...panel.querySelectorAll('.snmp-oid')].map((row) => row.textContent),
+          copyAll: Boolean(panel.querySelector('.snmp-copy-all')),
+        }));
+        assert.equal(walked.summary, `127.0.0.1:${walkAgent.port} — 2 objects`);
+        assert.deepEqual(walked.rows, [
+          '1.3.6.1.2.1.1.1.0 = TrueNAS-SCALE-24.04',
+          '1.3.6.1.2.1.1.3.0 = 123456700',
+        ]);
+        assert.ok(walked.copyAll, 'the walk result has no Copy all button');
+
+        // A line copies its OID alone; Copy all copies every line as shown.
+        await page.click('#hosts .host-row.editing .snmp-oid');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'OID copied',
+          null,
+          { timeout: 5000 },
+        );
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.1.0');
+
+        await page.click('#hosts .host-row.editing .snmp-copy-all');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === '2 lines copied',
+          null,
+          { timeout: 5000 },
+        );
+        assert.equal(
+          await page.evaluate(() => navigator.clipboard.readText()),
+          '1.3.6.1.2.1.1.1.0 = TrueNAS-SCALE-24.04\n1.3.6.1.2.1.1.3.0 = 123456700',
+        );
+
+        // A plain HTTP page on a LAN has no navigator.clipboard, which is the reason the textarea
+        // fallback exists. It is hidden for one copy, then given back to read what was written.
+        await page.evaluate(() =>
+          Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }),
+        );
+        await page.click('#hosts .host-row.editing .snmp-oid:nth-of-type(2)');
+        await page.waitForFunction(
+          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'OID copied',
+          null,
+          { timeout: 5000 },
+        );
+        await page.evaluate(() => delete navigator.clipboard);
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.3.0');
+
         // The walk disabled its own button, so the focus is not in the form anymore: Cancel is
         // clicked, and the page that the later steps see is the one that loaded.
         await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');

@@ -1039,22 +1039,83 @@ dialog.confirm::backdrop {
   cursor: default;
 }
 
-/* A walk can answer 100 lines; it scrolls instead of stretching the row it belongs to. */
+/* A walk can answer 100 lines; the list scrolls instead of stretching the row it belongs to. */
 .snmp-walk-out {
-  max-height: 220px;
   margin: 8px 0 0;
   padding: 8px 10px;
-  overflow: auto;
   border: 1px solid #1e2c39;
   border-radius: 7px;
   background: #08111a;
   color: var(--text);
   font: 11px/1.55 var(--mono);
-  white-space: pre;
 }
 
 .snmp-walk-out.bad {
   color: var(--bad);
+}
+
+.snmp-walk-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.snmp-walk-summary {
+  color: var(--muted);
+}
+
+.snmp-walk-msg {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.snmp-copy-all {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0d1a23;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.snmp-copy-all:hover {
+  color: var(--text);
+}
+
+.snmp-walk-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 198px;
+  margin-top: 4px;
+  overflow: auto;
+}
+
+.snmp-oid {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  white-space: pre;
+  cursor: copy;
+}
+
+.snmp-oid:hover,
+.snmp-oid:focus-visible {
+  background: #0d1a23;
+}
+
+.snmp-walk-note {
+  margin: 6px 0 0;
+  color: var(--dim);
+  font-size: 10.5px;
 }
 
 .host-edit-msg {
