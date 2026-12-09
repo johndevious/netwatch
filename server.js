@@ -732,21 +732,48 @@ async function changeOidRoute(req, res, id, label) {
     return send(res, 404, { error: `No extra OID is read as "${label}"` });
   }
 
-  // A PUT names the new OID; a DELETE names none, and its own method says what to do with the label.
+  // A PUT names the OID to read, the number it warns above, or both; a DELETE names neither, and
+  // its own method says what to do with the label.
   let entry;
+  let wording = null;
   if (req.method === 'PUT') {
     const body = await readJson(req);
     if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
-    const oid = String(body.oid == null ? '' : body.oid).trim();
-    if (!OID_PATTERN.test(oid)) return send(res, 400, { error: 'OID must be a dotted number' });
-    // One object, one label: a second label for this OID would read the same object twice.
-    const same = Object.entries(extra).find(
-      ([other, spec]) => other !== label && (typeof spec === 'string' ? spec : spec && spec.oid) === oid,
-    );
-    if (same) return send(res, 400, { error: `That OID is already read as "${same[0]}"` });
+    const hasOid = 'oid' in body;
+    const hasAbove = 'above' in body;
+    if (!hasOid && !hasAbove) return send(res, 400, { error: 'Name an OID or a limit' });
+
+    let oid;
+    if (hasOid) {
+      oid = String(body.oid == null ? '' : body.oid).trim();
+      if (!OID_PATTERN.test(oid)) return send(res, 400, { error: 'OID must be a dotted number' });
+      // One object, one label: a second label for this OID would read the same object twice.
+      const same = Object.entries(extra).find(
+        ([other, spec]) => other !== label && (typeof spec === 'string' ? spec : spec && spec.oid) === oid,
+      );
+      if (same) return send(res, 400, { error: `That OID is already read as "${same[0]}"` });
+    }
+
+    // null is how the panel clears a limit, and the config accepts nothing else but a number.
+    const above = body.above;
+    if (hasAbove && above !== null && !(typeof above === 'number' && Number.isFinite(above))) {
+      return send(res, 400, { error: 'Limit must be a number' });
+    }
+
     const saved = extra[label];
-    // The limit belongs to the label — it is what the card warns about — so the new OID keeps it.
-    entry = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved, oid } : oid;
+    const spec = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved } : { oid: saved };
+    if (hasOid) spec.oid = oid;
+    if (hasAbove) {
+      if (above === null) delete spec.above;
+      else spec.above = above;
+    }
+    // The limit belongs to the label — it is what the card warns about — so a new OID keeps it,
+    // and the entry goes back to a bare OID once the limit is cleared.
+    entry = spec.above === undefined ? spec.oid : spec;
+
+    if (hasOid) wording = `${node.name} now reads ${label} (${oid})`;
+    else if (above === null) wording = `${node.name} no longer limits ${label}`;
+    else wording = `${node.name} warns above ${above} for ${label}`;
   }
 
   const next = { ...extra };
@@ -770,7 +797,8 @@ async function changeOidRoute(req, res, id, label) {
   // The same host, reading one OID more or less: its counters, history and stretch clocks stay.
   monitor.setCheck(id, node.check);
   if (entry === undefined) monitor.describeChange(`${node.name} no longer reads ${label}`, id);
-  else monitor.describeChange(`${node.name} now reads ${label} (${entry.oid || entry})`, id);
+  // Every PUT names what it did above, so the wording is always there when an entry comes back.
+  else monitor.describeChange(wording, id);
   return send(res, 200, monitor.snapshot());
 }
 

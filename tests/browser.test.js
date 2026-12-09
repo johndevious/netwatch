@@ -1425,9 +1425,30 @@ test(
           descr: '1.3.6.1.2.1.1.1.0',
         });
 
-        // The reading the check now makes is listed under the result. Change takes its new OID
-        // from another line, because a typed one is the mistake being fixed, and Remove takes the
-        // reading out of the check again.
+        // The reading the check now makes is listed under the result. Limit is the one number the
+        // entry carries beside its OID, so the row takes the number and shows it back.
+        await page.click('#hosts .host-row.editing .snmp-extra-limit');
+        await page.fill('#hosts .host-row.editing .snmp-extra-limit-input', '70');
+        await page.click('#hosts .host-row.editing .snmp-extra-limit-form .snmp-add-save');
+        await page.waitForFunction(
+          () =>
+            document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent ===
+            'descr warns above 70',
+          null,
+          { timeout: 15000 },
+        );
+        assert.equal(
+          await page.$eval('#hosts .host-row.editing .snmp-extra-above', (above) => above.textContent),
+          'above 70',
+        );
+        assert.deepEqual(
+          JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
+            .check.oids,
+          { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 } },
+        );
+
+        // Change takes its new OID from another line, because a typed one is the mistake being
+        // fixed, and Remove takes the reading out of the check again.
         const listed = await page.$eval('#hosts .host-row.editing .snmp-extra', (row) => ({
           label: row.querySelector('.snmp-extra-label').textContent,
           oid: row.querySelector('.snmp-extra-oid').textContent,
@@ -1452,10 +1473,11 @@ test(
         );
         const changed = await page.$eval('#hosts .host-row.editing .snmp-extra-oid', (oid) => oid.textContent);
         assert.equal(changed, '1.3.6.1.2.1.1.3.0');
+        // The limit belongs to the label, so the moved reading still carries it.
         assert.deepEqual(
           JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
             .check.oids,
-          { descr: '1.3.6.1.2.1.1.3.0' },
+          { descr: { oid: '1.3.6.1.2.1.1.3.0', above: 70 } },
         );
 
         await page.click('#hosts .host-row.editing .snmp-extra-remove');

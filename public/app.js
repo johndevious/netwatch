@@ -911,9 +911,10 @@ function showWalk(panel, payload, host) {
   problem.className = 'snmp-add-msg';
   problem.setAttribute('role', 'status');
 
-  // The check's own readings, each with the two ways to fix one: Change re-points the label at an
-  // OID picked from the list, Remove takes the reading out of the check, so a mistyped OID is a
-  // wrong line here and not a hand edit of network.json and a reload.
+  // The check's own readings, each with the three things an operator does to one: Change re-points
+  // the label at an OID picked from the list, Limit sets or clears the number it warns above, and
+  // Remove takes the reading out of the check — so a mistyped OID or a wrong limit is fixed here
+  // and not by a hand edit of network.json and a reload.
   const extrasBox = document.createElement('div');
   extrasBox.className = 'snmp-extra-list';
 
@@ -943,6 +944,13 @@ function showWalk(panel, payload, host) {
       change.title = 'Read another OID as this label';
       change.addEventListener('click', () => startReplace(entry.label));
 
+      const limit = document.createElement('button');
+      limit.type = 'button';
+      limit.className = 'snmp-extra-limit';
+      limit.textContent = 'Limit';
+      limit.title = 'Set or clear the number this reading warns above';
+      limit.addEventListener('click', () => startLimit(entry, row, name, oidText));
+
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'snmp-extra-remove';
@@ -959,7 +967,7 @@ function showWalk(panel, payload, host) {
         above.title = 'The card warns when the reading goes above this';
         row.append(above);
       }
-      row.append(change, remove);
+      row.append(change, limit, remove);
       return row;
     });
     extrasBox.replaceChildren(extrasHead, ...rows);
@@ -1075,6 +1083,67 @@ function showWalk(panel, payload, host) {
       use.title = `Read this OID as ${labelName}`;
     }
     form.scrollIntoView({ block: 'nearest' });
+  };
+
+  // A limit is one number on the label, and the card turns amber the moment the reading crosses
+  // it. The row becomes the field, because the row is where the number is shown: an empty field
+  // clears what the entry warns above, and Enter is the save.
+  const startLimit = (entry, row, name, oidText) => {
+    problem.textContent = '';
+    const limitForm = document.createElement('form');
+    limitForm.className = 'snmp-extra-limit-form';
+
+    const input = document.createElement('input');
+    input.className = 'snmp-extra-limit-input';
+    input.type = 'number';
+    input.step = 'any';
+    input.value = entry.above != null ? String(entry.above) : '';
+    input.placeholder = 'limit';
+    input.setAttribute('aria-label', `Warn above this value for ${entry.label}`);
+
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'snmp-add-save';
+    save.textContent = 'Save';
+
+    const cancelLimit = document.createElement('button');
+    cancelLimit.type = 'button';
+    cancelLimit.className = 'snmp-add-cancel';
+    cancelLimit.textContent = 'Cancel';
+    cancelLimit.addEventListener('click', () => renderExtras());
+
+    limitForm.append(input, save, cancelLimit);
+    limitForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const text = input.value.trim();
+      // The config takes a number or no limit at all, so the empty field is the clear.
+      const above = text === '' ? null : Number(text);
+      if (above !== null && !Number.isFinite(above)) {
+        problem.textContent = 'Limit must be a number';
+        input.focus();
+        return;
+      }
+      save.disabled = true;
+      try {
+        const res = await mutate(
+          `/api/nodes/${encodeURIComponent(host.id)}/oids/${encodeURIComponent(entry.label)}`,
+          { method: 'PUT', body: JSON.stringify({ above }) },
+        );
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `the server answered ${res.status}`);
+        extras = extras.map((other) => (other.label === entry.label ? { ...other, above } : other));
+        renderExtras();
+        apply(body);
+        tell(above === null ? `Limit on ${entry.label} cleared` : `${entry.label} warns above ${above}`);
+      } catch (err) {
+        problem.textContent = err.message || 'Could not save the limit';
+        save.disabled = false;
+      }
+    });
+
+    row.replaceChildren(name, oidText, limitForm);
+    input.focus();
+    input.select();
   };
 
   const changeOid = async (oid) => {

@@ -1534,6 +1534,61 @@ describe('node API', () => {
       }
     });
 
+    test('sets, changes and clears the limit a label warns above', async () => {
+      const own = await startServer(
+        withSnmp({
+          load: { oid: '1.3.6.1.2.1.99.1.1.1.5.1', above: 4 },
+          temp: '1.3.6.1.2.1.99.2.1.1.4.1',
+        }),
+      );
+      try {
+        // A label read without a limit gains one, and the OID it reads does not move.
+        const set = await api(own, 'PUT', '/api/nodes/nas-02/oids/temp', { above: 70 });
+        assert.equal(set.status, 200, set.text);
+        assert.deepEqual(fileNode(own, 'nas-02').check.oids.temp, {
+          oid: '1.3.6.1.2.1.99.2.1.1.4.1',
+          above: 70,
+        });
+        // A second PUT changes the number and keeps the OID.
+        assert.equal((await api(own, 'PUT', '/api/nodes/nas-02/oids/temp', { above: 80 })).status, 200);
+        assert.deepEqual(fileNode(own, 'nas-02').check.oids.temp, {
+          oid: '1.3.6.1.2.1.99.2.1.1.4.1',
+          above: 80,
+        });
+        // An empty field reaches here as a null, and the entry goes back to a bare OID.
+        assert.equal((await api(own, 'PUT', '/api/nodes/nas-02/oids/temp', { above: null })).status, 200);
+        assert.equal(fileNode(own, 'nas-02').check.oids.temp, '1.3.6.1.2.1.99.2.1.1.4.1');
+        // The entry that already had a limit is untouched by any of the three.
+        assert.deepEqual(fileNode(own, 'nas-02').check.oids.load, {
+          oid: '1.3.6.1.2.1.99.1.1.1.5.1',
+          above: 4,
+        });
+      } finally {
+        await own.stop();
+      }
+    });
+
+    test('refuses a limit that is not a number and a PUT that names nothing', async () => {
+      const own = await startServer(withSnmp({ temp: '1.3.6.1.2.1.99.2.1.1.4.1' }));
+      try {
+        refused(
+          await api(own, 'PUT', '/api/nodes/nas-02/oids/temp', { above: '70' }),
+          400,
+          'Limit must be a number',
+        );
+        refused(
+          await api(own, 'PUT', '/api/nodes/nas-02/oids/temp', { above: true }),
+          400,
+          'Limit must be a number',
+        );
+        refused(await api(own, 'PUT', '/api/nodes/nas-02/oids/temp', {}), 400, 'Name an OID or a limit');
+        // None of the three changed the file.
+        assert.equal(fileNode(own, 'nas-02').check.oids.temp, '1.3.6.1.2.1.99.2.1.1.4.1');
+      } finally {
+        await own.stop();
+      }
+    });
+
     test('removes an extra OID by an encoded label and drops the map with the last one', async () => {
       const own = await startServer(
         withSnmp({

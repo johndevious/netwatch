@@ -1129,6 +1129,7 @@ dialog.confirm::backdrop {
 
 .snmp-add,
 .snmp-extra-change,
+.snmp-extra-limit,
 .snmp-extra-remove {
   flex: none;
   padding: 0 6px;
@@ -1145,6 +1146,8 @@ dialog.confirm::backdrop {
 .snmp-add:focus-visible,
 .snmp-extra-change:hover,
 .snmp-extra-change:focus-visible,
+.snmp-extra-limit:hover,
+.snmp-extra-limit:focus-visible,
 .snmp-extra-remove:hover,
 .snmp-extra-remove:focus-visible {
   color: var(--text);
@@ -1193,6 +1196,16 @@ dialog.confirm::backdrop {
   font-size: 10.5px;
 }
 
+/* Limit takes the row over: the label and OID stay, because this is the reading the number is
+   about, and the field replaces the buttons. The form keeps the width of what it holds, so a
+   narrow panel shrinks the OID line and not the Save button off the edge. */
+.snmp-extra-limit-form {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
 /* What a line's Add opens: the OID it will read, the label the card shows, and one button. */
 .snmp-add-form {
   display: flex;
@@ -1209,14 +1222,24 @@ dialog.confirm::backdrop {
   color: var(--muted);
 }
 
-.snmp-add-label {
-  width: 104px;
+/* The one field the walk panel asks for: a label to add a line under, a limit to set on a reading. */
+.snmp-add-label,
+.snmp-extra-limit-input {
   padding: 1px 6px;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: #0d1a23;
   color: var(--text);
   font: inherit;
+}
+
+.snmp-add-label {
+  width: 104px;
+}
+
+/* A limit is one number, so its field is narrower than a label's. */
+.snmp-extra-limit-input {
+  width: 72px;
 }
 
 .snmp-add-save,
