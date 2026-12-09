@@ -95,7 +95,8 @@
         "demo": {
           "base": 6,
           "outage": 22,
-          "sysName": "nas-01.lab"
+          "sysName": "nas-01.lab",
+          "sysDescr": "TrueNAS-SCALE-24.04"
         }
       }
     },

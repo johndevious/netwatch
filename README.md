@@ -22,7 +22,7 @@ Then open <http://localhost:3000>. The page receives state over SSE, so it updat
 
 `node server.js --probe` runs every configured check once, live, and prints one line per host — the answer and latency, or the error — then exits non-zero if any host failed. It opens no port and sends no alerts, so it answers "did I point this at the right thing" before a daemon exists.
 
-`node server.js --snmp-walk <node>` asks an SNMP host for every object under the standard MIB-II root (`1.3.6.1.2.1`), one GETNEXT at a time, and prints each OID and value. It stops at 100 objects, so pass a narrower root as the second argument — `--snmp-walk nas-01 1.3.6.1.2.1.25` — when the answer is longer. Like `--probe`, it talks to the device in demo mode too. Values print as the agent sent them — text in quotes, binary as `0x…`, counters in full — so a MAC address is not shown as a name. Use it to find the OIDs worth reading; the check itself still reads only `sysUpTime` and `sysName`. The same walk is the **Walk OIDs** button in a host's inline editor: it lists the saved check's OIDs and values. Click a line to copy its OID, or use **Copy all** for every line, so they can be pasted into the config without a shell.
+`node server.js --snmp-walk <node>` asks an SNMP host for every object under the standard MIB-II root (`1.3.6.1.2.1`), one GETNEXT at a time, and prints each OID and value. It stops at 100 objects, so pass a narrower root as the second argument — `--snmp-walk nas-01 1.3.6.1.2.1.25` — when the answer is longer. Like `--probe`, it talks to the device in demo mode too. Values print as the agent sent them — text in quotes, binary as `0x…`, counters in full — so a MAC address is not shown as a name. Use it to find the OIDs worth reading; the check itself still reads only `sysUpTime`, `sysName` and `sysDescr`. The same walk is the **Walk OIDs** button in a host's inline editor: it lists the saved check's OIDs and values. Click a line to copy its OID, or use **Copy all** for every line, so they can be pasted into the config without a shell.
 
 `node server.js --version` prints the build's version and exits before any config is read, which is the one question a host whose service will not start can still answer.
 
@@ -80,7 +80,7 @@ A node without `check` is drawn but not monitored, which is how routers and swit
 | `tcp` | `host`, `port` | the TCP connection opens |
 | `http` | `url`, `expect` | the response status is below 400, and matches `expect` if set |
 | `ping` | `host` | one ICMP echo reply arrives |
-| `snmp` | `host`, `port` (`161`), `community` (`public`), `version` (`2c` or `1`) | a GET for `sysUpTime` and `sysName` returns |
+| `snmp` | `host`, `port` (`161`), `community` (`public`), `version` (`2c` or `1`) | a GET for `sysUpTime`, `sysName` and `sysDescr` returns; name and description show on the card hover |
 | `dns` | `host`, `server` (the host's own resolver), `expect` (one address) | the nameserver returns an address, matching `expect` if set |
 
 Every check accepts `slowMs`, the latency above which the host is shown as degraded instead of online. It defaults to 90 ms in `network.json`; hosts added from the dashboard get 120 ms (tcp, ping), 100 ms (dns), 150 ms (http) or 200 ms (snmp).
@@ -189,7 +189,7 @@ The container runs as the unprivileged `node` user, with `cap_net_raw` set on th
 
 ## Demo vs live mode
 
-- `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, `sysName` fills in the SNMP name, and `tlsDaysLeft` gives the host a certificate that many days from expiry.
+- `"mode": "demo"` simulates every check, so the dashboard can be explored without touching real devices. Per-node knobs live under `check.demo`: `base` sets typical latency in ms, `outage` simulates an outage window in seconds, `sysName` and `sysDescr` fill in the SNMP name and description, and `tlsDaysLeft` gives the host a certificate that many days from expiry.
 - `"mode": "live"` runs the real TCP, HTTP, ping and SNMP checks against the configured addresses.
 
 The **Demo data** badge in the header switches modes (`POST /api/mode`): it writes `mode` to `network.json` and the running loop changes at once, so the demo a fresh install starts on is one click from watching real devices, and one from going back. Every host starts over across a switch — its counters, sparkline and 24-hour buckets — because a simulated uptime is not evidence about a real device. The demo loop also polls faster, so `/api/state` reports the interval actually in use. An env `MODE` (`MODE=live node server.js`) still outranks the file, and the badge refuses to change a mode it could not make stick.

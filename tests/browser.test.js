@@ -33,7 +33,7 @@ try {
   // optional, and the skip below is what says so
 }
 
-// Demo mode simulates every check, so no address here is ever contacted. Seven monitored hosts and
+// Demo mode simulates every check, so no address here is ever contacted. Eight monitored hosts and
 // the tree above them give the diagram and the host list something to draw — enough rows that the
 // list is a scroller, which is what a card's click has to bring a row into.
 const NODES = [
@@ -46,6 +46,19 @@ const NODES = [
     tier: 2,
     parent: 'sw',
     check: { type: 'ping', host: '192.168.1.20' },
+  },
+  {
+    id: 'ups',
+    name: 'ups-01',
+    kind: 'server',
+    tier: 2,
+    parent: 'sw',
+    // An SNMP check in demo mode: its card hover has to name the device the way an agent does.
+    check: {
+      type: 'snmp',
+      host: '192.168.1.21',
+      demo: { sysName: 'ups-01.lab', sysDescr: 'APC Web/SNMP Management Card' },
+    },
   },
   {
     id: 'db',
@@ -267,6 +280,26 @@ test(
       assert.ok(
         ages.some((text) => /^checked \d+[smhd] ago$/.test(text)),
         `no card says when its last check ran: ${ages.join(', ')}`,
+      );
+
+      // An SNMP card's hover names the device as the agent does, not only by its dashboard name.
+      await page.waitForFunction(
+        () => {
+          const title = document.querySelector('#diagram .node[data-host="ups"] title');
+          return (
+            title &&
+            title.textContent.includes('ups-01.lab') &&
+            title.textContent.includes('APC Web/SNMP Management Card')
+          );
+        },
+        null,
+        { timeout: 15000 },
+      );
+      const snmpTitle = await page.$eval('#diagram .node[data-host="ups"] title', (title) => title.textContent);
+      assert.match(
+        snmpTitle,
+        /Show ups-01 \(192\.168\.1\.21\) in the monitored list/,
+        `the SNMP card hover says ${JSON.stringify(snmpTitle)}`,
       );
 
       // Amber has two meanings and the colour alone does not tell them apart: a certificate close

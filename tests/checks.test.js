@@ -294,17 +294,19 @@ describe('ping checks', { skip: posixPing }, () => {
   }
 });
 
-// The two scalars every check asks for, and the values the fake agent answers them with.
+// The three scalars every check asks for, and the values the fake agent answers them with.
+const SNMP_DESCR = '1.3.6.1.2.1.1.1.0';
 const SNMP_UPTIME = '1.3.6.1.2.1.1.3.0';
 const SNMP_NAME = '1.3.6.1.2.1.1.5.0';
 
 const AGENT_VALUES = {
+  [SNMP_DESCR]: ber(0x04, Buffer.from('Linux core-sw 6.1.0', 'utf8')),
   [SNMP_UPTIME]: ber(0x43, unsignedBytes(123456700)),
   [SNMP_NAME]: ber(0x04, Buffer.from('core-sw', 'utf8')),
 };
 
 describe('snmp checks', () => {
-  test('reads sysUpTime and sysName from the agent', async () => {
+  test('reads sysUpTime, sysName and sysDescr from the agent', async () => {
     const agent = await fakeAgent((request) => getResponse(request, AGENT_VALUES));
 
     const { runtime } = await runCheck(
@@ -316,10 +318,14 @@ describe('snmp checks', () => {
     assert.equal(runtime.error, null);
     assert.equal(typeof runtime.latency, 'number');
     // TimeTicks are hundredths of a second; the dashboard shows seconds.
-    assert.deepEqual(runtime.metrics, { sysUptime: 1234567, sysName: 'core-sw' });
+    assert.deepEqual(runtime.metrics, {
+      sysUptime: 1234567,
+      sysName: 'core-sw',
+      sysDescr: 'Linux core-sw 6.1.0',
+    });
 
-    // It asked for exactly those two scalars, as v2c, with the default community.
-    assert.deepEqual(agent.requests[0].oids, [SNMP_UPTIME, SNMP_NAME]);
+    // It asked for exactly those three scalars, as v2c, with the default community.
+    assert.deepEqual(agent.requests[0].oids, [SNMP_UPTIME, SNMP_NAME, SNMP_DESCR]);
     assert.equal(agent.requests[0].community, 'public');
     assert.equal(agent.requests[0].version, 1);
   });
@@ -362,7 +368,7 @@ describe('snmp checks', () => {
     assert.equal(runtime.status, 'online');
     assert.equal(runtime.error, null);
     assert.equal(typeof runtime.latency, 'number');
-    assert.deepEqual(runtime.metrics, { sysUptime: null, sysName: null });
+    assert.deepEqual(runtime.metrics, { sysUptime: null, sysName: null, sysDescr: null });
     // A check that succeeded is not retried.
     assert.equal(agent.requests.length, 1);
   });

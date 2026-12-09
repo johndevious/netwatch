@@ -377,6 +377,16 @@ function sparkPath(history, width, height) {
   return d;
 }
 
+// What a card says on hover: the strings an SNMP agent names itself with, then how to reach its
+// row. A card whose check cannot read them shows only the second line.
+function cardLabel(node) {
+  const at = node.address ? ` (${node.address})` : '';
+  const facts = [node.metrics && node.metrics.sysName, node.metrics && node.metrics.sysDescr]
+    .filter(Boolean)
+    .join(' — ');
+  return [facts, `Show ${node.name}${at} in the monitored list`].filter(Boolean).join('\n');
+}
+
 function buildCard(node, pos) {
   const group = el('g', { class: 'node', transform: `translate(${pos.x} ${pos.y})` });
 
@@ -390,9 +400,7 @@ function buildCard(node, pos) {
     group.setAttribute('tabindex', '0');
     const label = el('title');
     // The address is here as well as in the value line, which a failed card spends on its reason.
-    label.textContent = node.address
-      ? `Show ${node.name} (${node.address}) in the monitored list`
-      : `Show ${node.name} in the monitored list`;
+    label.textContent = cardLabel(node);
     group.appendChild(label);
   }
 
@@ -593,6 +601,11 @@ function updateCard(node, now) {
   if (!group) return;
 
   group.setAttribute('class', `node st-${node.status}`);
+
+  // The agent's own name and description arrive with the metrics, so the hover is rewritten here
+  // rather than only when the card was built.
+  const label = group.querySelector('title');
+  if (label) label.textContent = cardLabel(node);
 
   // A failed card says why instead of where: "offline" alone is the same card whether the host
   // just fell over or the monitor stopped watching it an hour ago. The reason is carried by the
