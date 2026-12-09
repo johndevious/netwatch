@@ -690,6 +690,12 @@ dialog.confirm::backdrop {
   text-transform: uppercase;
 }
 
+/* A degraded card's bottom line is the reason it is amber, so it takes the state's colour: the grey
+   metadata colour was 3.5:1 against the card's own fill, faint at 10.5px. */
+.st-degraded .node-tag {
+  fill: var(--warn);
+}
+
 .icon {
   color: #7d95a9;
 }

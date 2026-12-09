@@ -340,7 +340,7 @@ test(
         page.$eval(`#diagram .node[data-host="${id}"] .node-tag`, (tag) => tag.textContent.trim());
       assert.match(
         await tagOf('slow'),
-        /^slow \d+[smhd]$/,
+        /^slow \d+(?: min|[shd])$/,
         'the slow card does not say how long it has been slow',
       );
       assert.equal(

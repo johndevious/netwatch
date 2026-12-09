@@ -223,6 +223,10 @@ function fmtAgo(ms) {
   return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
 
+// The tag is uppercased, so the age formatter's "15m" would read as "15M" — megabytes. The slow
+// line spells minutes out; the checked line keeps "2m ago", where the word already says it is a time.
+const fmtSlow = (ms) => fmtAgo(ms).replace(/m$/, ' min');
+
 function fmtLeft(ms) {
   const minutes = Math.max(1, Math.ceil(ms / 60000));
   if (minutes < 60) return `${minutes}m`;
@@ -658,7 +662,7 @@ function updateCard(node, now) {
     const reason = overLimit
       ? truncate(`${overLimit.label} over ${overLimit.above}`, 26)
       : node.degradedSince != null
-        ? `slow ${fmtAgo(Math.max(0, now - node.degradedSince))}`
+        ? `slow ${fmtSlow(Math.max(0, now - node.degradedSince))}`
         : Number.isFinite(certDays)
           ? `cert ${Math.max(0, certDays)}d left`
           : '';
