@@ -1861,13 +1861,18 @@ test(
         await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
         await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
 
-        // The ten go back, so the config is the one the steps above left behind.
+        // The ten go back, so the config is the one the steps above left behind. A raw PATCH
+        // replaces the whole check, and a body that does not name the map drops it, so a label may
+        // be gone before this runs: the reading is taken out of the check either way.
         for (const label of full) {
           const gone = await fetch(`${server.base}/api/nodes/${walkId}/oids/${label}`, {
             method: 'DELETE',
             headers: { 'content-type': 'application/json' },
           });
-          assert.equal(gone.status, 200, await gone.text());
+          assert.ok(
+            gone.status === 200 || gone.status === 404,
+            `the delete of ${label} answered ${gone.status}: ${await gone.text()}`,
+          );
         }
       } finally {
         closeAgents();
