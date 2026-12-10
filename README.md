@@ -153,7 +153,7 @@ sudo ./install.sh
 
 ```bash
 sudo ./install.sh --latest           # the newest release
-sudo ./install.sh --release v1.2.0   # that tag, or 1.2.0
+sudo ./install.sh --release v1.3.0   # that tag, or 1.3.0
 ```
 
 With no option it installs the directory the script is in, which is what a checkout has; a script on its own has no checkout beside it, so it installs the newest release instead. A host that already has the version the release names is left alone — `--force` installs it again — and the service is not restarted just to install the code it is already running.
@@ -170,8 +170,8 @@ That installs whatever `main` is at the moment, which is the opposite of a pinne
 
 ```bash
 test -d netwatch/.git || git clone --depth 1 https://github.com/johndevious/netwatch.git netwatch
-git -C netwatch fetch --depth 1 origin tag v1.2.0
-git -C netwatch checkout -f v1.2.0
+git -C netwatch fetch --depth 1 origin tag v1.3.0
+git -C netwatch checkout -f v1.3.0
 sudo ./netwatch/install.sh
 ```
 
@@ -191,8 +191,8 @@ The image builds from this checkout, and every `v*` tag publishes it to GHCR und
 docker build -t netwatch .
 docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data netwatch
 
-docker pull ghcr.io/johndevious/netwatch:1.2.0
-docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.2.0
+docker pull ghcr.io/johndevious/netwatch:1.3.0
+docker run -d --name netwatch -p 3000:3000 -v netwatch-data:/data ghcr.io/johndevious/netwatch:1.3.0
 ```
 
 `1.1.6` and earlier went out before that name was fixed, so their images sit one path deeper and stay pullable there: `docker pull ghcr.io/johndevious/netwatch/netwatch:1.1.6`. Either way the package is private by default, so a pull needs `docker login ghcr.io` until its visibility is changed in the package settings; without a login it answers 401 whatever the name.
