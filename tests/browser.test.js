@@ -1625,7 +1625,10 @@ test(
 
         // The ten go back, so the config is the one the steps above left behind.
         for (const label of full) {
-          const gone = await fetch(`${server.base}/api/nodes/${walkId}/oids/${label}`, { method: 'DELETE' });
+          const gone = await fetch(`${server.base}/api/nodes/${walkId}/oids/${label}`, {
+            method: 'DELETE',
+            headers: { 'content-type': 'application/json' },
+          });
           assert.equal(gone.status, 200, await gone.text());
         }
       } finally {
