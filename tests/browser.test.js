@@ -1604,11 +1604,24 @@ test(
         await page.click(`#hosts .host-row[data-id="${walkId}"] .host-edit`);
         await page.waitForSelector('#hosts .host-row.editing .snmp-extra-add', { timeout: 15000 });
         const beforeFull = oidRequests.length;
-        await page.click('#hosts .host-row.editing .snmp-extra-add');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'eleven');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.2.2.1.11.0');
-        await submit('snmp-extra-add-form');
-        await refused('An SNMP check reads at most 10 extra OIDs');
+        // The dead end is not offered: Add is disabled with the reason in its title, and a click
+        // that a disabled button would swallow opens no form and sends nothing.
+        const fullAdd = await page.$eval('#hosts .host-row.editing .snmp-extra-add', (button) => ({
+          disabled: button.disabled,
+          title: button.title,
+        }));
+        assert.equal(fullAdd.disabled, true, 'a full check still offers Add');
+        assert.equal(
+          fullAdd.title,
+          'This check reads at most 10 OIDs, so remove one to add another',
+          `a full check's Add says ${JSON.stringify(fullAdd.title)}`,
+        );
+        await page.click('#hosts .host-row.editing .snmp-extra-add', { force: true });
+        assert.equal(
+          await page.evaluate(() => Boolean(document.querySelector('#hosts .host-row.editing .snmp-extra-add-form'))),
+          false,
+          'a disabled Add opened its form',
+        );
         assert.deepEqual(
           oidRequests.slice(beforeFull),
           [],
@@ -1617,9 +1630,8 @@ test(
         assert.equal(
           await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) => rows.length),
           10,
-          'a refused eleventh reading changed the list',
+          'a full check lost a reading',
         );
-        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="button"]');
         await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
         await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
 

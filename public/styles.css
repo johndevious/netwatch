@@ -1179,6 +1179,14 @@ dialog.confirm::backdrop {
   margin-left: auto;
 }
 
+/* A check that reads the most it can keeps Add in the heading to say why, dimmed like the editor's
+   own disabled buttons and muted even under the pointer. */
+.snmp-extra-add:disabled {
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: default;
+}
+
 .snmp-extra {
   display: flex;
   flex-wrap: wrap;

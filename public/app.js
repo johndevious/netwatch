@@ -999,6 +999,13 @@ function extraOidEditor(host) {
   const render = () => {
     box.hidden = !shown;
     addButton.hidden = Boolean(adding);
+    // A full check refuses the next reading, so Add is offered disabled with the reason, because a
+    // form whose only end is a refusal is worse than a button that says what it would refuse.
+    const full = extras.length >= MAX_EXTRA_OIDS;
+    addButton.disabled = full;
+    addButton.title = full
+      ? `This check reads at most ${MAX_EXTRA_OIDS} OIDs, so remove one to add another`
+      : 'Read one more OID with this check';
     const rows = extras.map((entry) => {
       const row = document.createElement('div');
       row.className = 'snmp-extra';
