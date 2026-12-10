@@ -1577,6 +1577,57 @@ test(
         // clicked, and the page that the later steps see is the one that loaded.
         await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
         await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
+
+        // A check reads at most ten extra OIDs, and the eleventh is refused by the form rather than
+        // by a round trip. The list is built from the check the editor opened, so the ten are saved
+        // first and a state that carries them is waited for before the editor is opened.
+        const full = [];
+        for (let i = 1; i <= 10; i += 1) {
+          const filled = await fetch(`${server.base}/api/nodes/${walkId}/oids`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ label: `read${i}`, oid: `1.3.6.1.2.1.2.2.1.${i}.0` }),
+          });
+          assert.equal(filled.status, 200, await filled.text());
+          full.push(`read${i}`);
+        }
+        await page.waitForFunction(
+          (id) => {
+            const node = state && state.nodes.find((entry) => entry.id === id);
+            return Boolean(
+              node && node.check && node.check.oids && Object.keys(node.check.oids).length === 10,
+            );
+          },
+          walkId,
+          { timeout: 15000 },
+        );
+        await page.click(`#hosts .host-row[data-id="${walkId}"] .host-edit`);
+        await page.waitForSelector('#hosts .host-row.editing .snmp-extra-add', { timeout: 15000 });
+        const beforeFull = oidRequests.length;
+        await page.click('#hosts .host-row.editing .snmp-extra-add');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'eleven');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.2.2.1.11.0');
+        await submit('snmp-extra-add-form');
+        await refused('An SNMP check reads at most 10 extra OIDs');
+        assert.deepEqual(
+          oidRequests.slice(beforeFull),
+          [],
+          'a full check asked the server for an eleventh reading',
+        );
+        assert.equal(
+          await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) => rows.length),
+          10,
+          'a refused eleventh reading changed the list',
+        );
+        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="button"]');
+        await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
+        await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
+
+        // The ten go back, so the config is the one the steps above left behind.
+        for (const label of full) {
+          const gone = await fetch(`${server.base}/api/nodes/${walkId}/oids/${label}`, { method: 'DELETE' });
+          assert.equal(gone.status, 200, await gone.text());
+        }
       } finally {
         closeAgents();
       }

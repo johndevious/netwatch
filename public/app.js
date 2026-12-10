@@ -818,6 +818,10 @@ const needsPort = (type) => type === 'tcp' || type === 'snmp';
 // rather than by a request that comes back with the reason. A walk prints a dotted number.
 const OID_PATTERN = /^\d+(\.\d+)+$/;
 
+// A check reads at most this many extra OIDs, because they ride in one small GET reply. A full
+// check refuses a reading here, in the server's words, rather than with a round trip.
+const MAX_EXTRA_OIDS = 10;
+
 // Shared shell for the inline editors: fields, Save/Cancel, Escape and the PATCH call.
 function inlineEditor(node, options) {
   const row = document.createElement('div');
@@ -1078,6 +1082,9 @@ function extraOidEditor(host) {
       if (!OID_PATTERN.test(wanted)) return refuse(field, 'OID must be a dotted number');
       const same = alreadyRead(wanted);
       if (same) return refuse(field, `That OID is already read as "${same.label}"`);
+      if (extras.length >= MAX_EXTRA_OIDS) {
+        return refuse(field, `An SNMP check reads at most ${MAX_EXTRA_OIDS} extra OIDs`);
+      }
       save.disabled = true;
       try {
         const body = await sendChange(`/api/nodes/${encodeURIComponent(host.id)}/oids`, {
