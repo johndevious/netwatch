@@ -43,6 +43,9 @@ let lastCheckSeenAt = 0;
 let stream = null;
 let state = null;
 let editing = null;
+// The open editor's view of the saved check. A walk's panel is a snapshot of the check it walked,
+// so the editor clears it when the saved check stops matching.
+let editingWatch = null;
 let infraEditing = null;
 
 // The zoom is kept for this tab, so a reload lands on the size the operator picked rather than
@@ -894,16 +897,26 @@ async function sendChange(url, options) {
 // result: a reading with a mistyped OID, or a limit that is too low, has to be fixable while the
 // host is unreachable, which is exactly when no walk can list anything. Change asks for the OID to
 // read, Limit takes the number it warns above, and Remove takes the reading out of the check.
-function extraOidEditor(host) {
-  const saved = (host.check && host.check.oids) || {};
-  let extras = Object.entries(saved).map(([label, spec]) => {
-    const object = spec && typeof spec === 'object' && !Array.isArray(spec);
-    return {
-      label,
-      oid: String(object ? spec.oid : spec),
-      above: object && Number.isFinite(spec.above) ? spec.above : null,
-    };
-  });
+function extraOidEditor(host, now) {
+  // The saved readings as the list holds them: a label, the OID it reads and the limit it warns
+  // above. The list is built from this and takes it again whenever the saved check changes.
+  const savedList = (next) => {
+    const oids = (next.check && next.check.oids) || {};
+    return Object.entries(oids).map(([label, spec]) => {
+      const object = spec && typeof spec === 'object' && !Array.isArray(spec);
+      return {
+        label,
+        oid: String(object ? spec.oid : spec),
+        above: object && Number.isFinite(spec.above) ? spec.above : null,
+      };
+    });
+  };
+  let extras = savedList(host);
+  // The last frame's host and its clock: a reading shows the value the check last read for it and
+  // how old that answer is. The saved check names the rows; its answers give their values.
+  let latest = host;
+  let latestAt = now;
+  const valueEls = new Map();
   // A form switched to another type is about to drop these readings, so the list hides with the
   // Walk button: both read the saved check.
   let shown = true;
@@ -914,6 +927,12 @@ function extraOidEditor(host) {
   const head = document.createElement('p');
   head.className = 'snmp-extra-head';
   head.textContent = 'Extra OIDs this check reads';
+
+  // The age of the values, once for the list: every reading comes from the same GET, so they share
+  // one answer and one time.
+  const age = document.createElement('span');
+  age.className = 'snmp-extra-age';
+  head.append(age);
 
   const status = document.createElement('p');
   status.className = 'snmp-extra-msg';
@@ -992,20 +1011,71 @@ function extraOidEditor(host) {
     return cancel;
   };
 
+  // A full check refuses the next reading, so both Adds — the list's and a walk line's — say why
+  // and cannot be clicked, because a form whose only end is a refusal is worse than a dead button.
+  const fullTitle = `This check reads at most ${MAX_EXTRA_OIDS} OIDs, so remove one to add another`;
+  const atCap = () => extras.length >= MAX_EXTRA_OIDS;
+  // What a walk line's Add says for an OID: a reading that already reads it, or a full check, leaves
+  // nothing to add, and the line says why in the words the form would refuse with.
+  const addState = (oid) => {
+    const entry = extras.find((other) => other.oid === oid);
+    if (entry) return { disabled: true, title: `That OID is already read as "${entry.label}"` };
+    if (atCap()) return { disabled: true, title: fullTitle };
+    return { disabled: false, title: 'Read this OID with the check' };
+  };
+  // A walk's lines are built once, so they hear about a reading added, changed or removed here.
+  let listChanged = null;
+
   // The add form while it is open: it sits under the rows, because that is where the new reading
   // will be listed.
   let adding = null;
 
+  // Each reading's last value, and the age of the answer it came from. A reading the device does
+  // not hold says so, and one the check has not read yet says that, so a mistyped OID does not look
+  // like a good reading. The value belongs to the OID that was read: a label pointed at another OID
+  // keeps no value until the check reads the new one.
+  const showValues = () => {
+    const extra = latest && latest.metrics && Array.isArray(latest.metrics.extra) ? latest.metrics.extra : [];
+    for (const entry of extras) {
+      const span = valueEls.get(entry.label);
+      if (!span) continue;
+      const read = extra.find((other) => other.label === entry.label && other.oid === entry.oid);
+      span.className = 'snmp-extra-value';
+      if (!read) {
+        span.textContent = '—';
+        span.title = 'Not read yet';
+      } else if (read.value == null) {
+        span.textContent = 'no answer';
+        span.className = 'snmp-extra-value bad';
+        span.title = 'The device does not hold this OID';
+      } else {
+        span.textContent = read.value;
+        // The text is cut short to keep the row narrow, so the title holds the whole value.
+        span.title = read.value;
+        // The over mark belongs to the limit the answer was read with: a limit just set or cleared
+        // is not what this value was compared against, so it waits for the next read.
+        if (read.over && (read.above ?? null) === entry.above) {
+          span.className = 'snmp-extra-value over';
+          span.title = `Over the limit of ${read.above}`;
+        }
+      }
+    }
+    const at = latest && latest.lastOkAt;
+    age.textContent =
+      Number.isFinite(at) && Number.isFinite(latestAt)
+        ? `read ${fmtAgo(latestAt - at)} ago`
+        : 'not read yet';
+    if (latest && latest.error) age.textContent += ' · last check failed';
+    age.title = 'The values are from the last answer this check got';
+  };
+
   const render = () => {
     box.hidden = !shown;
     addButton.hidden = Boolean(adding);
-    // A full check refuses the next reading, so Add is offered disabled with the reason, because a
-    // form whose only end is a refusal is worse than a button that says what it would refuse.
-    const full = extras.length >= MAX_EXTRA_OIDS;
-    addButton.disabled = full;
-    addButton.title = full
-      ? `This check reads at most ${MAX_EXTRA_OIDS} OIDs, so remove one to add another`
-      : 'Read one more OID with this check';
+    addButton.disabled = atCap();
+    addButton.title = addButton.disabled ? fullTitle : 'Read one more OID with this check';
+    if (listChanged) listChanged();
+    valueEls.clear();
     const rows = extras.map((entry) => {
       const row = document.createElement('div');
       row.className = 'snmp-extra';
@@ -1019,6 +1089,10 @@ function extraOidEditor(host) {
       oidText.className = 'snmp-extra-oid';
       oidText.textContent = entry.oid;
 
+      const value = document.createElement('span');
+      value.className = 'snmp-extra-value';
+      valueEls.set(entry.label, value);
+
       const change = button('snmp-extra-change', 'Change', 'Read another OID as this label');
       change.addEventListener('click', () => startChange(entry, row, name));
 
@@ -1028,7 +1102,7 @@ function extraOidEditor(host) {
       const remove = button('snmp-extra-remove', 'Remove', 'Stop reading this OID');
       remove.addEventListener('click', () => drop(entry, remove));
 
-      row.append(name, oidText);
+      row.append(name, oidText, value);
       // A limit belongs to the label, so a Change keeps it: it is shown beside the OID it applies to.
       if (entry.above != null) {
         const above = document.createElement('span');
@@ -1041,8 +1115,33 @@ function extraOidEditor(host) {
       return row;
     });
     box.replaceChildren(head, ...rows, ...(adding ? [adding] : []), status, problem);
+    showValues();
   };
   render();
+
+  // The list follows the saved check: a reading added, changed or removed from another tab lands
+  // here too. A list that already matches is left alone, so a form that is open keeps its place;
+  // its values still follow every frame.
+  const follow = (next, at) => {
+    latest = next;
+    latestAt = at;
+    const list = savedList(next);
+    if (JSON.stringify(list) === JSON.stringify(extras)) {
+      showValues();
+      return;
+    }
+    extras = list;
+    render();
+  };
+
+  // A save the server took: the list is the saved check, so it is drawn again from that snapshot
+  // rather than from a copy kept here, and the form that saved closes with it.
+  const took = (body, text) => {
+    adding = null;
+    apply(body);
+    render();
+    tell(text);
+  };
 
   // Add asks for the label and the OID, so a reading can join the check while the host is
   // unreachable. A walk line's Add opens the same form with the OID filled in, because that is
@@ -1098,11 +1197,7 @@ function extraOidEditor(host) {
           method: 'POST',
           body: JSON.stringify({ label: text, oid: wanted }),
         });
-        extras = [...extras, { label: text, oid: wanted, above: null }];
-        adding = null;
-        render();
-        apply(body);
-        tell(`Added ${text}`);
+        took(body, `Added ${text}`);
       } catch (err) {
         problem.textContent = err.message || 'Could not add the OID';
         save.disabled = false;
@@ -1151,10 +1246,7 @@ function extraOidEditor(host) {
           `/api/nodes/${encodeURIComponent(host.id)}/oids/${encodeURIComponent(entry.label)}`,
           { method: 'PUT', body: JSON.stringify({ oid }) },
         );
-        extras = extras.map((other) => (other.label === entry.label ? { ...other, oid } : other));
-        render();
-        apply(body);
-        tell(`Changed ${entry.label} to ${oid}`);
+        took(body, `Changed ${entry.label} to ${oid}`);
       } catch (err) {
         problem.textContent = err.message || 'Could not change the OID';
         save.disabled = false;
@@ -1200,10 +1292,10 @@ function extraOidEditor(host) {
           `/api/nodes/${encodeURIComponent(host.id)}/oids/${encodeURIComponent(entry.label)}`,
           { method: 'PUT', body: JSON.stringify({ above }) },
         );
-        extras = extras.map((other) => (other.label === entry.label ? { ...other, above } : other));
-        render();
-        apply(body);
-        tell(above === null ? `Limit on ${entry.label} cleared` : `${entry.label} warns above ${above}`);
+        took(
+          body,
+          above === null ? `Limit on ${entry.label} cleared` : `${entry.label} warns above ${above}`,
+        );
       } catch (err) {
         problem.textContent = err.message || 'Could not save the limit';
         save.disabled = false;
@@ -1223,10 +1315,7 @@ function extraOidEditor(host) {
         `/api/nodes/${encodeURIComponent(host.id)}/oids/${encodeURIComponent(entry.label)}`,
         { method: 'DELETE' },
       );
-      extras = extras.filter((other) => other !== entry);
-      render();
-      apply(body);
-      tell(`Removed ${entry.label}`);
+      took(body, `Removed ${entry.label}`);
     } catch (err) {
       problem.textContent = err.message || 'Could not remove the OID';
       remove.disabled = false;
@@ -1238,6 +1327,11 @@ function extraOidEditor(host) {
     // A walk line's Add opens the form with the OID it found: a typed one is a typo waiting to
     // happen when there is a line to pick from.
     start: startAdd,
+    follow,
+    addState,
+    onChange(fn) {
+      listChanged = fn;
+    },
     show(on) {
       shown = on;
       render();
@@ -1250,7 +1344,7 @@ function extraOidEditor(host) {
 // the clipboard, because a copy that failed must not look like one that worked. The check's own
 // readings are not listed here: they live in the editor row, where they can be fixed while the host
 // is unreachable and this list is empty.
-function showWalk(panel, payload, startAdd) {
+function showWalk(panel, payload, readings) {
   const count = payload.objects.length;
   const head = document.createElement('p');
   head.className = 'snmp-walk-head';
@@ -1290,6 +1384,7 @@ function showWalk(panel, payload, startAdd) {
 
   const list = document.createElement('div');
   list.className = 'snmp-walk-list';
+  const adds = [];
   payload.objects.forEach(({ oid }, index) => {
     const line = document.createElement('div');
     line.className = 'snmp-oid-row';
@@ -1307,16 +1402,28 @@ function showWalk(panel, payload, startAdd) {
     use.type = 'button';
     use.className = 'snmp-add';
     use.textContent = 'Add';
-    use.title = 'Read this OID with the check';
     // The reading form is in the editor, above this list: it opens with this OID filled in, and the
     // label is the one thing left to type.
-    use.addEventListener('click', () => startAdd(oid));
+    use.addEventListener('click', () => readings.start(oid));
+    adds.push({ add: use, oid });
 
     line.append(row, use);
     list.append(line);
   });
 
   panel.replaceChildren(head, list);
+  // A line's Add follows the readings list, which reports every change: an OID the check already
+  // reads has nothing to add, and a full check refuses the next one, so each line says why and opens
+  // nothing rather than a form whose only end is a refusal.
+  const syncAdds = () => {
+    for (const { add, oid } of adds) {
+      const next = readings.addState(oid);
+      add.disabled = next.disabled;
+      add.title = next.title;
+    }
+  };
+  readings.onChange(syncAdds);
+  syncAdds();
   if (payload.truncated) {
     const note = document.createElement('p');
     note.className = 'snmp-walk-note';
@@ -1327,7 +1434,7 @@ function showWalk(panel, payload, startAdd) {
 
 // Inline editor for one host: check type, address and port, plus the two fields only a dns
 // check has.
-function editorRow(host) {
+function editorRow(host, now) {
   const check = host.check || {};
 
   const type = document.createElement('select');
@@ -1388,13 +1495,34 @@ function editorRow(host) {
   walked.className = 'snmp-walk-out';
   walked.hidden = true;
 
+  // The saved check this panel walked. A save that changes the address, port or type leaves the
+  // panel naming a host that is no longer the one checked, so it clears instead of lying.
+  let walkedCheck = null;
+  const clearWalk = () => {
+    walkedCheck = null;
+    walked.hidden = true;
+    walked.textContent = '';
+  };
+  // The same check: a port the form leaves empty and one the config leaves out are both the
+  // default port, so they read alike.
+  const sameCheck = (a, b) =>
+    a.type === b.type &&
+    a.address === b.address &&
+    (a.port == null ? '' : String(a.port)) === (b.port == null ? '' : String(b.port));
+  // The type the saved check had when this row was built, which the Walk button and the readings
+  // follow: another tab can turn the check into something that has neither, and both belong to the
+  // saved check, not to the form. It starts at what the select shows, so a check with no type of
+  // its own is followed like any other.
+  let savedType = type.value;
+
   // The saved readings are listed in the editor, not in a walk's result: a host that cannot be
   // walked is exactly when a wrong OID or limit still has to be fixed.
-  const readings = extraOidEditor(host);
+  const readings = extraOidEditor(host, now);
 
   walk.addEventListener('click', async () => {
     walk.disabled = true;
     walk.textContent = 'Walking…';
+    walkedCheck = null;
     walked.hidden = false;
     walked.className = 'snmp-walk-out';
     walked.textContent = 'Asking the device…';
@@ -1405,7 +1533,8 @@ function editorRow(host) {
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
-      showWalk(walked, payload, readings.start);
+      showWalk(walked, payload, readings);
+      walkedCheck = ((state && state.nodes.find((node) => node.id === host.id)) || host).check || {};
     } catch (err) {
       walked.className = 'snmp-walk-out bad';
       walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;
@@ -1414,6 +1543,17 @@ function editorRow(host) {
       walk.textContent = 'Walk OIDs';
     }
   });
+
+  // The panel names the address it walked. A form that now names another address or port is about a
+  // check that is being changed, so the panel clears rather than naming the old one: a save that
+  // keeps the editor open would otherwise leave it there.
+  const formMoved = () => {
+    if (!walkedCheck) return;
+    const form = { type: type.value, address: address.value.trim(), port: port.value.trim() };
+    if (!sameCheck(walkedCheck, form)) clearWalk();
+  };
+  address.addEventListener('input', formMoved);
+  port.addEventListener('input', formMoved);
 
   // SNMP falls back to 161 on the server, so only a TCP port is genuinely required.
   const sync = () => {
@@ -1427,13 +1567,31 @@ function editorRow(host) {
     want.hidden = type.value !== 'dns';
     // Only a saved SNMP check can be walked, so switching the type to SNMP shows the button after
     // the save, not before it.
-    walk.hidden = type.value !== 'snmp' || check.type !== 'snmp';
+    walk.hidden = type.value !== 'snmp' || savedType !== 'snmp';
     readings.show(!walk.hidden);
     if (walk.hidden) walked.hidden = true;
     address.placeholder = type.value === 'http' ? 'https://192.168.1.21/health' : '192.168.1.21';
   };
   sync();
   type.addEventListener('change', sync);
+
+  // A state frame can change the saved check under the open editor — another tab, or a save that
+  // keeps the editor open — and the panel would still name the address it walked.
+  editingWatch = (next, at) => {
+    const saved = next.check || {};
+    readings.follow(next, at);
+    if (walkedCheck && !sameCheck(walkedCheck, saved)) clearWalk();
+    // The saved type can change too: a check that is no longer SNMP has nothing to walk and no
+    // readings to list, so the editor follows the saved type and not the one it opened with.
+    if (saved.type !== savedType) {
+      // A type the operator has just picked is about the check they are about to save, so it stays
+      // theirs; a select that still shows the saved type follows the one the check now has, and a
+      // removed check takes it to "No check".
+      if (type.value === savedType) type.value = saved.type || '';
+      savedType = saved.type;
+      sync();
+    }
+  };
 
   const row = inlineEditor(host, {
     rowClass: 'host-row editing',
@@ -1459,10 +1617,12 @@ function editorRow(host) {
     errorText: 'Could not update host',
     cancel: () => {
       editing = null;
+      editingWatch = null;
       renderHosts(state);
     },
     saved: (payload) => {
       editing = null;
+      editingWatch = null;
       apply(payload);
     },
   });
@@ -1730,11 +1890,17 @@ function renderHosts(next) {
   const hosts = next.nodes.filter((node) => node.monitored);
   hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
   if (editing && !hosts.some((host) => host.id === editing.id)) editing = null;
+  // The open editor hears about its host before the row is drawn, so a walk's panel can clear
+  // before the frame that changed the check is shown.
+  if (editing && editingWatch) {
+    const host = hosts.find((entry) => entry.id === editing.id);
+    if (host) editingWatch(host, next.now);
+  }
 
   const editingId = editing ? editing.id : null;
   renderList($('hosts'), hosts, rows, {
     signature: (host) => (host.id === editingId ? 'editor' : rowSig(host, next.now)),
-    build: (host) => (host.id === editingId ? editorRow(host) : hostRow(host, next.now)),
+    build: (host) => (host.id === editingId ? editorRow(host, next.now) : hostRow(host, next.now)),
     empty: 'No hosts are being monitored yet — use + Host to add one.',
     // Moving the editor row would drop the caret, so order waits until it closes.
     reorder: !editing,

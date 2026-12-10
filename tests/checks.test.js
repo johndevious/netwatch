@@ -358,10 +358,10 @@ describe('snmp checks', () => {
       extra.gone,
     ]);
     assert.deepEqual(runtime.metrics.extra, [
-      { label: 'temp', value: '42 C' },
-      { label: 'load', value: '1234' },
+      { label: 'temp', oid: extra.temp, value: '42 C' },
+      { label: 'load', oid: extra.load, value: '1234' },
       // An OID the agent does not have stays visible as missing, not as an empty line.
-      { label: 'gone', value: null },
+      { label: 'gone', oid: extra.gone, value: null },
     ]);
   });
 
@@ -398,7 +398,7 @@ describe('snmp checks', () => {
       'an over-limit host keeps when its stretch began',
     );
     assert.deepEqual(runtime.metrics.extra, [
-      { label: 'temp', value: '72', above: 70, over: true },
+      { label: 'temp', oid, value: '72', above: 70, over: true },
     ]);
     monitor.flushAlerts();
     assert.equal(sent.length, 1, 'the over-limit sample raised no alert');
@@ -410,7 +410,7 @@ describe('snmp checks', () => {
     await monitor.run(runtime);
     assert.equal(runtime.status, 'online');
     assert.deepEqual(runtime.metrics.extra, [
-      { label: 'temp', value: '70', above: 70, over: false },
+      { label: 'temp', oid, value: '70', above: 70, over: false },
     ]);
     assert.equal(runtime.degradedAlerted, false);
     monitor.flushAlerts();
@@ -432,7 +432,7 @@ describe('snmp checks', () => {
 
     assert.equal(runtime.status, 'online');
     assert.deepEqual(runtime.metrics.extra, [
-      { label: 'temp', value: 'hot', above: 70, over: false },
+      { label: 'temp', oid, value: 'hot', above: 70, over: false },
     ]);
   });
 
@@ -702,6 +702,10 @@ describe('retry and status rules', () => {
     monitor.apply(runtime, { ok: true, latency: 90, error: null });
     assert.equal(runtime.status, 'online', 'exactly at the threshold is not slow');
     assert.equal(runtime.degradedSince, null, 'a normal sample ends the stretch');
+    // A failed check leaves the last values in place, so the time of the last reading is the time
+    // of the last answer, not of the last attempt.
+    const readAt = runtime.lastOkAt;
+    assert.ok(Number.isFinite(readAt), 'a host keeps when its readings were last read');
     monitor.apply(runtime, { ok: false, latency: null, error: 'connection refused' });
     assert.equal(runtime.status, 'offline');
 
@@ -717,6 +721,12 @@ describe('retry and status rules', () => {
       monitor.snapshot().nodes[0].lastCheckAt,
       runtime.lastCheckAt,
       "the state does not carry the host's own check time",
+    );
+    assert.equal(runtime.lastOkAt, readAt, 'a failed check moved the time of the last reading');
+    assert.equal(
+      monitor.snapshot().nodes[0].lastOkAt,
+      readAt,
+      "the state does not carry when the host's readings were last read",
     );
   });
 });

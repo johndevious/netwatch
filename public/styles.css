@@ -1179,8 +1179,9 @@ dialog.confirm::backdrop {
   margin-left: auto;
 }
 
-/* A check that reads the most it can keeps Add in the heading to say why, dimmed like the editor's
-   own disabled buttons and muted even under the pointer. */
+/* A check that reads the most it can keeps each Add in place to say why, dimmed like the
+   editor's own disabled buttons and muted even under the pointer. */
+.snmp-add:disabled,
 .snmp-extra-add:disabled {
   color: var(--muted);
   opacity: 0.6;
@@ -1215,6 +1216,29 @@ dialog.confirm::backdrop {
   flex: none;
   color: var(--dim);
   font-size: 10.5px;
+}
+
+/* The value the check last read, beside the OID it came from: a reading the device does not hold
+   says so in words, and one the check has not read yet is a dash, so neither looks like a value. */
+.snmp-extra-value {
+  flex: none;
+  max-width: 140px;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.snmp-extra-value.bad {
+  color: var(--bad);
+}
+
+.snmp-extra-value.over {
+  color: var(--warn);
+}
+
+.snmp-extra-age {
+  color: var(--dim);
 }
 
 /* Limit takes the row over: the label and OID stay, because this is the reading the number is

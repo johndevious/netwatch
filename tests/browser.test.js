@@ -1456,6 +1456,18 @@ test(
         await page.evaluate(() => delete navigator.clipboard);
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.3.0');
 
+        // A line whose OID the check already reads has nothing to add: it names the label that
+        // reads it, and the other line stays usable.
+        assert.deepEqual(
+          await page.$$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (buttons) =>
+            buttons.map((button) => ({ disabled: button.disabled, title: button.title })),
+          ),
+          [
+            { disabled: true, title: 'That OID is already read as "descr"' },
+            { disabled: false, title: 'Read this OID with the check' },
+          ],
+        );
+
         // Add on a walk line opens the same form with that OID filled in, so the label is the one
         // thing left to type and the reading lands in the list above.
         await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add');
@@ -1470,10 +1482,78 @@ test(
           rows.map((row) => row.querySelector('.snmp-extra-label').textContent),
         );
         assert.deepEqual(readings, ['descr', 'temp']);
+        // The line that just added temp is out of work too, without a second walk.
+        assert.deepEqual(
+          await page.$$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (buttons) =>
+            buttons.map((button) => button.disabled),
+          ),
+          [true, true],
+          'a walk line still offers an OID the check now reads',
+        );
         assert.deepEqual(
           JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
             .check.oids,
           { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 }, temp: '1.3.6.1.2.1.1.3.0' },
+        );
+
+        // Each reading shows the value the check last read and the age of that answer, so a
+        // mistyped OID or one the device does not hold does not look like a good reading. The
+        // frame is applied here because this suite's monitor is in demo mode and reads no OIDs.
+        const shown = await page.evaluate(async () => {
+          const frame = await (await fetch('/api/state')).json();
+          const node = frame.nodes.find((entry) => entry.name === 'snmp-01');
+          node.metrics = {
+            ...node.metrics,
+            extra: [
+              { label: 'descr', oid: '1.3.6.1.2.1.1.1.0', value: 'TrueNAS-SCALE-24.04' },
+              { label: 'temp', oid: '1.3.6.1.2.1.1.3.0', value: null },
+            ],
+          };
+          node.lastOkAt = frame.now - 5000;
+          apply(frame);
+          const row = document.querySelector('#hosts .host-row.editing');
+          return {
+            values: [...row.querySelectorAll('.snmp-extra-value')].map((value) => ({
+              text: value.textContent,
+              title: value.title,
+            })),
+            age: row.querySelector('.snmp-extra-age').textContent,
+          };
+        });
+        assert.deepEqual(shown.values, [
+          { text: 'TrueNAS-SCALE-24.04', title: 'TrueNAS-SCALE-24.04' },
+          { text: 'no answer', title: 'The device does not hold this OID' },
+        ]);
+        assert.equal(shown.age, 'read 5s ago');
+
+        // The list follows the saved check: a reading added from another tab lands here too, and a
+        // reading removed there leaves.
+        const joined = await fetch(`${server.base}/api/nodes/${walkId}/oids`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ label: 'extra', oid: '1.3.6.1.2.1.1.5.0' }),
+        });
+        assert.equal(joined.status, 200, await joined.text());
+        await page.waitForFunction(
+          () =>
+            [...document.querySelectorAll('#hosts .host-row.editing .snmp-extra-label')]
+              .map((label) => label.textContent)
+              .join() === 'descr,temp,extra',
+          null,
+          { timeout: 15000 },
+        );
+        const left = await fetch(`${server.base}/api/nodes/${walkId}/oids/extra`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+        });
+        assert.equal(left.status, 200, await left.text());
+        await page.waitForFunction(
+          () =>
+            [...document.querySelectorAll('#hosts .host-row.editing .snmp-extra-label')]
+              .map((label) => label.textContent)
+              .join() === 'descr,temp',
+          null,
+          { timeout: 15000 },
         );
 
         // A form that can see why it cannot save must not ask the server first, so every request
@@ -1539,6 +1619,14 @@ test(
         );
         const changed = await page.$eval('#hosts .host-row.editing .snmp-extra-oid', (oid) => oid.textContent);
         assert.equal(changed, '1.3.6.1.2.1.1.2.0');
+        // The OID descr left is free again, so its walk line offers Add once more.
+        assert.deepEqual(
+          await page.$$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (buttons) =>
+            buttons.map((button) => button.disabled),
+          ),
+          [false, true],
+          'a walk line still offered an OID that no reading reads',
+        );
         assert.deepEqual(
           JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find((node) => node.name === 'snmp-01')
             .check.oids,
@@ -1622,6 +1710,25 @@ test(
           false,
           'a disabled Add opened its form',
         );
+        // A walk line's Add is the same state with the same words, so no path offers the form.
+        await page.click('#hosts .host-row.editing .snmp-walk');
+        await page.waitForSelector('#hosts .host-row.editing .snmp-oid-row .snmp-add', { timeout: 15000 });
+        const lineAdd = await page.$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (button) => ({
+          disabled: button.disabled,
+          title: button.title,
+        }));
+        assert.equal(lineAdd.disabled, true, 'a full check still offers Add on a walk line');
+        assert.equal(
+          lineAdd.title,
+          fullAdd.title,
+          `a walk line's Add says ${JSON.stringify(lineAdd.title)}, the list's says ${JSON.stringify(fullAdd.title)}`,
+        );
+        await page.click('#hosts .host-row.editing .snmp-oid-row .snmp-add', { force: true });
+        assert.equal(
+          await page.evaluate(() => Boolean(document.querySelector('#hosts .host-row.editing .snmp-extra-add-form'))),
+          false,
+          'a walk line opened the form on a full check',
+        );
         assert.deepEqual(
           oidRequests.slice(beforeFull),
           [],
@@ -1632,6 +1739,125 @@ test(
           10,
           'a full check lost a reading',
         );
+
+        // The panel is a snapshot of the check it walked, so a saved check that changes under the
+        // open editor takes it away: the address it names is no longer the one checked.
+        const moved = await fetch(`${server.base}/api/nodes/${walkId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'snmp', address: '127.0.0.1', port: walkAgent.port + 1 }),
+        });
+        assert.equal(moved.status, 200, await moved.text());
+        await page.waitForFunction(
+          () => {
+            const out = document.querySelector('#hosts .host-row.editing .snmp-walk-out');
+            return out && out.hidden === true;
+          },
+          null,
+          { timeout: 15000 },
+        );
+        const back = await fetch(`${server.base}/api/nodes/${walkId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'snmp', address: '127.0.0.1', port: walkAgent.port }),
+        });
+        assert.equal(back.status, 200, await back.text());
+
+        // The panel names the address it walked, so a form that names another one clears it: a save
+        // that keeps the editor open would otherwise leave the old address on screen.
+        await page.click('#hosts .host-row.editing .snmp-walk');
+        await page.waitForSelector('#hosts .host-row.editing .snmp-oid-row .snmp-add', { timeout: 15000 });
+        await page.fill('#hosts .host-row.editing input[name="address"]', '127.0.0.9');
+        await page.waitForFunction(
+          () => {
+            const out = document.querySelector('#hosts .host-row.editing .snmp-walk-out');
+            return out && out.hidden === true;
+          },
+          null,
+          { timeout: 15000 },
+        );
+        await page.fill('#hosts .host-row.editing input[name="address"]', '127.0.0.1');
+
+        // The saved type can change under the open editor as well. A check that is no longer SNMP
+        // has nothing to walk and no readings to list, so both leave with it, and a check that is
+        // SNMP again brings both back. The type select follows too, so a save cannot write back a
+        // type the check no longer has.
+        const retyped = await fetch(`${server.base}/api/nodes/${walkId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'ping', address: '127.0.0.1' }),
+        });
+        assert.equal(retyped.status, 200, await retyped.text());
+        await page.waitForFunction(
+          () => {
+            const row = document.querySelector('#hosts .host-row.editing');
+            return row.querySelector('.snmp-walk').hidden && row.querySelector('.snmp-extra-list').hidden;
+          },
+          null,
+          { timeout: 15000 },
+        );
+        assert.equal(
+          await page.$eval('#hosts .host-row.editing select[name="type"]', (select) => select.value),
+          'ping',
+          'the select kept a type the saved check no longer has',
+        );
+        const snmpAgain = await fetch(`${server.base}/api/nodes/${walkId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'snmp', address: '127.0.0.1', port: walkAgent.port }),
+        });
+        assert.equal(snmpAgain.status, 200, await snmpAgain.text());
+        await page.waitForFunction(
+          () => {
+            const row = document.querySelector('#hosts .host-row.editing');
+            return !row.querySelector('.snmp-walk').hidden && !row.querySelector('.snmp-extra-list').hidden;
+          },
+          null,
+          { timeout: 15000 },
+        );
+        assert.equal(
+          await page.$eval('#hosts .host-row.editing select[name="type"]', (select) => select.value),
+          'snmp',
+          'the select did not follow the saved check back to SNMP',
+        );
+
+        // A type the operator has just picked belongs to the form: the saved type moves under it,
+        // and the select keeps the pick instead of being pulled back.
+        await page.selectOption('#hosts .host-row.editing select[name="type"]', 'dns');
+        assert.equal(
+          await page.$eval('#hosts .host-row.editing .snmp-walk', (walk) => walk.hidden),
+          true,
+          'a form on another type still offered Walk',
+        );
+        const movedToTcp = await fetch(`${server.base}/api/nodes/${walkId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'tcp', address: '127.0.0.1', port: 22 }),
+        });
+        assert.equal(movedToTcp.status, 200, await movedToTcp.text());
+        await page.waitForFunction(
+          (id) => {
+            const node = state && state.nodes.find((entry) => entry.id === id);
+            return Boolean(node && node.check && node.check.type === 'tcp');
+          },
+          walkId,
+          { timeout: 15000 },
+        );
+        await page.waitForTimeout(300);
+        assert.equal(
+          await page.$eval('#hosts .host-row.editing select[name="type"]', (select) => select.value),
+          'dns',
+          'the saved type overwrote the one the operator picked',
+        );
+
+        const snmpBack = await fetch(`${server.base}/api/nodes/${walkId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ type: 'snmp', address: '127.0.0.1', port: walkAgent.port }),
+        });
+        assert.equal(snmpBack.status, 200, await snmpBack.text());
+        await page.selectOption('#hosts .host-row.editing select[name="type"]', 'snmp');
+
         await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
         await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
 
