@@ -1476,6 +1476,55 @@ test(
           { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 }, temp: '1.3.6.1.2.1.1.3.0' },
         );
 
+        // A form that can see why it cannot save must not ask the server first, so every request
+        // that reaches an OID route is counted from here, and a refusal with one behind it fails.
+        const oidRequests = [];
+        page.on('request', (request) => {
+          if (request.url().includes('/oids')) oidRequests.push(`${request.method()} ${request.url()}`);
+        });
+        const refused = (text) =>
+          page.waitForFunction(
+            (want) => document.querySelector('#hosts .host-row.editing .snmp-extra-msg.bad')?.textContent === want,
+            text,
+            { timeout: 5000 },
+          );
+        const submit = (form) =>
+          page.click(`#hosts .host-row.editing .${form} button[type="submit"]`);
+
+        // A typo, an OID another label reads and a label the list already has are each refused by
+        // the form, in the words the server would use, and the readings stay as they were.
+        await page.click('#hosts .host-row.editing .snmp-extra-add');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'fresh');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', 'abc');
+        await submit('snmp-extra-add-form');
+        await refused('OID must be a dotted number');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.1.0');
+        await submit('snmp-extra-add-form');
+        await refused('That OID is already read as "descr"');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'temp');
+        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.9.0');
+        await submit('snmp-extra-add-form');
+        await refused('An OID is already read as "temp"');
+        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="button"]');
+
+        await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(1) .snmp-extra-change');
+        await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1');
+        await submit('snmp-extra-change-form');
+        await refused('OID must be a dotted number');
+        await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1.3.6.1.2.1.1.3.0');
+        await submit('snmp-extra-change-form');
+        await refused('That OID is already read as "temp"');
+        await page.click('#hosts .host-row.editing .snmp-extra-change-form button[type="button"]');
+
+        assert.deepEqual(oidRequests, [], 'a form refused a reading after asking the server');
+        assert.deepEqual(
+          await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
+            rows.map((row) => row.querySelector('.snmp-extra-label').textContent),
+          ),
+          ['descr', 'temp'],
+          'a refused form changed the readings',
+        );
+
         // Change asks for the OID in the row, because a typed one is what an unreachable host
         // leaves, and the limit stays with the label it belongs to.
         await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(1) .snmp-extra-change');

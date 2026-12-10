@@ -814,6 +814,10 @@ const INFRA_KINDS = ['cloud', 'firewall', 'switch'];
 
 const needsPort = (type) => type === 'tcp' || type === 'snmp';
 
+// The server's rule for an extra OID, repeated so a typo is refused by the form that typed it
+// rather than by a request that comes back with the reason. A walk prints a dotted number.
+const OID_PATTERN = /^\d+(\.\d+)+$/;
+
 // Shared shell for the inline editors: fields, Save/Cancel, Escape and the PATCH call.
 function inlineEditor(node, options) {
   const row = document.createElement('div');
@@ -969,6 +973,12 @@ function extraOidEditor(host) {
     field.focus();
   };
 
+  // The check reads each object once and calls each reading by one name, so a second label for an
+  // OID is refused here as the server would refuse it. A label's own OID is not a clash with
+  // itself, which is why Change passes it.
+  const alreadyRead = (oid, label) =>
+    extras.find((entry) => entry.oid === oid && entry.label !== label);
+
   const cancelButton = (title, onClick) => {
     const cancel = document.createElement('button');
     cancel.type = 'button';
@@ -1057,10 +1067,17 @@ function extraOidEditor(host) {
       event.preventDefault();
       const text = label.value.trim();
       const wanted = field.value.trim();
-      // `required` lets a field of only spaces through, and a reading is added while the host is
-      // unreachable, so the form stops the blank itself.
+      // `required` lets a field of only spaces through, so the form checks both fields itself, in
+      // the server's rule and words: a reading is added while the host is unreachable, and a
+      // refused request costs a round trip for a reason the form already knows.
       if (!text) return refuse(label, 'Label must be between 1 and 24 characters');
-      if (!wanted) return refuse(field, 'OID must be a dotted number');
+      // A label is the card's name for one reading, so a label the list already has is refused
+      // here in the words the server would use.
+      const taken = extras.some((entry) => entry.label === text);
+      if (taken) return refuse(label, `An OID is already read as "${text}"`);
+      if (!OID_PATTERN.test(wanted)) return refuse(field, 'OID must be a dotted number');
+      const same = alreadyRead(wanted);
+      if (same) return refuse(field, `That OID is already read as "${same.label}"`);
       save.disabled = true;
       try {
         const body = await sendChange(`/api/nodes/${encodeURIComponent(host.id)}/oids`, {
@@ -1109,9 +1126,11 @@ function extraOidEditor(host) {
     changeForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const oid = field.value.trim();
-      // The field starts at the OID the label reads now, so it can be emptied: the form says why
-      // that cannot be saved rather than the server.
-      if (!oid) return refuse(field, 'OID must be a dotted number');
+      // The field starts at the OID the label reads now, so it can be emptied or mistyped: the form
+      // says why that cannot be saved rather than the server.
+      if (!OID_PATTERN.test(oid)) return refuse(field, 'OID must be a dotted number');
+      const same = alreadyRead(oid, entry.label);
+      if (same) return refuse(field, `That OID is already read as "${same.label}"`);
       save.disabled = true;
       try {
         const body = await sendChange(
