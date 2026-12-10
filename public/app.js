@@ -961,6 +961,14 @@ function extraOidEditor(host) {
     return actions;
   };
 
+  // A form that cannot be saved says why where a refused request goes, under the rows, and puts the
+  // cursor back in the field that needs it. The words are the server's, so a reading refused here
+  // and one refused there give the same reason.
+  const refuse = (field, text) => {
+    problem.textContent = text;
+    field.focus();
+  };
+
   const cancelButton = (title, onClick) => {
     const cancel = document.createElement('button');
     cancel.type = 'button';
@@ -1049,6 +1057,10 @@ function extraOidEditor(host) {
       event.preventDefault();
       const text = label.value.trim();
       const wanted = field.value.trim();
+      // `required` lets a field of only spaces through, and a reading is added while the host is
+      // unreachable, so the form stops the blank itself.
+      if (!text) return refuse(label, 'Label must be between 1 and 24 characters');
+      if (!wanted) return refuse(field, 'OID must be a dotted number');
       save.disabled = true;
       try {
         const body = await sendChange(`/api/nodes/${encodeURIComponent(host.id)}/oids`, {
@@ -1097,6 +1109,9 @@ function extraOidEditor(host) {
     changeForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const oid = field.value.trim();
+      // The field starts at the OID the label reads now, so it can be emptied: the form says why
+      // that cannot be saved rather than the server.
+      if (!oid) return refuse(field, 'OID must be a dotted number');
       save.disabled = true;
       try {
         const body = await sendChange(
@@ -1145,11 +1160,7 @@ function extraOidEditor(host) {
       const text = input.value.trim();
       // The config takes a number or no limit at all, so the empty field is the clear.
       const above = text === '' ? null : Number(text);
-      if (above !== null && !Number.isFinite(above)) {
-        problem.textContent = 'Limit must be a number';
-        input.focus();
-        return;
-      }
+      if (above !== null && !Number.isFinite(above)) return refuse(input, 'Limit must be a number');
       save.disabled = true;
       try {
         const body = await sendChange(
