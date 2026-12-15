@@ -46,20 +46,20 @@ describe('alert grouping', () => {
     assert.equal(stray.byId.get('vanished').parent, 'ghost');
   });
 
-  test('a broken parent chain is never grouped', () => {
-    // 'ghosted' hangs off a parent the file does not contain, so walking up stops there and
-    // nothing can claim either host as a group.
+  test('a missing parent leaves its child single when it is down alone', () => {
+    // 'ghosted' hangs off a parent the file does not contain, so walking up stops there. Only
+    // under-ghosted is down here, so ghosted is still answering and nothing may claim either.
     const broken = buildIndex([
       node('wan'),
       node('ghosted', 'ghost', true),
       node('under-ghosted', 'ghosted', true),
     ]);
 
-    const ids = ['ghosted', 'under-ghosted'];
+    const ids = ['under-ghosted'];
     const plan = planGroups(broken, ids, down(ids));
 
     assert.deepEqual(plan.groups, []);
-    assert.deepEqual(plan.singles.sort(), ids);
+    assert.deepEqual(plan.singles, ids);
   });
 
   test('collapses every monitored host under a failing switch, at any depth', () => {
@@ -79,6 +79,24 @@ describe('alert grouping', () => {
 
     assert.deepEqual(plan.groups, []);
     assert.deepEqual(plan.singles, ids);
+  });
+
+  test('a monitored parent that is down covers a single child behind it', () => {
+    // An AP with one device behind it: the AP's own down page names the device, so the device
+    // does not send a second page of its own. other-01 stays up so wan cannot explain the outage.
+    const tree = [
+      node('wan'),
+      node('ap', 'wan', true),
+      node('phone', 'ap', true),
+      node('other-01', 'wan', true),
+    ];
+    const ids = ['ap', 'phone'];
+    const plan = planGroups(buildIndex(tree), ids, down(ids));
+
+    assert.equal(plan.groups.length, 1);
+    assert.equal(plan.groups[0].root.id, 'ap');
+    assert.deepEqual(plan.groups[0].members, ['phone']);
+    assert.deepEqual(plan.singles, []);
   });
 
   test('keeps hosts single when their switch only partly failed', () => {

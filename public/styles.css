@@ -414,14 +414,6 @@ main {
   max-height: 260px;
 }
 
-/* An open editor is taller than the panel's share — the check fields and Save land below the
-   fold of a 260px scroll box — so the panel takes its content height while it is editing. */
-.infra-panel:has(.editing) {
-  flex: 1 0 auto;
-  max-height: none;
-}
-
-
 .infra {
   flex: 1;
   min-height: 80px;
@@ -959,23 +951,7 @@ dialog.confirm::backdrop {
   background: #0b1a22;
 }
 
-/* ---------- inline host editor ---------- */
-
-.host-row.editing,
-.infra-row.editing {
-  display: block;
-  padding: 8px 10px;
-  background: #0b1a22;
-}
-
-.host-edit-name {
-  display: block;
-  margin-bottom: 5px;
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-}
+/* ---------- readings and walk editor (inside the node dialog) ---------- */
 
 .host-edit-form {
   display: flex;
@@ -984,7 +960,6 @@ dialog.confirm::backdrop {
   gap: 6px;
 }
 
-.host-edit-form select,
 .host-edit-form input {
   min-width: 0;
   padding: 4px 6px;
@@ -996,22 +971,7 @@ dialog.confirm::backdrop {
   font-size: 11px;
 }
 
-.host-edit-form input[name="address"] {
-  flex: 1 1 150px;
-}
-
-.host-edit-form input[name="port"] {
-  width: 74px;
-}
-
-/* The two dns-only fields appear and disappear with the type, so they stay compact. */
-.host-edit-form input[name="server"],
-.host-edit-form input[name="expect"] {
-  width: 150px;
-}
-
-.host-edit-form input:focus,
-.host-edit-form select:focus {
+.host-edit-form input:focus {
   outline: none;
   border-color: #2f6d8a;
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.12);
@@ -1304,16 +1264,6 @@ dialog.confirm::backdrop {
   font-size: 10.5px;
 }
 
-.host-edit-msg {
-  margin: 6px 0 0;
-  font-size: 10.5px;
-  color: var(--dim);
-}
-
-.host-edit-msg.err {
-  color: var(--bad);
-}
-
 .empty {
   margin: 0;
   padding: 16px;
@@ -1331,6 +1281,41 @@ dialog.confirm::backdrop {
 /* The dialog would otherwise shrink to its content and squeeze the two columns together. */
 .add-dialog form {
   width: min(420px, 92vw);
+}
+
+/* The node dialog carries every host field, the readings and a walk result, so it is wider and
+   scrolls inside the dialog rather than running off the bottom of the window. */
+.add-dialog.node-dialog {
+  width: min(520px, 94vw);
+  max-height: min(88vh, 760px);
+  overflow: auto;
+}
+
+.add-dialog.node-dialog form {
+  width: 100%;
+  max-width: none;
+}
+
+.node-extras {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.node-extras .snmp-walk {
+  justify-self: start;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #0d1a23;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.node-extras .snmp-walk:hover {
+  color: var(--text);
 }
 
 /* Two channels, and the mailbox needs host, port, TLS, from, user and to on one page. */

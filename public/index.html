@@ -111,25 +111,16 @@
       </aside>
     </main>
 
-    <dialog id="add-dialog" class="confirm add-dialog">
+    <dialog id="add-dialog" class="confirm add-dialog node-dialog">
       <form class="add-form" id="add-form" autocomplete="off">
-        <h3>Add a node</h3>
+        <h3 id="add-title">Add a host</h3>
         <div class="row">
-          <label>
+          <label id="kind-field">
             Type
-            <select name="kind" id="kind-select">
-              <option value="host">Host (checked)</option>
-              <option value="switch">Switch</option>
-              <option value="firewall">Firewall</option>
-              <option value="cloud">Cloud / WAN</option>
-            </select>
+            <select name="kind" id="kind-select"></select>
           </label>
           <label>Name <input name="name" placeholder="nas-02" maxlength="40" required /></label>
         </div>
-        <label id="address-field">
-          Address
-          <input name="address" id="address-input" placeholder="192.168.1.21" required />
-        </label>
         <div class="row" id="check-field">
           <label>
             Check
@@ -142,22 +133,44 @@
             </select>
           </label>
           <label id="port-field">
-            Port <input name="port" type="number" min="1" max="65535" placeholder="22" required />
+            Port <input name="port" type="number" min="1" max="65535" placeholder="22" />
           </label>
           <label id="community-field" hidden>
             Community <input name="community" value="public" maxlength="64" />
           </label>
         </div>
-        <label id="detail-field" hidden>
-          Note <input name="detail" placeholder="48-port L2" maxlength="80" />
+        <label id="address-field">
+          Address
+          <input name="address" id="address-input" placeholder="192.168.1.21" />
         </label>
-        <label>Attach to <select name="parent" id="parent-select"></select></label>
+        <div class="row" id="dns-field" hidden>
+          <label>
+            Nameserver <input name="server" maxlength="253" placeholder="optional" />
+          </label>
+          <label>
+            Must resolve to <input name="expect" maxlength="253" placeholder="optional" />
+          </label>
+        </div>
+        <label id="detail-field">
+          Note <input name="detail" placeholder="Hypervisor" maxlength="80" />
+        </label>
+        <div class="row">
+          <label>
+            Attach to <select name="parent" id="parent-select"></select>
+          </label>
+          <label id="downafter-field">
+            Down after
+            <input name="downAfter" id="downafter-input" type="number" min="1" max="10" step="1" value="2" />
+          </label>
+        </div>
+        <p class="hint" id="downafter-hint">How many failed checks in a row before a down alert goes out. 1 sends the first failure at once; empty follows the alert setting.</p>
         <div class="confirm-actions">
           <button type="button" class="ghost" id="add-cancel">Cancel</button>
-          <button type="submit">Add</button>
+          <button type="submit" id="add-submit">Add</button>
         </div>
         <p class="form-msg" id="form-msg"></p>
       </form>
+      <div class="node-extras" id="node-extras" hidden></div>
     </dialog>
 
     <dialog id="alerts-dialog" class="confirm alerts-dialog">

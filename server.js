@@ -430,8 +430,7 @@ function configProblems(raw) {
         problems.push('alerts.degradedMs must be a whole number of milliseconds from 0 to 86400000');
       }
       if (
-        alerts.downAfter != null &&
-        (!Number.isInteger(alerts.downAfter) || alerts.downAfter < 1 || alerts.downAfter > 10)
+        alerts.downAfter != null && !validDownAfter(alerts.downAfter)
       ) {
         problems.push('alerts.downAfter must be a whole number of checks from 1 to 10');
       }
@@ -464,6 +463,9 @@ function configProblems(raw) {
     }
     if (node.kind && !KINDS.has(node.kind)) {
       problems.push(`node "${id || '?'}" has kind "${node.kind}", which is not one of ${[...KINDS].join(', ')}`);
+    }
+    if (node.downAfter != null && !validDownAfter(node.downAfter)) {
+      problems.push(`node "${id || '?'}" downAfter must be a whole number of checks from 1 to 10`);
     }
     if (node.check) problems.push(...checkProblems(id, node.check));
   }
@@ -951,6 +953,20 @@ function muteMinutes(body) {
   return minutes;
 }
 
+// The count of failed checks before a down page is allowed to be: one to ten, whole numbers only.
+function validDownAfter(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 10;
+}
+
+// A host's own count of failed checks before a down page. An empty value clears it back to
+// alerts.downAfter; anything else has to be a whole number of checks from 1 to 10.
+function downAfterValue(value) {
+  if (value == null || value === '') return { value: null };
+  const checks = Number(value);
+  if (!validDownAfter(checks)) return { error: 'Down after must be a whole number of checks from 1 to 10' };
+  return { value: checks };
+}
+
 async function addHost(req, res) {
   const body = await readJson(req);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
@@ -967,14 +983,18 @@ async function addHost(req, res) {
   const ids = new Set(config.nodes.map((node) => node.id));
   if (parent && !ids.has(parent)) return send(res, 400, { error: 'Unknown parent node' });
 
+  const downAfter = 'downAfter' in body ? downAfterValue(body.downAfter) : { value: null };
+  if (downAfter.error) return send(res, 400, { error: downAfter.error });
+
   const node = {
     id: slugId(name, ids),
     name,
     kind: 'server',
     parent: parent || defaultParent(config.nodes),
-    detail: '',
+    detail: String(body.detail || '').trim().slice(0, 80),
     check: built.check,
   };
+  if (downAfter.value != null) node.downAfter = downAfter.value;
 
   config.nodes.push(node);
   retier();
@@ -1122,6 +1142,12 @@ async function editNode(req, res, id) {
 
   if ('detail' in body) changes.detail = String(body.detail || '').trim().slice(0, 80);
 
+  if ('downAfter' in body) {
+    const downAfter = downAfterValue(body.downAfter);
+    if (downAfter.error) return send(res, 400, { error: downAfter.error });
+    changes.downAfter = downAfter.value;
+  }
+
   if (!node.check && 'kind' in body) {
     const kind = String(body.kind || '').toLowerCase();
     if (!INFRA_KINDS.includes(kind)) {
@@ -1158,7 +1184,13 @@ async function editNode(req, res, id) {
   if (!Object.keys(changes).length) return send(res, 400, { error: 'Nothing to change' });
 
   const saved = snapshotNodes();
-  const before = { name: node.name, kind: node.kind, detail: node.detail, parent: node.parent || null };
+  const before = {
+    name: node.name,
+    kind: node.kind,
+    detail: node.detail,
+    parent: node.parent || null,
+    downAfter: Number.isInteger(node.downAfter) ? node.downAfter : null,
+  };
   if ('name' in changes) node.name = changes.name;
   if ('detail' in changes) node.detail = changes.detail;
   if ('kind' in changes) node.kind = changes.kind;
@@ -1166,8 +1198,17 @@ async function editNode(req, res, id) {
     if (changes.parent) node.parent = changes.parent;
     else delete node.parent;
   }
-  if (changes.clearCheck) delete node.check;
-  else if ('check' in changes) node.check = changes.check;
+  if (changes.clearCheck) {
+    delete node.check;
+    // A count of failed checks means nothing without a check to fail.
+    delete node.downAfter;
+  } else {
+    if ('check' in changes) node.check = changes.check;
+    if ('downAfter' in changes) {
+      if (changes.downAfter == null) delete node.downAfter;
+      else node.downAfter = changes.downAfter;
+    }
+  }
 
   retier();
   try {
@@ -1196,6 +1237,12 @@ async function editNode(req, res, id) {
   }
   if ('parent' in changes && changes.parent !== before.parent) {
     notes.push(`moved under ${parentLabel(changes.parent)}`);
+  }
+  if (!changes.clearCheck && 'downAfter' in changes) {
+    const now = Number.isInteger(node.downAfter) ? node.downAfter : null;
+    if (now !== before.downAfter) {
+      notes.push(now == null ? 'down after follows the alert setting' : `down after ${now} failed checks`);
+    }
   }
   if (changes.clearCheck) {
     notes.push('no longer checked');

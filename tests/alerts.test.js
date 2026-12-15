@@ -414,6 +414,200 @@ describe('alerts', () => {
     assert.equal(hook.requests[0].body.event, 'down');
   });
 
+  test('takes downAfter from a host, overriding the file default', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'nas-01',
+            name: 'nas-01',
+            kind: 'server',
+            tier: 3,
+            downAfter: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('nas-01');
+    const fail = { ok: false, latency: null, error: 'no reply' };
+
+    monitor.apply(runtime, fail);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'two failed checks paged a host set to wait for three');
+
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'down');
+  });
+
+  // An AP with one device behind it, plus an online host under the same WAN so the unmonitored
+  // cloud cannot explain the outage.
+  async function behindAp() {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          { id: 'wan', name: 'wan', kind: 'cloud' },
+          { id: 'ap-living', name: 'ap-living', kind: 'client', parent: 'wan', check: { type: 'ping', host: '127.0.0.1' } },
+          { id: 'tv', name: 'tv', kind: 'client', parent: 'ap-living', check: { type: 'tcp', host: '127.0.0.1', port: 9 } },
+          { id: 'nas', name: 'nas', kind: 'server', parent: 'wan', check: { type: 'tcp', host: '127.0.0.1', port: 9 } },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+      },
+      null,
+      {},
+    );
+    const ap = monitor.runtimes.get('ap-living');
+    const device = monitor.runtimes.get('tv');
+    const fail = { ok: false, latency: null, error: 'no reply' };
+    const ok = { ok: true, latency: 3, error: null };
+    monitor.apply(monitor.runtimes.get('nas'), ok);
+    return { hook, monitor, ap, device, fail, ok };
+  }
+
+  // A device behind a monitored AP must not page on its own when the AP is the reason it cannot
+  // answer: the AP page is the news, and two messages for one outage are noise.
+  test('pages the AP once when it and the device behind it fail together', async () => {
+    const { hook, monitor, ap, device, fail, ok } = await behindAp();
+
+    monitor.apply(ap, fail);
+    monitor.apply(ap, fail);
+    monitor.apply(device, fail);
+    monitor.apply(device, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'the device behind the AP sent its own page');
+    const sent = hook.requests[0].body;
+    assert.equal(sent.event, 'down');
+    assert.equal(sent.id, 'ap-living');
+    assert.match(sent.message, /1 host behind it is down/);
+    assert.deepEqual(sent.affects, ['tv']);
+    assert.equal(ap.downAlerted, true);
+    assert.equal(device.downAlerted, true, 'the device was not covered by the AP page');
+
+    monitor.apply(ap, ok);
+    monitor.apply(device, ok);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    await sleep(50);
+    assert.equal(hook.requests.length, 2, 'the recovery was sent once per host');
+    assert.equal(hook.requests[1].body.event, 'up');
+    assert.equal(hook.requests[1].body.id, 'ap-living');
+    assert.match(hook.requests[1].body.message, /1 host recovered/);
+  });
+
+  test('a grouped recovery names the AP only when the AP itself is back', async () => {
+    const groupDown = async ({ hook, monitor, ap, device, fail }) => {
+      monitor.apply(ap, fail);
+      monitor.apply(ap, fail);
+      monitor.apply(device, fail);
+      monitor.apply(device, fail);
+      monitor.flushAlerts();
+      await waitFor(() => hook.requests.length === 1);
+    };
+
+    // The device recovers first: its own recovery goes out, not "the AP is back".
+    const first = await behindAp();
+    await groupDown(first);
+    first.monitor.apply(first.device, first.ok);
+    first.monitor.flushAlerts();
+    await waitFor(() => first.hook.requests.length === 2);
+    assert.equal(first.hook.requests[1].body.event, 'up');
+    assert.equal(first.hook.requests[1].body.id, 'tv');
+    first.monitor.apply(first.ap, first.ok);
+    first.monitor.flushAlerts();
+    await waitFor(() => first.hook.requests.length === 3);
+    await sleep(50);
+    assert.equal(first.hook.requests.length, 3, 'the AP recovery was sent twice');
+    assert.equal(first.hook.requests[2].body.event, 'up');
+    assert.equal(first.hook.requests[2].body.id, 'ap-living');
+    assert.equal(first.hook.requests[2].body.message, 'ap-living is back');
+
+    // The AP recovers first: the device still down gets its own recovery when it comes back.
+    const second = await behindAp();
+    await groupDown(second);
+    second.monitor.apply(second.ap, second.ok);
+    second.monitor.flushAlerts();
+    await waitFor(() => second.hook.requests.length === 2);
+    assert.equal(second.hook.requests[1].body.event, 'up');
+    assert.equal(second.hook.requests[1].body.id, 'ap-living');
+    second.monitor.apply(second.device, second.ok);
+    second.monitor.flushAlerts();
+    await waitFor(() => second.hook.requests.length === 3);
+    await sleep(50);
+    assert.equal(second.hook.requests.length, 3, 'the AP recovery was sent twice');
+    assert.equal(second.hook.requests[2].body.event, 'up');
+    assert.equal(second.hook.requests[2].body.id, 'tv');
+  });
+
+  test('holds a device page while its parent is down, and pages it if it stays down afterwards', async () => {
+    const { hook, monitor, ap, device, fail, ok } = await behindAp();
+
+    monitor.apply(ap, fail);
+    monitor.apply(ap, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.id, 'ap-living');
+
+    // The AP's page went out in an earlier window, so the device's own page is held. A device
+    // that answers before the window closes leaves no recovery either: nobody was told it was
+    // down on its own.
+    monitor.apply(device, fail);
+    monitor.apply(device, fail);
+    monitor.apply(device, ok);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'the device behind the down AP sent its own page or recovery');
+    assert.equal(device.downAlerted, false, 'a held page counted as reported');
+
+    // Still down while the AP is down: held again until the next failed check after the AP is back.
+    monitor.apply(device, fail);
+    monitor.apply(device, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'the device paged while the AP was still down');
+    monitor.apply(ap, ok);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    assert.equal(hook.requests[1].body.event, 'up');
+    assert.equal(hook.requests[1].body.id, 'ap-living');
+    monitor.apply(device, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 3);
+    assert.equal(hook.requests[2].body.event, 'down');
+    assert.equal(hook.requests[2].body.id, 'tv');
+  });
+
+  test('a muted parent does not hold the device page', async () => {
+    const { hook, monitor, ap, device, fail } = await behindAp();
+    monitor.muteNode('ap-living', 30);
+
+    monitor.apply(ap, fail);
+    monitor.apply(ap, fail);
+    monitor.apply(device, fail);
+    monitor.apply(device, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    await sleep(50);
+    assert.equal(hook.requests.length, 1);
+    assert.equal(hook.requests[0].body.event, 'down');
+    assert.equal(hook.requests[0].body.id, 'tv');
+    assert.equal(ap.downAlerted, false, 'the muted AP page was marked as reported');
+  });
+
   // A restart is not a reason to page twice for one outage, and not a reason to answer with a
   // recovery for a page that never went out.
   test('a restart keeps what was already reported about an offline host', async () => {

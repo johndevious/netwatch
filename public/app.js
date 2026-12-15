@@ -42,11 +42,9 @@ let lastFrameAt = 0;
 let lastCheckSeenAt = 0;
 let stream = null;
 let state = null;
-let editing = null;
-// The open editor's view of the saved check. A walk's panel is a snapshot of the check it walked,
-// so the editor clears it when the saved check stops matching.
-let editingWatch = null;
-let infraEditing = null;
+// The node dialog's state while it is open: the node it edits, the default count of failed checks,
+// and the hooks that follow the saved check. Null while the dialog is closed.
+let dialogState = null;
 
 // The zoom is kept for this tab, so a reload lands on the size the operator picked rather than
 // snapping back. A value the page no longer steps by is ignored, and so is storage that is off.
@@ -782,29 +780,6 @@ function renderChips(next) {
   if (next.openToLan) add('open to the LAN · no token', 'warn');
 }
 
-function renderParents(next) {
-  const select = $('parent-select');
-  const previous = select.value;
-  select.textContent = '';
-
-  const ordered = [...next.nodes].sort((a, b) => tierOf(a) - tierOf(b) || a.name.localeCompare(b.name));
-  for (const node of ordered) {
-    const option = document.createElement('option');
-    option.value = node.id;
-    option.textContent = node.name;
-    select.appendChild(option);
-  }
-
-  const fallback = ordered.filter((node) => !node.monitored).pop();
-  select.value = ordered.some((node) => node.id === previous)
-    ? previous
-    : fallback
-      ? fallback.id
-      : ordered[0]
-        ? ordered[0].id
-        : '';
-}
-
 const CHECK_TYPES = [
   ['tcp', 'TCP port'],
   ['ping', 'Ping'],
@@ -824,65 +799,6 @@ const OID_PATTERN = /^\d+(\.\d+)+$/;
 // A check reads at most this many extra OIDs, because they ride in one small GET reply. A full
 // check refuses a reading here, in the server's words, rather than with a round trip.
 const MAX_EXTRA_OIDS = 10;
-
-// Shared shell for the inline editors: fields, Save/Cancel, Escape and the PATCH call.
-function inlineEditor(node, options) {
-  const row = document.createElement('div');
-  row.className = options.rowClass;
-
-  const form = document.createElement('form');
-  form.className = 'host-edit-form';
-  form.autocomplete = 'off';
-
-  const save = document.createElement('button');
-  save.type = 'submit';
-  save.textContent = 'Save';
-
-  const cancel = document.createElement('button');
-  cancel.type = 'button';
-  cancel.textContent = 'Cancel';
-
-  const message = document.createElement('p');
-  message.className = 'host-edit-msg';
-
-  cancel.addEventListener('click', options.cancel);
-  form.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') options.cancel();
-  });
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    message.className = 'host-edit-msg';
-    message.textContent = 'Saving…';
-    save.disabled = true;
-    try {
-      const res = await mutate(`/api/nodes/${encodeURIComponent(node.id)}`, {
-        method: 'PATCH',
-        body: JSON.stringify(options.body()),
-      });
-      const payload = await res.json();
-      if (!res.ok) throw new Error(payload.error || options.errorText);
-      options.saved(payload);
-    } catch (err) {
-      save.disabled = false;
-      message.className = 'host-edit-msg err';
-      message.textContent = err.message || options.errorText;
-    }
-  });
-
-  const label = document.createElement('span');
-  label.className = 'host-edit-name';
-  label.textContent = `Editing ${node.name}`;
-
-  // Kept together so a wrapped row cannot leave Save on one line and Cancel on the next.
-  const actions = document.createElement('span');
-  actions.className = 'host-edit-actions';
-  actions.append(save, cancel);
-
-  form.append(...options.fields, actions);
-  row.append(label, form, message);
-  return row;
-}
 
 // One request to a route that answers with the whole snapshot. The server's refusal is the message
 // a panel shows, so every panel reports a failed change the same way.
@@ -1432,206 +1348,6 @@ function showWalk(panel, payload, readings) {
   }
 }
 
-// Inline editor for one host: check type, address and port, plus the two fields only a dns
-// check has.
-function editorRow(host, now) {
-  const check = host.check || {};
-
-  const type = document.createElement('select');
-  type.name = 'type';
-  type.setAttribute('aria-label', 'Check type');
-  // "No check" is the way back to the diagram: the node keeps its place and stops being watched,
-  // which is how a switch that gained a check gives it up again.
-  for (const [value, label] of [['', 'No check'], ...CHECK_TYPES]) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = label;
-    type.appendChild(option);
-  }
-  type.value = check.type || 'tcp';
-
-  const address = document.createElement('input');
-  address.name = 'address';
-  address.value = check.address || '';
-  address.required = true;
-  address.setAttribute('aria-label', 'Address');
-
-  const port = document.createElement('input');
-  port.name = 'port';
-  port.type = 'number';
-  port.min = '1';
-  port.max = '65535';
-  port.placeholder = '22';
-  port.value = check.port || '';
-  port.setAttribute('aria-label', 'Port');
-
-  const nameserver = document.createElement('input');
-  nameserver.name = 'server';
-  nameserver.placeholder = 'nameserver (optional)';
-  nameserver.value = check.server || '';
-  nameserver.setAttribute('aria-label', 'Nameserver');
-
-  const want = document.createElement('input');
-  want.name = 'expect';
-  want.placeholder = 'must resolve to (optional)';
-  // Only a dns check has a string here; an http one is a hand-written block, not a field.
-  want.value = typeof check.expect === 'string' ? check.expect : '';
-  want.setAttribute('aria-label', 'Expected address');
-
-  const parent = document.createElement('select');
-  parent.name = 'parent';
-  parent.setAttribute('aria-label', 'Attach to');
-  fillParents(parent, state ? state.nodes : [], host);
-
-  // The walk asks the device what it holds, which is how an OID is found without a shell. It reads
-  // the saved check, not the form: a port typed but not saved is not the host the monitor checks.
-  const walk = document.createElement('button');
-  walk.type = 'button';
-  walk.className = 'snmp-walk';
-  walk.textContent = 'Walk OIDs';
-  walk.title = 'Read the saved SNMP check';
-
-  const walked = document.createElement('div');
-  walked.className = 'snmp-walk-out';
-  walked.hidden = true;
-
-  // The saved check this panel walked. A save that changes the address, port or type leaves the
-  // panel naming a host that is no longer the one checked, so it clears instead of lying.
-  let walkedCheck = null;
-  const clearWalk = () => {
-    walkedCheck = null;
-    walked.hidden = true;
-    walked.textContent = '';
-  };
-  // The same check: a port the form leaves empty and one the config leaves out are both the
-  // default port, so they read alike.
-  const sameCheck = (a, b) =>
-    a.type === b.type &&
-    a.address === b.address &&
-    (a.port == null ? '' : String(a.port)) === (b.port == null ? '' : String(b.port));
-  // The type the saved check had when this row was built, which the Walk button and the readings
-  // follow: another tab can turn the check into something that has neither, and both belong to the
-  // saved check, not to the form. It starts at what the select shows, so a check with no type of
-  // its own is followed like any other.
-  let savedType = type.value;
-
-  // The saved readings are listed in the editor, not in a walk's result: a host that cannot be
-  // walked is exactly when a wrong OID or limit still has to be fixed.
-  const readings = extraOidEditor(host, now);
-
-  walk.addEventListener('click', async () => {
-    walk.disabled = true;
-    walk.textContent = 'Walking…';
-    walkedCheck = null;
-    walked.hidden = false;
-    walked.className = 'snmp-walk-out';
-    walked.textContent = 'Asking the device…';
-    try {
-      const res = await mutate('/api/snmp/walk', {
-        method: 'POST',
-        body: JSON.stringify({ node: host.id }),
-      });
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
-      showWalk(walked, payload, readings);
-      walkedCheck = ((state && state.nodes.find((node) => node.id === host.id)) || host).check || {};
-    } catch (err) {
-      walked.className = 'snmp-walk-out bad';
-      walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;
-    } finally {
-      walk.disabled = false;
-      walk.textContent = 'Walk OIDs';
-    }
-  });
-
-  // The panel names the address it walked. A form that now names another address or port is about a
-  // check that is being changed, so the panel clears rather than naming the old one: a save that
-  // keeps the editor open would otherwise leave it there.
-  const formMoved = () => {
-    if (!walkedCheck) return;
-    const form = { type: type.value, address: address.value.trim(), port: port.value.trim() };
-    if (!sameCheck(walkedCheck, form)) clearWalk();
-  };
-  address.addEventListener('input', formMoved);
-  port.addEventListener('input', formMoved);
-
-  // SNMP falls back to 161 on the server, so only a TCP port is genuinely required.
-  const sync = () => {
-    const unmonitored = type.value === '';
-    address.hidden = unmonitored;
-    address.required = !unmonitored;
-    port.hidden = unmonitored || !needsPort(type.value);
-    port.required = type.value === 'tcp';
-    port.placeholder = type.value === 'snmp' ? '161' : '22';
-    nameserver.hidden = type.value !== 'dns';
-    want.hidden = type.value !== 'dns';
-    // Only a saved SNMP check can be walked, so switching the type to SNMP shows the button after
-    // the save, not before it.
-    walk.hidden = type.value !== 'snmp' || savedType !== 'snmp';
-    readings.show(!walk.hidden);
-    if (walk.hidden) walked.hidden = true;
-    address.placeholder = type.value === 'http' ? 'https://192.168.1.21/health' : '192.168.1.21';
-  };
-  sync();
-  type.addEventListener('change', sync);
-
-  // A state frame can change the saved check under the open editor — another tab, or a save that
-  // keeps the editor open — and the panel would still name the address it walked.
-  editingWatch = (next, at) => {
-    const saved = next.check || {};
-    readings.follow(next, at);
-    if (walkedCheck && !sameCheck(walkedCheck, saved)) clearWalk();
-    // The saved type can change too: a check that is no longer SNMP has nothing to walk and no
-    // readings to list, so the editor follows the saved type and not the one it opened with.
-    if (saved.type !== savedType) {
-      // A type the operator has just picked is about the check they are about to save, so it stays
-      // theirs; a select that still shows the saved type follows the one the check now has, and a
-      // removed check takes it to "No check".
-      if (type.value === savedType) type.value = saved.type || '';
-      savedType = saved.type;
-      sync();
-    }
-  };
-
-  const row = inlineEditor(host, {
-    rowClass: 'host-row editing',
-    fields: [type, address, port, nameserver, want, parent, walk],
-    body: () => {
-      if (type.value === '') return { type: '', parent: parent.value || null };
-      return {
-        type: type.value,
-        address: address.value.trim(),
-        port: needsPort(type.value) ? port.value : undefined,
-        parent: parent.value || null,
-        // A dns check names its own resolver; an empty one is sent as it is, which clears it.
-        server: type.value === 'dns' ? nameserver.value.trim() : undefined,
-        // A hand-written expect block survives an edit made in the dashboard.
-        expect:
-          type.value === 'http'
-            ? check.expect || undefined
-            : type.value === 'dns'
-              ? want.value.trim()
-              : undefined,
-      };
-    },
-    errorText: 'Could not update host',
-    cancel: () => {
-      editing = null;
-      editingWatch = null;
-      renderHosts(state);
-    },
-    saved: (payload) => {
-      editing = null;
-      editingWatch = null;
-      apply(payload);
-    },
-  });
-  // Both lists sit under the form rather than in it, so Save keeps its place while a walk runs. The
-  // readings come first: they are the check's own list, and the walk is where a new line is found.
-  row.append(readings.box, walked);
-  return row;
-}
-
 function descendantsOf(nodes, id) {
   const found = new Set();
   let grew = true;
@@ -1648,16 +1364,20 @@ function descendantsOf(nodes, id) {
   return found;
 }
 
-// Valid parents for a node: everything except itself and anything below it.
+// Valid parents for a node. An edit leaves out the node itself and everything below it, and offers
+// the top level; a new node offers every node, with the deepest unchecked one picked by default,
+// which is the same attachment the old add form made.
 function fillParents(select, nodes, node) {
-  const blocked = descendantsOf(nodes, node.id);
-  blocked.add(node.id);
+  select.textContent = '';
+  if (node) {
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '— top level —';
+    select.appendChild(none);
+  }
 
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = '— top level —';
-  select.appendChild(none);
-
+  const blocked = node ? descendantsOf(nodes, node.id) : new Set();
+  if (node) blocked.add(node.id);
   const options = nodes
     .filter((entry) => !blocked.has(entry.id))
     .sort((a, b) => tierOf(a) - tierOf(b) || a.name.localeCompare(b.name));
@@ -1668,7 +1388,12 @@ function fillParents(select, nodes, node) {
     select.appendChild(option);
   }
 
-  select.value = node.parent || '';
+  if (node) {
+    select.value = node.parent || '';
+    return;
+  }
+  const fallback = options.filter((entry) => !entry.monitored).pop() || options[0];
+  select.value = fallback ? fallback.id : '';
 }
 
 // Native dialog, so removing something with children is a deliberate choice.
@@ -1793,26 +1518,24 @@ function hostRow(host, now) {
   edit.type = 'button';
   edit.className = 'host-edit';
   edit.textContent = 'edit';
-  edit.title = `Change what ${host.name} checks`;
+  edit.title = `Change ${host.name}'s check, name, note, parent or alert count`;
   edit.setAttribute('aria-label', edit.title);
 
   row.append(dot, main, stats, edit, mute, remove);
   return row;
 }
 
-// Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows
-// back into order unless the caller is holding one of them (an open editor).
 // How a focused control is found again in the row that replaced the one holding it: by its first
-// class, which each control a row keeps across a rebuild has to itself. The inline editors are left
-// out on purpose — their rows keep a constant signature, so a poll never replaces one under a caret.
+// class, which each control a row keeps across a rebuild has to itself. The node dialog lives
+// outside the rows, so a poll never replaces a form under a caret.
 function controlSelector(node) {
   const cls = String(node.className || '').trim().split(/\s+/)[0];
   return cls ? `.${cls}` : null;
 }
 
-// Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows
-// back into order unless the caller is holding one of them (an open editor).
-function renderList(wrap, items, store, { signature, build, empty, reorder = true }) {
+// Keyed rows: reuse by id, rebuild only when a row's signature changes, and move rows back into
+// order.
+function renderList(wrap, items, store, { signature, build, empty }) {
   // A row is rebuilt when its readings move and the list re-orders as statuses change; either would
   // drop the focus off a control that was put there, which is how a card's click reaches a row's
   // actions. What had the focus is noted here and given back to the row with the same id at the end.
@@ -1859,16 +1582,14 @@ function renderList(wrap, items, store, { signature, build, empty, reorder = tru
     store.delete(id);
   }
 
-  if (reorder) {
-    let cursor = wrap.firstChild;
-    for (const item of items) {
-      const { el } = store.get(item.id);
-      if (el === cursor) {
-        cursor = cursor.nextSibling;
-        continue;
-      }
-      wrap.insertBefore(el, cursor);
+  let cursor = wrap.firstChild;
+  for (const item of items) {
+    const { el } = store.get(item.id);
+    if (el === cursor) {
+      cursor = cursor.nextSibling;
+      continue;
     }
+    wrap.insertBefore(el, cursor);
   }
 
   giveBack();
@@ -1889,21 +1610,10 @@ function selectHost(id) {
 function renderHosts(next) {
   const hosts = next.nodes.filter((node) => node.monitored);
   hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
-  if (editing && !hosts.some((host) => host.id === editing.id)) editing = null;
-  // The open editor hears about its host before the row is drawn, so a walk's panel can clear
-  // before the frame that changed the check is shown.
-  if (editing && editingWatch) {
-    const host = hosts.find((entry) => entry.id === editing.id);
-    if (host) editingWatch(host, next.now);
-  }
-
-  const editingId = editing ? editing.id : null;
   renderList($('hosts'), hosts, rows, {
-    signature: (host) => (host.id === editingId ? 'editor' : rowSig(host, next.now)),
-    build: (host) => (host.id === editingId ? editorRow(host, next.now) : hostRow(host, next.now)),
+    signature: (host) => rowSig(host, next.now),
+    build: (host) => hostRow(host, next.now),
     empty: 'No hosts are being monitored yet — use + Host to add one.',
-    // Moving the editor row would drop the caret, so order waits until it closes.
-    reorder: !editing,
   });
 
   $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
@@ -1959,7 +1669,7 @@ function infraRow(node, next) {
   edit.type = 'button';
   edit.className = 'host-edit';
   edit.textContent = 'edit';
-  edit.title = `Change ${node.name}'s name, kind, note or check`;
+  edit.title = `Change ${node.name}'s name, kind, note, parent or check`;
   edit.setAttribute('aria-label', edit.title);
 
   const remove = document.createElement('button');
@@ -1973,118 +1683,15 @@ function infraRow(node, next) {
   return row;
 }
 
-// Name, kind, note and check for an infra node; the row's own dropdown already moves it. A switch
-// with a check moves to the monitored list, which is what "watch this switch" means.
-function infraEditorRow(node) {
-  const name = document.createElement('input');
-  name.name = 'name';
-  name.value = node.name;
-  name.required = true;
-  name.maxLength = 40;
-  name.setAttribute('aria-label', 'Name');
-
-  const kind = document.createElement('select');
-  kind.name = 'kind';
-  kind.setAttribute('aria-label', 'Kind');
-  for (const value of INFRA_KINDS) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = KIND_LABEL[value] || value;
-    kind.appendChild(option);
-  }
-  kind.value = node.kind || 'switch';
-
-  const detail = document.createElement('input');
-  detail.name = 'detail';
-  detail.value = node.detail || '';
-  detail.placeholder = 'Note';
-  detail.maxLength = 80;
-  detail.setAttribute('aria-label', 'Note');
-
-  const checking = document.createElement('select');
-  checking.name = 'type';
-  checking.setAttribute('aria-label', 'Check');
-  for (const [value, label] of [['', 'No check'], ...CHECK_TYPES]) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = label;
-    checking.appendChild(option);
-  }
-  checking.value = '';
-
-  const address = document.createElement('input');
-  address.name = 'address';
-  address.placeholder = '192.168.1.1';
-  address.setAttribute('aria-label', 'Address to check');
-
-  const port = document.createElement('input');
-  port.name = 'port';
-  port.type = 'number';
-  port.min = '1';
-  port.max = '65535';
-  port.placeholder = '22';
-  port.setAttribute('aria-label', 'Port');
-
-  const community = document.createElement('input');
-  community.name = 'community';
-  community.value = 'public';
-  community.maxLength = 64;
-  community.setAttribute('aria-label', 'SNMP community');
-
-  const syncCheck = () => {
-    const type = checking.value;
-    address.hidden = !type;
-    port.hidden = !needsPort(type);
-    port.required = type === 'tcp';
-    community.hidden = type !== 'snmp';
-    address.placeholder = type === 'http' ? 'https://192.168.1.1/' : '192.168.1.1';
-  };
-  syncCheck();
-  checking.addEventListener('change', syncCheck);
-
-  return inlineEditor(node, {
-    rowClass: `infra-row editing kind-${node.kind || 'node'}`,
-    fields: [name, kind, detail, checking, address, port, community],
-    body: () => {
-      const type = checking.value;
-      return {
-        name: name.value.trim(),
-        kind: kind.value,
-        detail: detail.value.trim(),
-        // An empty type is the "no check" choice: the node stays on the diagram unmonitored.
-        type,
-        ...(type
-          ? {
-              address: address.value.trim(),
-              port: needsPort(type) ? port.value : undefined,
-              community: type === 'snmp' ? community.value : undefined,
-            }
-          : {}),
-      };
-    },
-    errorText: 'Could not update node',
-    cancel: () => {
-      infraEditing = null;
-      renderInfra(state);
-    },
-    saved: (payload) => {
-      infraEditing = null;
-      apply(payload);
-    },
-  });
-}
-
 // Switches, firewalls and the WAN cloud: no checks, just where they hang.
 function renderInfra(next) {
   const nodes = next.nodes.filter((node) => !node.monitored);
   nodes.sort((a, b) => tierOf(a) - tierOf(b) || a.name.localeCompare(b.name));
-  if (infraEditing && !nodes.some((node) => node.id === infraEditing)) infraEditing = null;
 
   renderList($('infra'), nodes, infraRows, {
-    signature: (node) => (node.id === infraEditing ? 'editor' : infraSig(node, next)),
-    build: (node) => (node.id === infraEditing ? infraEditorRow(node) : infraRow(node, next)),
+    signature: (node) => infraSig(node, next),
+    build: (node) => infraRow(node, next),
     empty: 'No switches or firewalls yet — use + Infrastructure to add one.',
-    reorder: !infraEditing,
   });
 
   $('infra-count').textContent = nodes.length ? `${nodes.length} node${nodes.length === 1 ? '' : 's'}` : 'none';
@@ -2125,6 +1732,13 @@ function apply(next) {
   const checkedAt = next.lastCheckAt || next.startedAt;
   lastCheckSeenAt = checkedAt ? lastFrameAt - Math.max(0, next.now - checkedAt) : 0;
 
+  // An open node dialog follows its node before the page redraws: another tab, or an OID change
+  // made from the dialog itself, changes the saved check under the form.
+  if (dialogState && dialogState.watch) {
+    const node = next.nodes.find((entry) => entry.id === dialogState.id);
+    if (node) dialogState.watch(node, next.now);
+  }
+
   // The rest of the page is filled in before the panel is measured, so the drawing is laid out
   // against the page it will be part of rather than one that is still filling in.
   renderHeader(next);
@@ -2152,7 +1766,6 @@ function apply(next) {
   if (sig !== structureSig) {
     structureSig = sig;
     buildDiagram(next, panel);
-    renderParents(next);
     // The drawing has a size now, so the wrap can be put back where the tab left it. Once: after
     // this the offset belongs to the operator's scrolling, and the listener above keeps it.
     if (pendingScroll) {
@@ -2315,22 +1928,6 @@ async function boot() {
   }, 6000);
 }
 
-function syncFormFields() {
-  const host = $('kind-select').value === 'host';
-  const type = $('type-select').value;
-  const portField = $('port-field');
-
-  $('address-field').hidden = !host;
-  $('address-input').required = host;
-  $('check-field').hidden = !host;
-  $('detail-field').hidden = host;
-  portField.hidden = !host || type !== 'tcp';
-  portField.querySelector('input').required = host && type === 'tcp';
-  $('community-field').hidden = !host || type !== 'snmp';
-  $('address-input').placeholder =
-    type === 'http' ? 'https://192.168.1.21/health' : type === 'tcp' ? '192.168.1.21' : '192.168.1.1';
-}
-
 $('zoom-in').addEventListener('click', () => stepZoom(1));
 $('zoom-out').addEventListener('click', () => stepZoom(-1));
 $('zoom-level').addEventListener('click', () => zoomTo(1));
@@ -2461,15 +2058,13 @@ $('mute-all').addEventListener('click', async () => {
   }
 });
 
-// Row actions: edit opens the inline editor, mute silences for 30 minutes, × removes.
+// Row actions: edit opens the node dialog, mute silences for 30 minutes, × removes.
 $('hosts').addEventListener('click', async (event) => {
   const editButton = event.target.closest('.host-edit');
   if (editButton) {
     const editRow = editButton.closest('.host-row');
-    if (editRow) {
-      editing = { id: editRow.dataset.id };
-      renderHosts(state);
-    }
+    const node = editRow && state ? state.nodes.find((entry) => entry.id === editRow.dataset.id) : null;
+    if (node) openNodeDialog('edit', node);
     return;
   }
 
@@ -2505,10 +2100,8 @@ $('infra').addEventListener('click', (event) => {
   const editButton = event.target.closest('.host-edit');
   if (editButton) {
     const editRow = editButton.closest('.infra-row');
-    if (editRow) {
-      infraEditing = editRow.dataset.id;
-      renderInfra(state);
-    }
+    const node = editRow && state ? state.nodes.find((entry) => entry.id === editRow.dataset.id) : null;
+    if (node) openNodeDialog('edit', node);
     return;
   }
 
@@ -2540,68 +2133,391 @@ $('infra').addEventListener('change', async (event) => {
   }
 });
 
-// One dialog, opened from either panel: the kind decides whether it asks for a check or for a
-// note, which is why it belongs to neither panel in particular.
-function openAdd(kind) {
+// One dialog for adding and editing every node: a panel opens it on the kind it adds, and a row's
+// edit opens it filled from the node. The check fields follow the check type, and a saved SNMP
+// check also carries its readings and Walk button, which save in place rather than with the form.
+const ADD_KIND_OPTIONS = [
+  ['host', 'Host (checked)'],
+  ['switch', 'Switch'],
+  ['firewall', 'Firewall'],
+  ['cloud', 'Cloud / WAN'],
+];
+
+function defaultDownAfter() {
+  const value = state && state.alerts ? state.alerts.downAfter : null;
+  return Number.isInteger(value) ? value : 2;
+}
+
+function setSelectOptions(select, options, value) {
+  select.textContent = '';
+  for (const [id, label] of options) {
+    const option = document.createElement('option');
+    option.value = id;
+    option.textContent = label;
+    select.appendChild(option);
+  }
+  if (options.some(([id]) => id === value)) select.value = value;
+}
+
+function syncNodeFields() {
+  const dialog = dialogState;
+  if (!dialog) return;
+  const editingNode = dialog.mode === 'edit';
+  const checkedForm = editingNode || $('kind-select').value === 'host';
+  const type = $('type-select').value;
+  const noCheck = checkedForm && type === '';
+
+  $('check-field').hidden = !checkedForm;
+  $('address-field').hidden = !checkedForm || noCheck;
+  $('address-input').required = checkedForm && !noCheck;
+  const portField = $('port-field');
+  const port = portField.querySelector('input');
+  portField.hidden = !checkedForm || noCheck || !needsPort(type);
+  port.required = checkedForm && type === 'tcp';
+  port.placeholder = type === 'snmp' ? '161' : '22';
+  $('community-field').hidden = !checkedForm || type !== 'snmp';
+  $('dns-field').hidden = !checkedForm || type !== 'dns';
+  const showDownAfter = checkedForm && !noCheck;
+  $('downafter-field').hidden = !showDownAfter;
+  $('downafter-hint').hidden = !showDownAfter;
+  $('address-input').placeholder =
+    type === 'http' ? 'https://192.168.1.21/health' : type === 'tcp' ? '192.168.1.21' : '192.168.1.1';
+  if (dialog.syncExtras) dialog.syncExtras();
+}
+
+// The count of failed checks the form asks for, or undefined when it already matches what the
+// node follows. Clearing an edit's field sends null, which hands the host back to alerts.downAfter;
+// a count the host sets stays its own even when it equals the alert setting.
+function downAfterChange(dialog, raw) {
+  const text = String(raw || '').trim();
+  const stored =
+    dialog.node && Number.isInteger(dialog.node.downAfter) ? dialog.node.downAfter : null;
+  if (text === '') return { value: dialog.mode === 'edit' && stored != null ? null : undefined };
+  const checks = Number(text);
+  if (!Number.isInteger(checks) || checks < 1 || checks > 10) {
+    return { error: 'Down after must be a whole number of checks from 1 to 10' };
+  }
+  if (dialog.mode === 'add') {
+    return { value: checks === dialog.defaultDownAfter ? undefined : checks };
+  }
+  if (checks === stored) return { value: undefined };
+  if (stored == null && checks === dialog.defaultDownAfter) return { value: undefined };
+  return { value: checks };
+}
+
+// Only send check fields when one differs from what is saved, so editing the note, parent or
+// down count leaves the host's counters, history and current status alone.
+function checkFormChanged(node, data) {
+  const saved = (node && node.check) || null;
+  if (!saved) return true;
+  const type = String(data.get('type') || '');
+  const address = String(data.get('address') || '').trim();
+  const port = String(data.get('port') || '').trim();
+  if (type !== saved.type || address !== (saved.address || '')) return true;
+  if (port !== (saved.port == null ? '' : String(saved.port))) return true;
+  if (type === 'snmp' && String(data.get('community') || '').trim()) return true;
+  if (type === 'dns') {
+    if (String(data.get('server') || '').trim() !== (saved.server || '')) return true;
+    if (String(data.get('expect') || '').trim() !== (typeof saved.expect === 'string' ? saved.expect : '')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function resetNodeDialog() {
+  if ($('add-dialog').open) return;
+  dialogState = null;
+  $('node-extras').textContent = '';
+  $('node-extras').hidden = true;
+}
+
+function closeNodeDialog() {
+  const dialog = $('add-dialog');
+  if (dialog.open) dialog.close();
+  resetNodeDialog();
+}
+
+function openNodeDialog(mode, node, addKind) {
   const form = $('add-form');
+  const dialog = $('add-dialog');
   form.reset();
-  $('kind-select').value = kind;
   const message = $('form-msg');
   message.textContent = '';
   message.className = 'form-msg';
-  syncFormFields();
-  $('add-dialog').showModal();
-  const name = form.querySelector('input[name="name"]');
-  if (name) name.focus();
+
+  const isEdit = mode === 'edit';
+  const check = (node && node.check) || null;
+  const defaultAfter = defaultDownAfter();
+  dialogState = {
+    mode,
+    id: node ? node.id : null,
+    node: node || null,
+    defaultDownAfter: defaultAfter,
+    syncExtras: null,
+    moved: null,
+    watch: null,
+  };
+
+  $('add-title').textContent = isEdit
+    ? `Edit ${node.name}`
+    : addKind === 'host'
+      ? 'Add a host'
+      : 'Add infrastructure';
+  $('add-submit').textContent = isEdit ? 'Save' : 'Add';
+
+  // A checked host keeps its own kind (server, storage, client), which this form does not change,
+  // so the select is only offered for an add or an unchecked infrastructure node.
+  const showKind = !isEdit || !check;
+  $('kind-field').hidden = !showKind;
+  if (!isEdit) {
+    setSelectOptions($('kind-select'), ADD_KIND_OPTIONS, addKind || 'host');
+  } else if (!check) {
+    const kinds = INFRA_KINDS.map((id) => [id, KIND_LABEL[id] || id]);
+    if (node.kind && !INFRA_KINDS.includes(node.kind)) {
+      kinds.unshift([node.kind, KIND_LABEL[node.kind] || node.kind]);
+    }
+    setSelectOptions($('kind-select'), kinds, node.kind || 'switch');
+  }
+
+  const typeOptions = isEdit ? [['', 'No check'], ...CHECK_TYPES] : CHECK_TYPES;
+  setSelectOptions($('type-select'), typeOptions, check ? check.type || 'tcp' : isEdit ? '' : 'tcp');
+
+  form.querySelector('input[name="name"]').value = node ? node.name : '';
+  $('address-input').value = check ? check.address || '' : '';
+  const portInput = $('port-field').querySelector('input');
+  portInput.value = check && check.port ? String(check.port) : '';
+  const communityInput = $('community-field').querySelector('input');
+  communityInput.value = isEdit ? '' : 'public';
+  communityInput.placeholder = isEdit ? 'keep current' : 'public';
+  form.querySelector('input[name="server"]').value = check && check.server ? check.server : '';
+  form.querySelector('input[name="expect"]').value =
+    check && typeof check.expect === 'string' ? check.expect : '';
+  form.querySelector('input[name="detail"]').value = node && node.detail ? node.detail : '';
+  $('downafter-input').value = String(
+    node && Number.isInteger(node.downAfter) ? node.downAfter : defaultAfter,
+  );
+
+  fillParents($('parent-select'), state ? state.nodes : [], node || null);
+
+  const extrasBox = $('node-extras');
+  extrasBox.textContent = '';
+  extrasBox.hidden = true;
+  if (node && check) {
+    extrasBox.hidden = false;
+    // The walk asks the device what it holds, which is how an OID is found without a shell. It
+    // reads the saved check, not the form: a port typed but not saved is not the host the monitor
+    // checks. The saved readings sit above it, because a host that cannot be walked is exactly
+    // when a wrong OID or limit still has to be fixed.
+    const type = $('type-select');
+    const addressInput = $('address-input');
+    const readings = extraOidEditor(node, state ? state.now : Date.now());
+    const walk = document.createElement('button');
+    walk.type = 'button';
+    walk.className = 'snmp-walk';
+    walk.textContent = 'Walk OIDs';
+    walk.title = 'Read the saved SNMP check';
+    const walked = document.createElement('div');
+    walked.className = 'snmp-walk-out';
+    walked.hidden = true;
+
+    let walkedCheck = null;
+    const clearWalk = () => {
+      walkedCheck = null;
+      walked.hidden = true;
+      walked.textContent = '';
+    };
+    // The same check: a port the form leaves empty and one the config leaves out are both the
+    // default port, so they read alike.
+    const sameCheck = (a, b) =>
+      a.type === b.type &&
+      a.address === b.address &&
+      (a.port == null ? '' : String(a.port)) === (b.port == null ? '' : String(b.port));
+    // The type the saved check had when the dialog opened, which the Walk button and the readings
+    // follow: another tab can turn the check into something that has neither, and both belong to
+    // the saved check, not to the form.
+    let savedType = type.value;
+
+    walk.addEventListener('click', async () => {
+      walk.disabled = true;
+      walk.textContent = 'Walking…';
+      walkedCheck = null;
+      walked.hidden = false;
+      walked.className = 'snmp-walk-out';
+      walked.textContent = 'Asking the device…';
+      try {
+        const res = await mutate('/api/snmp/walk', {
+          method: 'POST',
+          body: JSON.stringify({ node: node.id }),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+        showWalk(walked, payload, readings);
+        walkedCheck =
+          ((state && state.nodes.find((entry) => entry.id === node.id)) || node).check || {};
+      } catch (err) {
+        walked.className = 'snmp-walk-out bad';
+        walked.textContent = `Walk failed — ${err.message || 'the server did not answer'}`;
+      } finally {
+        walk.disabled = false;
+        walk.textContent = 'Walk OIDs';
+      }
+    });
+
+    // The panel names the address it walked. A form that now names another address or port is
+    // about a check that is being changed, so the panel clears rather than naming the old one.
+    dialogState.moved = () => {
+      if (!walkedCheck) return;
+      const current = {
+        type: type.value,
+        address: addressInput.value.trim(),
+        port: portInput.value.trim(),
+      };
+      if (!sameCheck(walkedCheck, current)) clearWalk();
+    };
+
+    // SNMP falls back to 161 on the server, so only a TCP port is genuinely required. Only a
+    // saved SNMP check can be walked, so switching the type to SNMP shows the button after the
+    // save, not before it.
+    dialogState.syncExtras = () => {
+      walk.hidden = type.value !== 'snmp' || savedType !== 'snmp';
+      extrasBox.hidden = walk.hidden;
+      readings.show(!walk.hidden);
+      if (walk.hidden) walked.hidden = true;
+    };
+
+    extrasBox.append(readings.box, walk, walked);
+    // A state frame can change the saved check under the open dialog: another tab, or an OID
+    // change made here, and the panel would still name the address it walked.
+    dialogState.watch = (next, at) => {
+      const saved = next.check || {};
+      readings.follow(next, at);
+      if (walkedCheck && !sameCheck(walkedCheck, saved)) clearWalk();
+      // The saved type can change too: a check that is no longer SNMP has nothing to walk and no
+      // readings to list, so the dialog follows the saved type and not the one it opened with.
+      if (saved.type !== savedType) {
+        // A type the operator has just picked is about the check they are about to save, so it
+        // stays theirs; a select that still shows the saved type follows the one the check now
+        // has, and a removed check takes it to "No check".
+        if (type.value === savedType) type.value = saved.type || '';
+        savedType = saved.type;
+        syncNodeFields();
+      }
+    };
+  }
+
+  syncNodeFields();
+  dialog.showModal();
+  const nameInput = form.querySelector('input[name="name"]');
+  if (nameInput) nameInput.focus();
+}
+
+function openAdd(kind) {
+  openNodeDialog('add', null, kind);
 }
 
 $('add-host').addEventListener('click', () => openAdd('host'));
 $('add-infra').addEventListener('click', () => openAdd('switch'));
-$('add-cancel').addEventListener('click', () => $('add-dialog').close());
-
-$('type-select').addEventListener('change', syncFormFields);
-$('kind-select').addEventListener('change', syncFormFields);
-syncFormFields();
+$('add-cancel').addEventListener('click', closeNodeDialog);
+$('type-select').addEventListener('change', syncNodeFields);
+$('kind-select').addEventListener('change', syncNodeFields);
+$('address-input').addEventListener('input', () => {
+  if (dialogState && dialogState.moved) dialogState.moved();
+});
+$('port-field').querySelector('input').addEventListener('input', () => {
+  if (dialogState && dialogState.moved) dialogState.moved();
+});
+$('add-dialog').addEventListener('close', resetNodeDialog);
 
 $('add-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  const form = event.currentTarget;
-  const data = new FormData(form);
+  const dialog = dialogState;
+  if (!dialog) return;
+  const data = new FormData(event.currentTarget);
+  const message = $('form-msg');
+  const button = $('add-submit');
+  message.className = 'form-msg';
+  message.textContent = dialog.mode === 'add' ? 'Adding…' : 'Saving…';
+  button.disabled = true;
+  const wasAdd = dialog.mode === 'add';
   const kind = String(data.get('kind') || 'host');
   const name = String(data.get('name') || '').trim();
-  const parent = data.get('parent') || undefined;
-  const body =
-    kind === 'host'
-      ? {
+
+  try {
+    let url;
+    let method;
+    let body;
+    if (wasAdd) {
+      const parent = data.get('parent') || undefined;
+      const detail = String(data.get('detail') || '').trim();
+      if (kind === 'host') {
+        const after = downAfterChange(dialog, data.get('downAfter'));
+        if (after.error) throw new Error(after.error);
+        body = {
           name,
           address: String(data.get('address') || '').trim(),
           type: String(data.get('type') || 'tcp'),
           port: data.get('port') || undefined,
           community: data.get('community') || undefined,
           parent,
+          detail,
+          ...(after.value !== undefined ? { downAfter: after.value } : {}),
+        };
+        url = '/api/hosts';
+      } else {
+        body = { name, kind, parent, detail };
+        url = '/api/nodes';
+      }
+      method = 'POST';
+    } else {
+      const node = dialog.node || {};
+      const savedCheck = node.check || null;
+      const type = String(data.get('type') || '');
+      body = {
+        name,
+        detail: String(data.get('detail') || '').trim(),
+        parent: data.get('parent') || null,
+      };
+      if (!$('kind-field').hidden) {
+        const nextKind = String(data.get('kind') || '');
+        if (nextKind && nextKind !== node.kind) body.kind = nextKind;
+      }
+      if (type === '') {
+        if (savedCheck) body.type = '';
+      } else {
+        if (checkFormChanged(node, data)) {
+          body.type = type;
+          body.address = String(data.get('address') || '').trim();
+          if (needsPort(type)) body.port = data.get('port') || undefined;
+          if (type === 'snmp') {
+            const community = String(data.get('community') || '').trim();
+            if (community) body.community = community;
+          }
+          if (type === 'dns') {
+            body.server = String(data.get('server') || '').trim();
+            body.expect = String(data.get('expect') || '').trim();
+          }
+          // A hand-written expect block survives an edit made in the dashboard.
+          if (type === 'http' && savedCheck && savedCheck.expect) body.expect = savedCheck.expect;
         }
-      : { name, kind, parent, detail: String(data.get('detail') || '').trim() };
+        const after = downAfterChange(dialog, data.get('downAfter'));
+        if (after.error) throw new Error(after.error);
+        if (after.value !== undefined) body.downAfter = after.value;
+      }
+      url = `/api/nodes/${encodeURIComponent(dialog.id)}`;
+      method = 'PATCH';
+    }
 
-  const message = $('form-msg');
-  const button = form.querySelector('button');
-  message.className = 'form-msg';
-  message.textContent = 'Adding…';
-  button.disabled = true;
-
-  try {
-    const res = await mutate(kind === 'host' ? '/api/hosts' : '/api/nodes', {
-      method: 'POST',
+    const res = await mutate(url, {
+      method,
       body: JSON.stringify(body),
     });
     const payload = await res.json();
-    if (!res.ok) throw new Error(payload.error || 'Could not add node');
+    if (!res.ok) throw new Error(payload.error || (wasAdd ? 'Could not add node' : 'Could not update node'));
     apply(payload);
-    form.reset();
-    syncFormFields();
-    renderParents(payload);
-    $('add-dialog').close();
+    closeNodeDialog();
     const bar = $('action-msg');
-    bar.textContent = kind === 'host' ? `Monitoring ${name}` : `Added ${name}`;
+    bar.textContent = wasAdd ? (kind === 'host' ? `Monitoring ${name}` : `Added ${name}`) : `Saved ${name}`;
     bar.className = 'notice';
     bar.hidden = false;
     setTimeout(() => {
@@ -2609,7 +2525,7 @@ $('add-form').addEventListener('submit', async (event) => {
     }, 6000);
   } catch (err) {
     message.className = 'form-msg err';
-    message.textContent = err.message || 'Could not add node';
+    message.textContent = err.message || (wasAdd ? 'Could not add node' : 'Could not update node');
   } finally {
     button.disabled = false;
   }

@@ -1018,6 +1018,76 @@ describe('node API', () => {
       assert.equal(find(long.body, 'sw').detail.length, 80);
     });
 
+    test('keeps a host downAfter and note from the dialog, and clears them when asked', async () => {
+      const added = await api(server, 'POST', '/api/hosts', {
+        name: 'cache-07',
+        address: '127.0.0.1',
+        type: 'ping',
+        parent: 'sw',
+        detail: 'edge cache',
+        downAfter: 3,
+      });
+      assert.equal(added.status, 201, added.text);
+      assert.equal(find(added.body, 'cache-07').detail, 'edge cache');
+      assert.equal(find(added.body, 'cache-07').downAfter, 3);
+      assert.equal(fileNode(server, 'cache-07').detail, 'edge cache');
+      assert.equal(fileNode(server, 'cache-07').downAfter, 3);
+
+      // The host carries its own count; the alert settings keep the default the dialog opens on.
+      const state = await api(server, 'GET', '/api/state');
+      assert.equal(find(state.body, 'cache-07').downAfter, 3);
+      assert.equal(state.body.alerts.downAfter, 2);
+
+      for (const bad of [0, 11, 1.5, 'two']) {
+        refused(
+          await api(server, 'PATCH', '/api/nodes/cache-07', {
+            type: 'ping',
+            address: '127.0.0.1',
+            downAfter: bad,
+          }),
+          400,
+          'Down after must be a whole number of checks from 1 to 10',
+        );
+      }
+      refused(
+        await api(server, 'POST', '/api/hosts', {
+          name: 'cache-08',
+          address: '127.0.0.1',
+          type: 'ping',
+          downAfter: 0,
+        }),
+        400,
+        'Down after must be a whole number of checks from 1 to 10',
+      );
+      assert.equal(find((await api(server, 'GET', '/api/state')).body, 'cache-07').downAfter, 3);
+
+      const edited = await api(server, 'PATCH', '/api/nodes/cache-07', {
+        type: 'ping',
+        address: '127.0.0.1',
+        downAfter: 5,
+      });
+      assert.equal(edited.status, 200, edited.text);
+      assert.equal(find(edited.body, 'cache-07').downAfter, 5);
+      assert.equal(fileNode(server, 'cache-07').downAfter, 5);
+
+      // A null count hands the host back to alerts.downAfter.
+      const cleared = await api(server, 'PATCH', '/api/nodes/cache-07', {
+        type: 'ping',
+        address: '127.0.0.1',
+        downAfter: null,
+      });
+      assert.equal(cleared.status, 200, cleared.text);
+      assert.equal(find(cleared.body, 'cache-07').downAfter, null);
+      assert.equal('downAfter' in fileNode(server, 'cache-07'), false);
+
+      // Clearing the check clears the count that only means something while checking.
+      await api(server, 'PATCH', '/api/nodes/cache-07', { type: 'ping', address: '127.0.0.1', downAfter: 4 });
+      const unchecked = await api(server, 'PATCH', '/api/nodes/cache-07', { type: '' });
+      assert.equal(unchecked.status, 200, unchecked.text);
+      assert.equal('check' in fileNode(server, 'cache-07'), false);
+      assert.equal('downAfter' in fileNode(server, 'cache-07'), false);
+    });
+
     test('refuses an invalid infrastructure kind', async () => {
       refused(await api(server, 'PATCH', '/api/nodes/sw', { kind: 'router' }), 400, 'Kind must be cloud, firewall or switch');
     });
@@ -1135,6 +1205,17 @@ describe('node API', () => {
         assert.match(result.stderr, /alerts\.downAfter must be a whole number of checks from 1 to 10/);
       }
       const good = runCli(nodes, '--check', { alerts: { downAfter: 3 } });
+      assert.equal(good.status, 0, good.stderr);
+    });
+
+    test('refuses a host downAfter that is not a count of checks', () => {
+      const host = (downAfter) => [{ id: 'a', name: 'a', kind: 'server', tier: 3, downAfter }];
+      for (const bad of [0, 11, 1.5, '2']) {
+        const result = runCli(host(bad), '--check');
+        assert.equal(result.status, 1, `host downAfter ${JSON.stringify(bad)} was accepted`);
+        assert.match(result.stderr, /node "a" downAfter must be a whole number of checks from 1 to 10/);
+      }
+      const good = runCli(host(3), '--check');
       assert.equal(good.status, 0, good.stderr);
     });
 

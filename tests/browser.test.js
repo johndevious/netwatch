@@ -447,6 +447,8 @@ test(
       await page.fill('#add-form input[name="name"]', 'nas-02');
       await page.fill('#add-form input[name="address"]', '192.168.1.99');
       await page.fill('#add-form input[name="port"]', '22');
+      await page.fill('#add-form input[name="detail"]', 'Test server');
+      await page.fill('#add-form input[name="downAfter"]', '3');
       await page.click('#add-form button[type="submit"]');
       // The count goes in as an argument: the callback runs in the page, where this file's
       // constants do not exist.
@@ -517,6 +519,11 @@ test(
         await configSoon(server.configPath, (text) => text.includes('"nas-02"')),
         'the host added through the dialog never reached network.json',
       );
+      const addedNode = JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find(
+        (node) => node.name === 'nas-02',
+      );
+      assert.equal(addedNode.detail, 'Test server', 'the add dialog dropped the note');
+      assert.equal(addedNode.downAfter, 3, 'the add dialog dropped the down count');
 
       // Muting is a write that changes what the row says about itself; the muted host is the one
       // that has to be marked, not simply the first row that happens to be on screen. Rows carry
@@ -560,6 +567,98 @@ test(
         await configSoon(server.configPath, (text) => !text.includes('"nas-02"')),
         'the restored network.json still names the host the save added',
       );
+
+      // The edit dialog opens filled from the host, and a save that only changes the note and
+      // down count leaves the check running with its history. Clearing the count hands the host
+      // back to the alert setting.
+      await page.waitForFunction(
+        () => {
+          const node = state && state.nodes.find((entry) => entry.id === 'nas');
+          return node && node.history.length > 0;
+        },
+        null,
+        { timeout: 15000 },
+      );
+      await page.click('#hosts .host-row[data-id="nas"] .host-edit');
+      await page.waitForSelector('#add-dialog[open]', { timeout: 10000 });
+      const editFields = await page.evaluate(() => ({
+        title: document.querySelector('#add-title').textContent,
+        name: document.querySelector('#add-dialog input[name="name"]').value,
+        address: document.querySelector('#add-dialog input[name="address"]').value,
+        type: document.querySelector('#add-dialog select[name="type"]').value,
+        downAfter: document.querySelector('#add-dialog input[name="downAfter"]').value,
+      }));
+      assert.deepEqual(editFields, {
+        title: 'Edit nas-01',
+        name: 'nas-01',
+        address: '192.168.1.20',
+        type: 'ping',
+        downAfter: '2',
+      });
+      await page.fill('#add-form input[name="detail"]', 'Edited note');
+      await page.fill('#add-form input[name="downAfter"]', '4');
+      await page.click('#add-form button[type="submit"]');
+      await page.waitForFunction(() => !document.querySelector('#add-dialog').open, null, {
+        timeout: 15000,
+      });
+      assert.ok(
+        await configSoon(server.configPath, (text) => text.includes('"Edited note"')),
+        'the edited note never reached network.json',
+      );
+      const editedNode = JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find(
+        (node) => node.id === 'nas',
+      );
+      assert.equal(editedNode.detail, 'Edited note');
+      assert.equal(editedNode.downAfter, 4);
+      assert.equal(editedNode.check.type, 'ping');
+      assert.equal(editedNode.check.host, '192.168.1.20');
+      const afterEdit = await page.evaluate(() => {
+        const node = state.nodes.find((entry) => entry.id === 'nas');
+        return {
+          history: node.history.length,
+          restarted: (state.events || []).some((event) => event.message.startsWith('Now checking nas-01')),
+        };
+      });
+      assert.ok(afterEdit.history > 0, 'editing the note and down count reset the host history');
+      assert.equal(afterEdit.restarted, false, 'editing the note and down count restarted the check');
+
+      await page.click('#hosts .host-row[data-id="nas"] .host-edit');
+      await page.waitForSelector('#add-dialog[open]', { timeout: 10000 });
+      await page.fill('#add-form input[name="detail"]', '');
+      await page.fill('#add-form input[name="downAfter"]', '');
+      await page.click('#add-form button[type="submit"]');
+      await page.waitForFunction(() => !document.querySelector('#add-dialog').open, null, {
+        timeout: 15000,
+      });
+      assert.ok(
+        await configSoon(server.configPath, (text) => !text.includes('"downAfter"')),
+        'clearing the down count left it in network.json',
+      );
+      const clearedNode = JSON.parse(fs.readFileSync(server.configPath, 'utf8')).nodes.find(
+        (node) => node.id === 'nas',
+      );
+      assert.equal('downAfter' in clearedNode, false);
+      assert.equal(clearedNode.detail, '');
+
+      // An infrastructure row opens the same dialog with its kind and no check available.
+      await page.click('#infra .infra-row[data-id="sw"] .host-edit');
+      await page.waitForSelector('#add-dialog[open]', { timeout: 10000 });
+      const infraFields = await page.evaluate(() => ({
+        title: document.querySelector('#add-title').textContent,
+        kind: document.querySelector('#add-dialog select[name="kind"]').value,
+        type: document.querySelector('#add-dialog select[name="type"]').value,
+        downAfterHidden: document.querySelector('#downafter-field').hidden,
+      }));
+      assert.deepEqual(infraFields, {
+        title: 'Edit core-sw',
+        kind: 'switch',
+        type: '',
+        downAfterHidden: true,
+      });
+      await page.click('#add-cancel');
+      await page.waitForFunction(() => !document.querySelector('#add-dialog').open, null, {
+        timeout: 15000,
+      });
 
       // The drawing and the monitored list are two views of the same hosts. A card click has to land
       // on its row — in view, with the focus on the row's first control — and the row has to keep
@@ -1357,16 +1456,16 @@ test(
 
         // A reading joins the check by typing its label and its OID, with no walk: a host that
         // cannot be walked is exactly when a reading has to be added by hand.
-        await page.click('#hosts .host-row.editing .snmp-extra-add');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'descr');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.1.0');
-        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="submit"]');
+        await page.click('#add-dialog .snmp-extra-add');
+        await page.fill('#add-dialog .snmp-extra-add-label', 'descr');
+        await page.fill('#add-dialog .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.1.0');
+        await page.click('#add-dialog .snmp-extra-add-form button[type="submit"]');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Added descr',
+          () => document.querySelector('#add-dialog .snmp-extra-msg').textContent === 'Added descr',
           null,
           { timeout: 15000 },
         );
-        const beforeWalk = await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
+        const beforeWalk = await page.$$eval('#add-dialog .snmp-extra', (rows) =>
           rows.map((row) => ({
             label: row.querySelector('.snmp-extra-label').textContent,
             oid: row.querySelector('.snmp-extra-oid').textContent,
@@ -1381,18 +1480,18 @@ test(
             .check.oids,
           { descr: '1.3.6.1.2.1.1.1.0' },
         );
-        await page.click('#hosts .host-row.editing .snmp-extra-limit');
-        await page.fill('#hosts .host-row.editing .snmp-extra-limit-input', '70');
-        await page.click('#hosts .host-row.editing .snmp-extra-limit-form button[type="submit"]');
+        await page.click('#add-dialog .snmp-extra-limit');
+        await page.fill('#add-dialog .snmp-extra-limit-input', '70');
+        await page.click('#add-dialog .snmp-extra-limit-form button[type="submit"]');
         await page.waitForFunction(
           () =>
-            document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent ===
+            document.querySelector('#add-dialog .snmp-extra-msg').textContent ===
             'descr warns above 70',
           null,
           { timeout: 15000 },
         );
         assert.equal(
-          await page.$eval('#hosts .host-row.editing .snmp-extra-above', (above) => above.textContent),
+          await page.$eval('#add-dialog .snmp-extra-above', (above) => above.textContent),
           'above 70',
         );
         assert.deepEqual(
@@ -1401,16 +1500,16 @@ test(
           { descr: { oid: '1.3.6.1.2.1.1.1.0', above: 70 } },
         );
 
-        await page.click('#hosts .host-row.editing .snmp-walk');
+        await page.click('#add-dialog .snmp-walk');
         await page.waitForFunction(
           () => {
-            const out = document.querySelector('#hosts .host-row.editing .snmp-walk-out');
+            const out = document.querySelector('#add-dialog .snmp-walk-out');
             return out && !out.hidden && out.textContent.includes('1.3.6.1.2.1.1.1.0');
           },
           null,
           { timeout: 15000 },
         );
-        const walked = await page.$eval('#hosts .host-row.editing .snmp-walk-out', (panel) => ({
+        const walked = await page.$eval('#add-dialog .snmp-walk-out', (panel) => ({
           summary: panel.querySelector('.snmp-walk-summary').textContent,
           rows: [...panel.querySelectorAll('.snmp-oid')].map((row) => row.textContent),
           copyAll: Boolean(panel.querySelector('.snmp-copy-all')),
@@ -1423,17 +1522,17 @@ test(
         assert.ok(walked.copyAll, 'the walk result has no Copy all button');
 
         // A line copies its OID alone; Copy all copies every line as shown.
-        await page.click('#hosts .host-row.editing .snmp-oid');
+        await page.click('#add-dialog .snmp-oid');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'OID copied',
+          () => document.querySelector('#add-dialog .snmp-walk-msg').textContent === 'OID copied',
           null,
           { timeout: 5000 },
         );
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '1.3.6.1.2.1.1.1.0');
 
-        await page.click('#hosts .host-row.editing .snmp-copy-all');
+        await page.click('#add-dialog .snmp-copy-all');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === '2 lines copied',
+          () => document.querySelector('#add-dialog .snmp-walk-msg').textContent === '2 lines copied',
           null,
           { timeout: 5000 },
         );
@@ -1447,9 +1546,9 @@ test(
         await page.evaluate(() =>
           Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }),
         );
-        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-oid');
+        await page.click('#add-dialog .snmp-oid-row:nth-of-type(2) .snmp-oid');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-walk-msg').textContent === 'OID copied',
+          () => document.querySelector('#add-dialog .snmp-walk-msg').textContent === 'OID copied',
           null,
           { timeout: 5000 },
         );
@@ -1459,7 +1558,7 @@ test(
         // A line whose OID the check already reads has nothing to add: it names the label that
         // reads it, and the other line stays usable.
         assert.deepEqual(
-          await page.$$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (buttons) =>
+          await page.$$eval('#add-dialog .snmp-oid-row .snmp-add', (buttons) =>
             buttons.map((button) => ({ disabled: button.disabled, title: button.title })),
           ),
           [
@@ -1470,21 +1569,21 @@ test(
 
         // Add on a walk line opens the same form with that OID filled in, so the label is the one
         // thing left to type and the reading lands in the list above.
-        await page.click('#hosts .host-row.editing .snmp-oid-row:nth-of-type(2) .snmp-add');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'temp');
-        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="submit"]');
+        await page.click('#add-dialog .snmp-oid-row:nth-of-type(2) .snmp-add');
+        await page.fill('#add-dialog .snmp-extra-add-label', 'temp');
+        await page.click('#add-dialog .snmp-extra-add-form button[type="submit"]');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Added temp',
+          () => document.querySelector('#add-dialog .snmp-extra-msg').textContent === 'Added temp',
           null,
           { timeout: 15000 },
         );
-        const readings = await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
+        const readings = await page.$$eval('#add-dialog .snmp-extra', (rows) =>
           rows.map((row) => row.querySelector('.snmp-extra-label').textContent),
         );
         assert.deepEqual(readings, ['descr', 'temp']);
         // The line that just added temp is out of work too, without a second walk.
         assert.deepEqual(
-          await page.$$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (buttons) =>
+          await page.$$eval('#add-dialog .snmp-oid-row .snmp-add', (buttons) =>
             buttons.map((button) => button.disabled),
           ),
           [true, true],
@@ -1511,7 +1610,7 @@ test(
           };
           node.lastOkAt = frame.now - 5000;
           apply(frame);
-          const row = document.querySelector('#hosts .host-row.editing');
+          const row = document.querySelector('#add-dialog');
           return {
             values: [...row.querySelectorAll('.snmp-extra-value')].map((value) => ({
               text: value.textContent,
@@ -1536,7 +1635,7 @@ test(
         assert.equal(joined.status, 200, await joined.text());
         await page.waitForFunction(
           () =>
-            [...document.querySelectorAll('#hosts .host-row.editing .snmp-extra-label')]
+            [...document.querySelectorAll('#add-dialog .snmp-extra-label')]
               .map((label) => label.textContent)
               .join() === 'descr,temp,extra',
           null,
@@ -1549,7 +1648,7 @@ test(
         assert.equal(left.status, 200, await left.text());
         await page.waitForFunction(
           () =>
-            [...document.querySelectorAll('#hosts .host-row.editing .snmp-extra-label')]
+            [...document.querySelectorAll('#add-dialog .snmp-extra-label')]
               .map((label) => label.textContent)
               .join() === 'descr,temp',
           null,
@@ -1564,41 +1663,41 @@ test(
         });
         const refused = (text) =>
           page.waitForFunction(
-            (want) => document.querySelector('#hosts .host-row.editing .snmp-extra-msg.bad')?.textContent === want,
+            (want) => document.querySelector('#add-dialog .snmp-extra-msg.bad')?.textContent === want,
             text,
             { timeout: 5000 },
           );
         const submit = (form) =>
-          page.click(`#hosts .host-row.editing .${form} button[type="submit"]`);
+          page.click(`#add-dialog .${form} button[type="submit"]`);
 
         // A typo, an OID another label reads and a label the list already has are each refused by
         // the form, in the words the server would use, and the readings stay as they were.
-        await page.click('#hosts .host-row.editing .snmp-extra-add');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'fresh');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', 'abc');
+        await page.click('#add-dialog .snmp-extra-add');
+        await page.fill('#add-dialog .snmp-extra-add-label', 'fresh');
+        await page.fill('#add-dialog .snmp-extra-add-form .snmp-extra-oid-input', 'abc');
         await submit('snmp-extra-add-form');
         await refused('OID must be a dotted number');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.1.0');
+        await page.fill('#add-dialog .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.1.0');
         await submit('snmp-extra-add-form');
         await refused('That OID is already read as "descr"');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-label', 'temp');
-        await page.fill('#hosts .host-row.editing .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.9.0');
+        await page.fill('#add-dialog .snmp-extra-add-label', 'temp');
+        await page.fill('#add-dialog .snmp-extra-add-form .snmp-extra-oid-input', '1.3.6.1.2.1.1.9.0');
         await submit('snmp-extra-add-form');
         await refused('An OID is already read as "temp"');
-        await page.click('#hosts .host-row.editing .snmp-extra-add-form button[type="button"]');
+        await page.click('#add-dialog .snmp-extra-add-form button[type="button"]');
 
-        await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(1) .snmp-extra-change');
-        await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1');
+        await page.click('#add-dialog .snmp-extra:nth-of-type(1) .snmp-extra-change');
+        await page.fill('#add-dialog .snmp-extra-oid-input', '1');
         await submit('snmp-extra-change-form');
         await refused('OID must be a dotted number');
-        await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1.3.6.1.2.1.1.3.0');
+        await page.fill('#add-dialog .snmp-extra-oid-input', '1.3.6.1.2.1.1.3.0');
         await submit('snmp-extra-change-form');
         await refused('That OID is already read as "temp"');
-        await page.click('#hosts .host-row.editing .snmp-extra-change-form button[type="button"]');
+        await page.click('#add-dialog .snmp-extra-change-form button[type="button"]');
 
         assert.deepEqual(oidRequests, [], 'a form refused a reading after asking the server');
         assert.deepEqual(
-          await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) =>
+          await page.$$eval('#add-dialog .snmp-extra', (rows) =>
             rows.map((row) => row.querySelector('.snmp-extra-label').textContent),
           ),
           ['descr', 'temp'],
@@ -1607,21 +1706,21 @@ test(
 
         // Change asks for the OID in the row, because a typed one is what an unreachable host
         // leaves, and the limit stays with the label it belongs to.
-        await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(1) .snmp-extra-change');
-        await page.fill('#hosts .host-row.editing .snmp-extra-oid-input', '1.3.6.1.2.1.1.2.0');
-        await page.click('#hosts .host-row.editing .snmp-extra-change-form button[type="submit"]');
+        await page.click('#add-dialog .snmp-extra:nth-of-type(1) .snmp-extra-change');
+        await page.fill('#add-dialog .snmp-extra-oid-input', '1.3.6.1.2.1.1.2.0');
+        await page.click('#add-dialog .snmp-extra-change-form button[type="submit"]');
         await page.waitForFunction(
           () =>
-            document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent ===
+            document.querySelector('#add-dialog .snmp-extra-msg').textContent ===
             'Changed descr to 1.3.6.1.2.1.1.2.0',
           null,
           { timeout: 15000 },
         );
-        const changed = await page.$eval('#hosts .host-row.editing .snmp-extra-oid', (oid) => oid.textContent);
+        const changed = await page.$eval('#add-dialog .snmp-extra-oid', (oid) => oid.textContent);
         assert.equal(changed, '1.3.6.1.2.1.1.2.0');
         // The OID descr left is free again, so its walk line offers Add once more.
         assert.deepEqual(
-          await page.$$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (buttons) =>
+          await page.$$eval('#add-dialog .snmp-oid-row .snmp-add', (buttons) =>
             buttons.map((button) => button.disabled),
           ),
           [false, true],
@@ -1634,15 +1733,15 @@ test(
         );
 
         // Remove takes each reading out of the check, and the last one takes the list with it.
-        await page.click('#hosts .host-row.editing .snmp-extra:nth-of-type(2) .snmp-extra-remove');
+        await page.click('#add-dialog .snmp-extra:nth-of-type(2) .snmp-extra-remove');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Removed temp',
+          () => document.querySelector('#add-dialog .snmp-extra-msg').textContent === 'Removed temp',
           null,
           { timeout: 15000 },
         );
-        await page.click('#hosts .host-row.editing .snmp-extra-remove');
+        await page.click('#add-dialog .snmp-extra-remove');
         await page.waitForFunction(
-          () => document.querySelector('#hosts .host-row.editing .snmp-extra-msg').textContent === 'Removed descr',
+          () => document.querySelector('#add-dialog .snmp-extra-msg').textContent === 'Removed descr',
           null,
           { timeout: 15000 },
         );
@@ -1653,18 +1752,20 @@ test(
         assert.equal('oids' in dropped.check, false);
         // The section stays with its Add button, so a reading can be added by hand again.
         assert.equal(
-          await page.evaluate(() => document.querySelectorAll('#hosts .host-row.editing .snmp-extra').length),
+          await page.evaluate(() => document.querySelectorAll('#add-dialog .snmp-extra').length),
           0,
         );
         assert.equal(
-          await page.evaluate(() => document.querySelector('#hosts .host-row.editing .snmp-extra-add').hidden),
+          await page.evaluate(() => document.querySelector('#add-dialog .snmp-extra-add').hidden),
           false,
         );
 
         // The walk disabled its own button, so the focus is not in the form anymore: Cancel is
         // clicked, and the page that the later steps see is the one that loaded.
-        await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
-        await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
+        await page.click('#add-cancel');
+        await page.waitForFunction(() => !document.querySelector('#add-dialog').open, null, {
+          timeout: 15000,
+        });
 
         // A check reads at most ten extra OIDs, and the eleventh is refused by the form rather than
         // by a round trip. The list is built from the check the editor opened, so the ten are saved
@@ -1690,11 +1791,11 @@ test(
           { timeout: 15000 },
         );
         await page.click(`#hosts .host-row[data-id="${walkId}"] .host-edit`);
-        await page.waitForSelector('#hosts .host-row.editing .snmp-extra-add', { timeout: 15000 });
+        await page.waitForSelector('#add-dialog .snmp-extra-add', { timeout: 15000 });
         const beforeFull = oidRequests.length;
         // The dead end is not offered: Add is disabled with the reason in its title, and a click
         // that a disabled button would swallow opens no form and sends nothing.
-        const fullAdd = await page.$eval('#hosts .host-row.editing .snmp-extra-add', (button) => ({
+        const fullAdd = await page.$eval('#add-dialog .snmp-extra-add', (button) => ({
           disabled: button.disabled,
           title: button.title,
         }));
@@ -1704,16 +1805,16 @@ test(
           'This check reads at most 10 OIDs, so remove one to add another',
           `a full check's Add says ${JSON.stringify(fullAdd.title)}`,
         );
-        await page.click('#hosts .host-row.editing .snmp-extra-add', { force: true });
+        await page.click('#add-dialog .snmp-extra-add', { force: true });
         assert.equal(
-          await page.evaluate(() => Boolean(document.querySelector('#hosts .host-row.editing .snmp-extra-add-form'))),
+          await page.evaluate(() => Boolean(document.querySelector('#add-dialog .snmp-extra-add-form'))),
           false,
           'a disabled Add opened its form',
         );
         // A walk line's Add is the same state with the same words, so no path offers the form.
-        await page.click('#hosts .host-row.editing .snmp-walk');
-        await page.waitForSelector('#hosts .host-row.editing .snmp-oid-row .snmp-add', { timeout: 15000 });
-        const lineAdd = await page.$eval('#hosts .host-row.editing .snmp-oid-row .snmp-add', (button) => ({
+        await page.click('#add-dialog .snmp-walk');
+        await page.waitForSelector('#add-dialog .snmp-oid-row .snmp-add', { timeout: 15000 });
+        const lineAdd = await page.$eval('#add-dialog .snmp-oid-row .snmp-add', (button) => ({
           disabled: button.disabled,
           title: button.title,
         }));
@@ -1723,9 +1824,9 @@ test(
           fullAdd.title,
           `a walk line's Add says ${JSON.stringify(lineAdd.title)}, the list's says ${JSON.stringify(fullAdd.title)}`,
         );
-        await page.click('#hosts .host-row.editing .snmp-oid-row .snmp-add', { force: true });
+        await page.click('#add-dialog .snmp-oid-row .snmp-add', { force: true });
         assert.equal(
-          await page.evaluate(() => Boolean(document.querySelector('#hosts .host-row.editing .snmp-extra-add-form'))),
+          await page.evaluate(() => Boolean(document.querySelector('#add-dialog .snmp-extra-add-form'))),
           false,
           'a walk line opened the form on a full check',
         );
@@ -1735,7 +1836,7 @@ test(
           'a full check asked the server for an eleventh reading',
         );
         assert.equal(
-          await page.$$eval('#hosts .host-row.editing .snmp-extra', (rows) => rows.length),
+          await page.$$eval('#add-dialog .snmp-extra', (rows) => rows.length),
           10,
           'a full check lost a reading',
         );
@@ -1750,7 +1851,7 @@ test(
         assert.equal(moved.status, 200, await moved.text());
         await page.waitForFunction(
           () => {
-            const out = document.querySelector('#hosts .host-row.editing .snmp-walk-out');
+            const out = document.querySelector('#add-dialog .snmp-walk-out');
             return out && out.hidden === true;
           },
           null,
@@ -1765,18 +1866,18 @@ test(
 
         // The panel names the address it walked, so a form that names another one clears it: a save
         // that keeps the editor open would otherwise leave the old address on screen.
-        await page.click('#hosts .host-row.editing .snmp-walk');
-        await page.waitForSelector('#hosts .host-row.editing .snmp-oid-row .snmp-add', { timeout: 15000 });
-        await page.fill('#hosts .host-row.editing input[name="address"]', '127.0.0.9');
+        await page.click('#add-dialog .snmp-walk');
+        await page.waitForSelector('#add-dialog .snmp-oid-row .snmp-add', { timeout: 15000 });
+        await page.fill('#add-dialog input[name="address"]', '127.0.0.9');
         await page.waitForFunction(
           () => {
-            const out = document.querySelector('#hosts .host-row.editing .snmp-walk-out');
+            const out = document.querySelector('#add-dialog .snmp-walk-out');
             return out && out.hidden === true;
           },
           null,
           { timeout: 15000 },
         );
-        await page.fill('#hosts .host-row.editing input[name="address"]', '127.0.0.1');
+        await page.fill('#add-dialog input[name="address"]', '127.0.0.1');
 
         // The saved type can change under the open editor as well. A check that is no longer SNMP
         // has nothing to walk and no readings to list, so both leave with it, and a check that is
@@ -1790,14 +1891,14 @@ test(
         assert.equal(retyped.status, 200, await retyped.text());
         await page.waitForFunction(
           () => {
-            const row = document.querySelector('#hosts .host-row.editing');
+            const row = document.querySelector('#add-dialog');
             return row.querySelector('.snmp-walk').hidden && row.querySelector('.snmp-extra-list').hidden;
           },
           null,
           { timeout: 15000 },
         );
         assert.equal(
-          await page.$eval('#hosts .host-row.editing select[name="type"]', (select) => select.value),
+          await page.$eval('#add-dialog select[name="type"]', (select) => select.value),
           'ping',
           'the select kept a type the saved check no longer has',
         );
@@ -1809,23 +1910,23 @@ test(
         assert.equal(snmpAgain.status, 200, await snmpAgain.text());
         await page.waitForFunction(
           () => {
-            const row = document.querySelector('#hosts .host-row.editing');
+            const row = document.querySelector('#add-dialog');
             return !row.querySelector('.snmp-walk').hidden && !row.querySelector('.snmp-extra-list').hidden;
           },
           null,
           { timeout: 15000 },
         );
         assert.equal(
-          await page.$eval('#hosts .host-row.editing select[name="type"]', (select) => select.value),
+          await page.$eval('#add-dialog select[name="type"]', (select) => select.value),
           'snmp',
           'the select did not follow the saved check back to SNMP',
         );
 
         // A type the operator has just picked belongs to the form: the saved type moves under it,
         // and the select keeps the pick instead of being pulled back.
-        await page.selectOption('#hosts .host-row.editing select[name="type"]', 'dns');
+        await page.selectOption('#add-dialog select[name="type"]', 'dns');
         assert.equal(
-          await page.$eval('#hosts .host-row.editing .snmp-walk', (walk) => walk.hidden),
+          await page.$eval('#add-dialog .snmp-walk', (walk) => walk.hidden),
           true,
           'a form on another type still offered Walk',
         );
@@ -1845,7 +1946,7 @@ test(
         );
         await page.waitForTimeout(300);
         assert.equal(
-          await page.$eval('#hosts .host-row.editing select[name="type"]', (select) => select.value),
+          await page.$eval('#add-dialog select[name="type"]', (select) => select.value),
           'dns',
           'the saved type overwrote the one the operator picked',
         );
@@ -1856,10 +1957,12 @@ test(
           body: JSON.stringify({ type: 'snmp', address: '127.0.0.1', port: walkAgent.port }),
         });
         assert.equal(snmpBack.status, 200, await snmpBack.text());
-        await page.selectOption('#hosts .host-row.editing select[name="type"]', 'snmp');
+        await page.selectOption('#add-dialog select[name="type"]', 'snmp');
 
-        await page.click('#hosts .host-row.editing .host-edit-actions button:nth-of-type(2)');
-        await page.waitForSelector('#hosts .host-row.editing', { state: 'detached', timeout: 15000 });
+        await page.click('#add-cancel');
+        await page.waitForFunction(() => !document.querySelector('#add-dialog').open, null, {
+          timeout: 15000,
+        });
 
         // The ten go back, so the config is the one the steps above left behind. A raw PATCH
         // replaces the whole check, and a body that does not name the map drops it, so a label may
