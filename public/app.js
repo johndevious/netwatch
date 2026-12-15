@@ -144,7 +144,11 @@ async function copyText(text) {
   area.setAttribute('readonly', '');
   area.style.position = 'fixed';
   area.style.opacity = '0';
-  document.body.appendChild(area);
+  // An open modal dialog makes the rest of the page inert, so a textarea appended to body cannot
+  // take the selection and execCommand copies nothing while still reporting success. Put the
+  // fallback inside the topmost open dialog, which is where the copy button was clicked.
+  const dialogs = document.querySelectorAll('dialog[open]');
+  (dialogs[dialogs.length - 1] || document.body).appendChild(area);
   area.select();
   let copied = false;
   try {
