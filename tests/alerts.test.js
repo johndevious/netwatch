@@ -98,7 +98,7 @@ describe('alerts', () => {
     const alerts = new Alerts({}, true);
 
     assert.equal(alerts.enabled, false);
-    alerts.notify(alert()); // nothing to send, and nothing to throw
+    assert.equal(alerts.notify(alert()), false); // nothing to send, and nothing to throw
   });
 
   test('stays disabled for a webhook that is not http', () => {
@@ -137,10 +137,10 @@ describe('alerts', () => {
     const hook = await webhook();
     const alerts = new Alerts({ webhook: hook.url, quietMs: 100 }, true);
 
-    alerts.notify(alert('down', 'nas-01'));
-    alerts.notify(alert('down', 'nas-01')); // same host and event: suppressed
-    alerts.notify(alert('up', 'nas-01')); // a recovery is its own key
-    alerts.notify(alert('down', 'db-01')); // another host is its own key
+    assert.equal(alerts.notify(alert('down', 'nas-01')), true);
+    assert.equal(alerts.notify(alert('down', 'nas-01')), false); // same host and event: suppressed
+    assert.equal(alerts.notify(alert('up', 'nas-01')), true); // a recovery is its own key
+    assert.equal(alerts.notify(alert('down', 'db-01')), true); // another host is its own key
     await waitFor(() => hook.requests.length === 3);
     assert.equal(hook.requests.length, 3);
 
@@ -461,6 +461,116 @@ describe('alerts', () => {
     unreported.flushAlerts();
     await sleep(50);
     assert.equal(hook.requests.length, 1, 'a recovery was sent for a page nobody got');
+  });
+
+  // A page that never left the process — alerts have no channel, the host is muted, or everything
+  // is — was not reported, so the recovery after it has nobody to answer.
+  test('does not count a page kept from going out by mute or no channel', async () => {
+    const hook = await webhook();
+    const config = (alerts = {}) => ({
+      mode: 'live',
+      pollMs: 5000,
+      nodes: [
+        {
+          id: 'nas-01',
+          name: 'nas-01',
+          kind: 'server',
+          tier: 3,
+          check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+        },
+      ],
+      alerts: { webhook: hook.url, quietMs: 0, windowMs: 0, ...alerts },
+    });
+    const fail = { ok: false, latency: null, error: 'connection refused' };
+    const ok = { ok: true, latency: 4, error: null };
+    // Two failed checks are the page; the flush empties the window without waiting for its timer.
+    const page = (monitor) => {
+      const runtime = monitor.runtimes.get('nas-01');
+      monitor.apply(runtime, fail);
+      monitor.apply(runtime, fail);
+      monitor.flushAlerts();
+      return runtime;
+    };
+
+    const hostMuted = new Monitor(config(), null, {});
+    hostMuted.muteNode('nas-01', 30);
+    const hostRuntime = page(hostMuted);
+    assert.equal(hostRuntime.downAlerted, false, 'a muted page was marked as reported');
+    hostMuted.apply(hostRuntime, ok);
+    hostMuted.flushAlerts();
+
+    const allMuted = new Monitor(config(), null, {});
+    allMuted.muteAll(30);
+    const allRuntime = page(allMuted);
+    assert.equal(allRuntime.downAlerted, false, 'a page under mute all was marked as reported');
+    allMuted.apply(allRuntime, ok);
+    allMuted.flushAlerts();
+
+    const noChannel = new Monitor(config({ webhook: '' }), null, {});
+    const noRuntime = page(noChannel);
+    assert.equal(noRuntime.downAlerted, false, 'a page with no channel was marked as reported');
+    noChannel.apply(noRuntime, ok);
+    noChannel.flushAlerts();
+
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a recovery was sent for a page nobody got');
+  });
+
+  // A page that was queued before a mute is still dropped when the alert window closes. Nothing
+  // left the process, so the outage is not reported and the recovery that follows sends nothing.
+  test('does not count a page muted after it entered the alert window', async () => {
+    const hook = await webhook();
+    const config = {
+      mode: 'live',
+      pollMs: 5000,
+      nodes: [
+        {
+          id: 'nas-01',
+          name: 'nas-01',
+          kind: 'server',
+          tier: 3,
+          check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+        },
+      ],
+      alerts: { webhook: hook.url, quietMs: 0, windowMs: 20 },
+    };
+    const fail = { ok: false, latency: null, error: 'connection refused' };
+    const ok = { ok: true, latency: 4, error: null };
+
+    for (const [mute, unmute] of [
+      [(monitor) => monitor.muteNode('nas-01', 30), (monitor) => monitor.muteNode('nas-01', 0)],
+      [(monitor) => monitor.muteAll(30), (monitor) => monitor.muteAll(0)],
+    ]) {
+      const monitor = new Monitor(config, null, {});
+      const runtime = monitor.runtimes.get('nas-01');
+      monitor.apply(runtime, fail);
+      monitor.apply(runtime, fail);
+      assert.equal(runtime.downAlerted, false, 'a page waiting for the window was counted');
+      assert.equal(monitor.pendingAlerts.length, 1, 'the page was not queued before the mute');
+      mute(monitor);
+      await waitFor(() => monitor.pendingAlerts.length === 0);
+      assert.equal(runtime.downAlerted, false, 'a page dropped at the window was marked reported');
+      // Lift the mute first, so a recovery queued by mistake would really go out.
+      unmute(monitor);
+      monitor.apply(runtime, ok);
+      monitor.flushAlerts();
+    }
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a recovery was sent for a page nobody got');
+
+    // The same timing without a mute: the window sends the page, the outage is reported, and the
+    // recovery follows it.
+    const open = new Monitor(config, null, {});
+    const openRuntime = open.runtimes.get('nas-01');
+    open.apply(openRuntime, fail);
+    open.apply(openRuntime, fail);
+    await waitFor(() => openRuntime.downAlerted === true);
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'down');
+    open.apply(openRuntime, ok);
+    open.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    assert.equal(hook.requests[1].body.event, 'up');
   });
 
   // Email is a second way out, not a replacement: one quiet window covers both, and one channel
