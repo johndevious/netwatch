@@ -320,6 +320,149 @@ describe('alerts', () => {
     assert.match(hook.requests[0].body.message, /has completed no check for/);
   });
 
+  // One failed check is a dropped answer as often as an outage. The next check tells them apart, so
+  // that is what a page waits for; the card still says offline at the first one.
+  test('pages a host only after it fails two checks in a row', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'nas-01',
+            name: 'nas-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('nas-01');
+    const fail = { ok: false, latency: null, error: 'connection refused' };
+    const ok = { ok: true, latency: 4, error: null };
+
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(runtime.status, 'offline', 'the card says offline at the first failed check');
+    assert.equal(hook.requests.length, 0, 'one failed check paged someone');
+
+    // The blip is over before the second check came round, so nobody was told about it either way.
+    monitor.apply(runtime, ok);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a blip answered with a recovery nobody was owed');
+
+    monitor.apply(runtime, fail);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'down');
+    assert.equal(hook.requests[0].body.status, 'offline');
+    assert.match(hook.requests[0].body.message, /is not responding — connection refused/);
+
+    // A third failed check is the same outage, already reported.
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'one page per outage, not one per failed check');
+
+    monitor.apply(runtime, ok);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    assert.equal(hook.requests[1].body.event, 'up');
+    assert.equal(hook.requests[1].body.status, 'online');
+  });
+
+  test('takes downAfter from the file, so a jumpy link can be told to wait longer', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'ap-01',
+            name: 'ap-01',
+            kind: 'client',
+            tier: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0, downAfter: 3 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('ap-01');
+    const fail = { ok: false, latency: null, error: 'no reply' };
+
+    monitor.apply(runtime, fail);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'two failed checks paged a host set to wait for three');
+
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'down');
+  });
+
+  // A restart is not a reason to page twice for one outage, and not a reason to answer with a
+  // recovery for a page that never went out.
+  test('a restart keeps what was already reported about an offline host', async () => {
+    const hook = await webhook();
+    const config = {
+      mode: 'live',
+      pollMs: 5000,
+      nodes: [
+        {
+          id: 'nas-01',
+          name: 'nas-01',
+          kind: 'server',
+          tier: 3,
+          check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+        },
+      ],
+      alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+    };
+    const fail = { ok: false, latency: null, error: 'connection refused' };
+    const ok = { ok: true, latency: 4, error: null };
+    const journal = (downAlerted) => ({
+      version: 1,
+      nodes: { 'nas-01': { status: 'offline', downAlerted } },
+    });
+
+    const reported = new Monitor(config, null, {});
+    reported.restore(journal(true));
+    const runtime = reported.runtimes.get('nas-01');
+    assert.equal(runtime.status, 'offline', 'the journal brought the outage back');
+    reported.apply(runtime, fail);
+    reported.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'an outage already reported was paged again');
+
+    reported.apply(runtime, ok);
+    reported.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'up');
+
+    const unreported = new Monitor(config, null, {});
+    unreported.restore(journal(false));
+    const blip = unreported.runtimes.get('nas-01');
+    assert.equal(blip.status, 'offline', 'the journal brought the first failed check back');
+    unreported.apply(blip, ok);
+    unreported.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'a recovery was sent for a page nobody got');
+  });
+
   // Email is a second way out, not a replacement: one quiet window covers both, and one channel
   // being down does not silence the other.
   test('alerts the webhook and the mailbox, once between them', async () => {

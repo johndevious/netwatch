@@ -429,6 +429,12 @@ function configProblems(raw) {
       ) {
         problems.push('alerts.degradedMs must be a whole number of milliseconds from 0 to 86400000');
       }
+      if (
+        alerts.downAfter != null &&
+        (!Number.isInteger(alerts.downAfter) || alerts.downAfter < 1 || alerts.downAfter > 10)
+      ) {
+        problems.push('alerts.downAfter must be a whole number of checks from 1 to 10');
+      }
       if (alerts.email != null) {
         // Checked against the environment password, because a block that names a user without
         // one would start a monitor that believes it can sign in.

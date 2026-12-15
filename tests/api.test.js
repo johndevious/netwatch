@@ -1127,6 +1127,17 @@ describe('node API', () => {
       }
     });
 
+    test('refuses a downAfter that is not a count of checks', () => {
+      const nodes = [{ id: 'a', name: 'a', kind: 'server', tier: 3 }];
+      for (const bad of [0, 11, 1.5, '2']) {
+        const result = runCli(nodes, '--check', { alerts: { downAfter: bad } });
+        assert.equal(result.status, 1, `downAfter ${JSON.stringify(bad)} was accepted`);
+        assert.match(result.stderr, /alerts\.downAfter must be a whole number of checks from 1 to 10/);
+      }
+      const good = runCli(nodes, '--check', { alerts: { downAfter: 3 } });
+      assert.equal(good.status, 0, good.stderr);
+    });
+
     test('names every problem in the file and exits one', () => {
       const result = runCli([
         { id: 'wan', name: 'wan', kind: 'cloud' },
