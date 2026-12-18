@@ -25,9 +25,19 @@ const HISTORY_KEEP = 10;
 const HISTORY_NAME = /^\d{4}-\d{2}-\d{2}T[\d-]+Z-\d{3}\.json$/;
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-// Optional: when set, changing anything needs the same value in an Authorization header. The
-// dashboard asks for it once and keeps it for the tab; a curl has to pass it explicitly.
+// Optional: when set, every read of the monitor's data needs the same value as an Authorization
+// header, and every change needs it there too. The dashboard asks for it once, keeps it for the
+// tab, and receives an HttpOnly cookie with the same proof so the event stream (which cannot send
+// a header) and page reloads work. The cookie holds a value derived from the token, not the token.
 const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
+const READ_COOKIE = 'netwatch_auth';
+const AUTH_VALUE = TOKEN ? crypto.createHmac('sha256', TOKEN).update('netwatch-dashboard').digest('hex') : '';
+const TOKEN_MESSAGE = 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>';
+// A handful of destinations is plenty, and each one costs a retry chain in the outbox.
+const MAX_WEBHOOKS = 5;
+// An exported config is small, but a topology with many nodes and OIDs can pass the 16 KB body
+// limit that every other route keeps to.
+const MAX_IMPORT_BODY = 262144;
 // An env webhook outranks the file, so the dashboard cannot set one while this is in play: it
 // would report success and deliver to the other URL.
 const ENV_WEBHOOK = (process.env.NETWATCH_WEBHOOK || '').trim();
@@ -213,12 +223,12 @@ function metricsText() {
   return `${lines.join('\n')}\n`;
 }
 
-async function readJson(req) {
+async function readJson(req, limit = MAX_BODY) {
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) return null;
+    if (size > limit) return null;
     chunks.push(chunk);
   }
   try {
@@ -372,8 +382,15 @@ async function restoreConfigRoute(req, res) {
 function exposedSecrets() {
   if (CONFIG_IS_TEMPLATE) return [];
   const found = [];
-  const webhook = (config.alerts || {}).webhook;
+  const alerts = config.alerts || {};
+  const webhook = alerts.webhook;
   if (typeof webhook === 'string' && webhook.trim()) found.push('alerts.webhook');
+  if (
+    Array.isArray(alerts.webhooks) &&
+    alerts.webhooks.some((entry) => entry && typeof entry.url === 'string' && entry.url.trim())
+  ) {
+    found.push('alerts.webhooks');
+  }
   for (const node of config.nodes || []) {
     const check = node.check || {};
     if (typeof check.community === 'string' && check.community) {
@@ -423,6 +440,48 @@ function configProblems(raw) {
           ? Boolean(webhook.trim()) && !/^https?:\/\//i.test(webhook.trim())
           : webhook != null;
       if (badWebhook) problems.push('alerts.webhook must be an http or https URL');
+      let webhookCount = typeof webhook === 'string' && webhook.trim() ? 1 : 0;
+      if (alerts.webhooks != null) {
+        if (!Array.isArray(alerts.webhooks)) {
+          problems.push('alerts.webhooks must be an array');
+        } else {
+          const webhookIds = new Set();
+          for (const [index, entry] of alerts.webhooks.entries()) {
+            const where = `alerts.webhooks[${index}]`;
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+              problems.push(`${where} must be an object with id, name and url`);
+              continue;
+            }
+            webhookCount += 1;
+            if (
+              typeof entry.id !== 'string' ||
+              !/^[A-Za-z0-9_-]{1,32}$/.test(entry.id) ||
+              entry.id === 'default'
+            ) {
+              problems.push(`${where} needs an id of 1 to 32 letters, digits, - or _ that is not "default"`);
+            } else if (webhookIds.has(entry.id)) {
+              problems.push(`${where} repeats the id "${entry.id}"`);
+            } else {
+              webhookIds.add(entry.id);
+            }
+            if (
+              entry.name != null &&
+              (typeof entry.name !== 'string' || !entry.name.trim() || entry.name.trim().length > 40)
+            ) {
+              problems.push(`${where} needs a name of 1 to 40 characters`);
+            }
+            if (typeof entry.url !== 'string' || !/^https?:\/\//i.test(entry.url.trim())) {
+              problems.push(`${where} needs an http or https url`);
+            }
+          }
+          if (webhookCount > MAX_WEBHOOKS) {
+            problems.push(`alerts.webhooks names more than ${MAX_WEBHOOKS} targets in total`);
+          }
+        }
+      }
+      if (alerts.repeatMs != null && !validRepeatMs(alerts.repeatMs)) {
+        problems.push('alerts.repeatMs must be 0, or a whole number of milliseconds from 60000 to 604800000');
+      }
       if (
         alerts.degradedMs != null &&
         (!Number.isInteger(alerts.degradedMs) || alerts.degradedMs < 0 || alerts.degradedMs > 86400000)
@@ -473,6 +532,52 @@ function configProblems(raw) {
   for (const node of byId.values()) {
     if (node.parent && !byId.has(node.parent)) {
       problems.push(`node "${node.id}" hangs under "${node.parent}", which does not exist`);
+    }
+  }
+
+  // Planned maintenance windows live in the config so a hand edit and the dashboard are the same
+  // kind of change, and a reload adopts them without a restart.
+  if (raw.maintenance != null) {
+    if (!Array.isArray(raw.maintenance)) {
+      problems.push('"maintenance" must be an array');
+    } else {
+      if (raw.maintenance.length > 50) problems.push('"maintenance" holds at most 50 windows');
+      const windowIds = new Set();
+      for (const [index, window] of raw.maintenance.entries()) {
+        const where = `maintenance[${index}]`;
+        if (!window || typeof window !== 'object' || Array.isArray(window)) {
+          problems.push(`${where} must be an object`);
+          continue;
+        }
+        if (typeof window.id !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(window.id)) {
+          problems.push(`${where} needs an id of 1 to 32 letters, digits, - or _`);
+        } else if (windowIds.has(window.id)) {
+          problems.push(`${where} repeats the id "${window.id}"`);
+        } else {
+          windowIds.add(window.id);
+        }
+        const start = typeof window.start === 'number' ? window.start : Date.parse(window.start);
+        const end = typeof window.end === 'number' ? window.end : Date.parse(window.end);
+        if (!Number.isFinite(start)) problems.push(`${where}.start must be a date and time`);
+        if (!Number.isFinite(end)) problems.push(`${where}.end must be a date and time`);
+        if (Number.isFinite(start) && Number.isFinite(end) && end <= start) {
+          problems.push(`${where}.end must be after its start`);
+        }
+        if (window.note != null && (typeof window.note !== 'string' || window.note.length > 80)) {
+          problems.push(`${where}.note must be text up to 80 characters`);
+        }
+        if (window.nodes != null) {
+          if (!Array.isArray(window.nodes)) {
+            problems.push(`${where}.nodes must be a list of node ids`);
+          } else {
+            for (const id of window.nodes) {
+              if (typeof id !== 'string' || !byId.has(id)) {
+                problems.push(`${where} names "${id}", which is not a node id`);
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -958,6 +1063,11 @@ function validDownAfter(value) {
   return Number.isInteger(value) && value >= 1 && value <= 10;
 }
 
+// Repeat while down: zero switches it off; anything else is one minute to one week.
+function validRepeatMs(value) {
+  return Number.isInteger(value) && (value === 0 || (value >= 60000 && value <= 604800000));
+}
+
 // A host's own count of failed checks before a down page. An empty value clears it back to
 // alerts.downAfter; anything else has to be a whole number of checks from 1 to 10.
 function downAfterValue(value) {
@@ -1323,26 +1433,39 @@ async function setModeRoute(req, res) {
   return send(res, 200, monitor.snapshot());
 }
 
-// The dashboard sets the webhook but never reads it back: a URL in an alerting service often
-// carries a token, and reads are open to anything that can reach the port. So the form starts
-// blank, a blank field keeps what the file says, and an empty string clears it.
+// The dashboard sets webhooks but never reads their URLs back: a URL in an alerting service often
+// carries a token, and the page should never hold it. So the form starts blank, a blank field
+// keeps what the file says, and an empty string clears it. The same route holds quietMs, the
+// repeat interval and the email block so one Save is one file write.
+// An env webhook cannot be changed from the dashboard: a save would report success and deliver to
+// the other URL.
+function webhookLocked(res) {
+  if (!ENV_WEBHOOK) return false;
+  send(res, 409, { error: 'NETWATCH_WEBHOOK is set for this process — change it where it is set instead' });
+  return true;
+}
+
 async function setAlertsRoute(req, res) {
   const body = await readJson(req);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
-  if (ENV_WEBHOOK) {
-    return send(res, 409, {
-      error: 'NETWATCH_WEBHOOK is set for this process — change it where it is set instead',
-    });
-  }
+  if (webhookLocked(res)) return;
 
   const current = config.alerts || {};
   // Always a string, so a save that only touches email does not look like a webhook being cleared.
   const webhook = ('webhook' in body ? String(body.webhook || '') : String(current.webhook || '')).trim();
+  const webhooksOff = body.webhooksOff === true;
   let quietMs = current.quietMs;
   if (body.quietMs != null && body.quietMs !== '') {
     quietMs = Number(body.quietMs);
     if (!Number.isInteger(quietMs) || quietMs < 0 || quietMs > 86400000) {
       return send(res, 400, { error: 'Quiet period must be between 0 and 86400000 ms' });
+    }
+  }
+  let repeatMs = current.repeatMs == null ? 0 : current.repeatMs;
+  if ('repeatMs' in body) {
+    repeatMs = body.repeatMs === '' || body.repeatMs == null ? 0 : Number(body.repeatMs);
+    if (!validRepeatMs(repeatMs)) {
+      return send(res, 400, { error: 'Repeat period must be 0, or between 60000 and 604800000 ms' });
     }
   }
 
@@ -1366,8 +1489,16 @@ async function setAlertsRoute(req, res) {
     }
   }
 
-  // Validated before anything is written, so a rejected URL leaves the working webhook alone.
-  const problem = monitor.configureAlerts({ ...current, webhook, quietMs });
+  const next = { ...current, webhook, quietMs, repeatMs };
+  if (webhooksOff) {
+    delete next.webhook;
+    delete next.webhooks;
+  }
+  if (email) next.email = email;
+  else delete next.email;
+
+  // Validated before anything is written, so a rejected URL leaves the working targets alone.
+  const problem = monitor.configureAlerts(next);
   if (problem) return send(res, 400, { error: problem });
   const emailProblem = monitor.configureEmail(email);
   if (emailProblem) {
@@ -1376,9 +1507,6 @@ async function setAlertsRoute(req, res) {
   }
 
   const before = config.alerts;
-  const next = { ...current, webhook, quietMs: monitor.alerts.quietMs };
-  if (email) next.email = email;
-  else delete next.email;
   config.alerts = next;
   try {
     saveConfig();
@@ -1391,14 +1519,249 @@ async function setAlertsRoute(req, res) {
   }
 
   const note = [];
-  if (webhook !== String(current.webhook || '')) note.push(webhook ? 'Alert webhook set' : 'Alert webhook cleared');
-  else if (monitor.alerts.quietMs !== current.quietMs) note.push('Alert quiet period set');
+  if (webhooksOff) note.push('Alert webhooks turned off');
+  else if (webhook !== String(current.webhook || '')) note.push(webhook ? 'Alert webhook set' : 'Alert webhook cleared');
+  else if (quietMs !== current.quietMs) note.push('Alert quiet period set');
+  if (repeatMs !== (current.repeatMs == null ? 0 : current.repeatMs)) {
+    note.push(repeatMs ? `Alerts repeat every ${Math.round(repeatMs / 60000)} min while a host is down` : 'Down alert repeats off');
+  }
   // Only when it actually changed: a save of the webhook alone must not claim to have set email.
   if ('email' in body && JSON.stringify(email || null) !== JSON.stringify(current.email || null)) {
     note.push(email ? 'Email alerts set' : 'Email alerts removed');
   }
   monitor.describeChange(note.join(', ') || 'Alert settings saved');
   return send(res, 200, monitor.snapshot());
+}
+
+// The second and later webhook destinations. Each has a small stable id so the outbox can say
+// which targets still owe an alert; the URL never travels back to the page, so it is only ever
+// written on the way in and dropped on the way out.
+async function addWebhookRoute(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+  if (webhookLocked(res)) return;
+  const current = config.alerts || {};
+  const list = Array.isArray(current.webhooks) ? current.webhooks.slice() : [];
+  const legacy = typeof current.webhook === 'string' && current.webhook.trim() ? 1 : 0;
+  if (legacy + list.length >= MAX_WEBHOOKS) {
+    return send(res, 400, { error: `At most ${MAX_WEBHOOKS} webhooks can be set` });
+  }
+  const name = String(body.name == null ? '' : body.name).trim() || 'Webhook';
+  if (name.length > 40) return send(res, 400, { error: 'Webhook name must be up to 40 characters' });
+  const url = String(body.url == null ? '' : body.url).trim();
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return send(res, 400, { error: 'Webhook URL must be an http or https URL' });
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return send(res, 400, { error: 'Webhook URL must be an http or https URL' });
+  }
+  if ((legacy && name === 'Webhook') || list.some((entry) => entry && entry.name === name)) {
+    return send(res, 400, { error: `A webhook named "${name}" is already set` });
+  }
+
+  const taken = new Set([legacy ? 'default' : null, ...list.map((entry) => entry && entry.id)].filter(Boolean));
+  let id = `w-${crypto.randomBytes(2).toString('hex')}`;
+  while (taken.has(id)) id = `w-${crypto.randomBytes(2).toString('hex')}`;
+  const next = { ...current, webhooks: [...list, { id, name, url }] };
+  const problem = monitor.configureAlerts(next);
+  if (problem) return send(res, 400, { error: problem });
+
+  const before = config.alerts;
+  config.alerts = next;
+  try {
+    saveConfig();
+  } catch (err) {
+    if (before === undefined) delete config.alerts;
+    else config.alerts = before;
+    monitor.configureAlerts(before || {});
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+  monitor.describeChange(`Webhook ${name} added`);
+  return send(res, 201, monitor.snapshot());
+}
+
+function removeWebhookRoute(res, id) {
+  if (webhookLocked(res)) return;
+  const current = config.alerts || {};
+  const before = config.alerts;
+  let next;
+  let name;
+  if (id === 'default') {
+    if (!(typeof current.webhook === 'string' && current.webhook.trim())) {
+      return send(res, 404, { error: 'No webhook has that id' });
+    }
+    name = 'Webhook';
+    next = { ...current, webhook: '' };
+  } else {
+    const list = Array.isArray(current.webhooks) ? current.webhooks.slice() : [];
+    const index = list.findIndex((entry) => entry && entry.id === id);
+    if (index < 0) return send(res, 404, { error: 'No webhook has that id' });
+    name = list[index].name || 'Webhook';
+    list.splice(index, 1);
+    next = { ...current };
+    if (list.length) next.webhooks = list;
+    else delete next.webhooks;
+  }
+  const problem = monitor.configureAlerts(next);
+  if (problem) return send(res, 400, { error: problem });
+  config.alerts = next;
+  try {
+    saveConfig();
+  } catch (err) {
+    if (before === undefined) delete config.alerts;
+    else config.alerts = before;
+    monitor.configureAlerts(before || {});
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+  monitor.describeChange(`Webhook ${name} removed`);
+  return send(res, 200, monitor.snapshot());
+}
+
+// A scheduled window silences pages while it runs. The times are stored as ISO strings so the file
+// reads the same to a person and to the monitor, and a window that already ended is pruned when
+// the next one is written.
+function maintenanceWindowValue(body) {
+  const start = typeof body.start === 'number' ? body.start : Date.parse(body.start);
+  const end = typeof body.end === 'number' ? body.end : Date.parse(body.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    return { error: 'Start and end must be dates and times' };
+  }
+  if (end <= start) return { error: 'The end must be after the start' };
+  if (end <= Date.now()) return { error: 'The end must be in the future' };
+  if (end - start > 30 * 86400000) return { error: 'A maintenance window can last at most 30 days' };
+
+  let nodes;
+  if (body.nodes != null && body.nodes !== '') {
+    const raw = Array.isArray(body.nodes) ? body.nodes : [body.nodes];
+    const ids = [];
+    for (const value of raw) {
+      const id = String(value);
+      if (!config.nodes.some((node) => node.id === id)) {
+        return { error: `Unknown node "${id}"` };
+      }
+      if (!ids.includes(id)) ids.push(id);
+    }
+    if (ids.length) nodes = ids;
+  }
+  const note = String(body.note == null ? '' : body.note).trim();
+  if (note.length > 80) return { error: 'Note must be up to 80 characters' };
+  const window = {
+    id: `mw-${crypto.randomBytes(3).toString('hex')}`,
+    start: new Date(start).toISOString(),
+    end: new Date(end).toISOString(),
+  };
+  if (nodes) window.nodes = nodes;
+  if (note) window.note = note;
+  return { window };
+}
+
+async function addMaintenanceRoute(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+  const built = maintenanceWindowValue(body);
+  if (built.error) return send(res, 400, { error: built.error });
+
+  const now = Date.now();
+  const kept = (Array.isArray(config.maintenance) ? config.maintenance : []).filter((window) => {
+    const end = typeof window.end === 'number' ? window.end : Date.parse(window.end);
+    return Number.isFinite(end) && end > now;
+  });
+  if (kept.length >= 50) return send(res, 400, { error: 'At most 50 maintenance windows can be kept' });
+  const next = [...kept, built.window];
+  const before = config.maintenance;
+  config.maintenance = next;
+  monitor.setMaintenance(next);
+  try {
+    saveConfig();
+  } catch (err) {
+    if (before === undefined) delete config.maintenance;
+    else config.maintenance = before;
+    monitor.setMaintenance(before || []);
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+  const covers = built.window.nodes ? built.window.nodes.join(', ') : 'all hosts';
+  monitor.describeChange(`Maintenance scheduled for ${covers}: ${built.window.start} to ${built.window.end}`);
+  return send(res, 201, monitor.snapshot());
+}
+
+function removeMaintenanceRoute(res, id) {
+  const before = config.maintenance;
+  const next = (Array.isArray(before) ? before : []).slice();
+  const index = next.findIndex((window) => window && window.id === id);
+  if (index < 0) return send(res, 404, { error: 'No maintenance window has that id' });
+  const [removed] = next.splice(index, 1);
+  if (next.length) config.maintenance = next;
+  else delete config.maintenance;
+  monitor.setMaintenance(next);
+  try {
+    saveConfig();
+  } catch (err) {
+    config.maintenance = before;
+    monitor.setMaintenance(before || []);
+    return send(res, 500, { error: `Could not save config: ${err.message}` });
+  }
+  monitor.describeChange(`Maintenance window cancelled${removed.note ? `: ${removed.note}` : ''}`);
+  return send(res, 200, monitor.snapshot());
+}
+
+// The config as a file to keep, with the webhook URLs left out: they can carry tokens, and the
+// download is meant to be copied around as a backup. The file it writes can be uploaded again; the
+// webhooks are set again from the dashboard, just as they were the first time.
+function downloadConfigRoute(res) {
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  } catch {
+    raw = { ...config, mode: fileMode };
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.alerts && typeof raw.alerts === 'object') {
+    const alerts = { ...raw.alerts };
+    delete alerts.webhook;
+    delete alerts.webhooks;
+    if (Object.keys(alerts).length) raw.alerts = alerts;
+    else delete raw.alerts;
+  }
+  const body = `${JSON.stringify(raw, null, 2)}\n`;
+  res.writeHead(200, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-disposition': 'attachment; filename="network.json"',
+    'cache-control': 'no-store',
+    'content-length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+// An uploaded config goes through the same checks --check runs and the same adoption a restore
+// uses. The file it replaces is kept in the history first, so an import is undone the same way a
+// dashboard save is.
+async function importConfigRoute(req, res) {
+  const body = await readJson(req, MAX_IMPORT_BODY);
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    !body.config ||
+    typeof body.config !== 'object' ||
+    Array.isArray(body.config)
+  ) {
+    return send(res, 400, { error: 'Send the imported file as {"config": {...}}' });
+  }
+  const problems = configProblems(body.config);
+  if (problems.length) return send(res, 422, { problems });
+
+  const text = `${JSON.stringify(body.config, null, 2)}\n`;
+  archiveConfig();
+  try {
+    writeConfigFile(text);
+  } catch (err) {
+    return send(res, 500, { error: `Could not write config: ${err.message}` });
+  }
+  monitor.describeChange(`Imported ${CONFIG_PATH} from an uploaded file`);
+  const report = reloadConfig();
+  if (!report.ok) return send(res, 422, report);
+  return send(res, 200, { ...report, versions: listHistory(), state: monitor.snapshot() });
 }
 
 function history(res, url) {
@@ -1437,17 +1800,41 @@ function stream(req, res) {
   req.on('close', () => hub.remove(res));
 }
 
+function bearerToken(req) {
+  const header = req.headers.authorization || '';
+  return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+}
+
+function secureEqual(given, expected) {
+  if (!given || !expected) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function tokenMatches(given) {
+  return Boolean(TOKEN) && secureEqual(given, TOKEN);
+}
+
+function cookieValue(req) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name === READ_COOKIE) return rest.join('=');
+  }
+  return '';
+}
+
+// The cookie carries an HMAC of the token, not the token itself, so it cannot be read out of the
+// browser or replayed as a bearer header. With no token set every read is open, as it was before.
+function cookieMatches(req) {
+  return !TOKEN || secureEqual(cookieValue(req), AUTH_VALUE);
+}
+
 // A change has to look like the dashboard talking to itself: a JSON content-type (a form on
 // another site cannot send one without a preflight) and an Origin that matches this host.
 function mutationProblem(req) {
-  if (TOKEN) {
-    const header = req.headers.authorization || '';
-    const given = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-    const a = Buffer.from(given);
-    const b = Buffer.from(TOKEN);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      return { status: 401, error: 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>' };
-    }
+  if (TOKEN && !tokenMatches(bearerToken(req))) {
+    return { status: 401, error: TOKEN_MESSAGE };
   }
 
   const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
@@ -1507,8 +1894,33 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: 'Bad request' });
     }
 
+    // With a token set, everything that serves monitor data needs it: the API, the event stream
+    // and /metrics. The dashboard files stay open because the page that asks for the token has to
+    // load first. A read can prove it with the Authorization header or the HttpOnly cookie the
+    // server sets once a header has been accepted, which is what lets EventSource and reloads in
+    // the same tab work without putting the token in a URL.
+    const readMethod = req.method === 'GET' || req.method === 'HEAD';
+    const guarded = url.pathname.startsWith('/api/') || url.pathname === '/metrics';
+    const bearerOk = Boolean(TOKEN) && tokenMatches(bearerToken(req));
+    const cookieOk = cookieMatches(req);
+    if (guarded && TOKEN && !bearerOk && !cookieOk) {
+      return send(res, 401, { error: TOKEN_MESSAGE, requiresToken: true });
+    }
+    if (TOKEN && bearerOk && !cookieOk) {
+      // Secure only when the request actually arrived over TLS (directly or through a proxy that
+      // said so): setting it on plain HTTP would make the browser drop the cookie.
+      const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+      const secure = Boolean(req.socket.encrypted) || forwarded === 'https';
+      res.setHeader(
+        'set-cookie',
+        `${READ_COOKIE}=${AUTH_VALUE}; Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`,
+      );
+    }
+
     // GET and HEAD only read; anything under /api/ that changes state has to clear the guard.
-    if (url.pathname.startsWith('/api/') && req.method !== 'GET' && req.method !== 'HEAD') {
+    // A cookie is enough to read but not to change: a change must still carry the header, so a
+    // page on another site cannot use the session this browser already has.
+    if (url.pathname.startsWith('/api/') && !readMethod) {
       const problem = mutationProblem(req);
       if (problem) return send(res, problem.status, { error: problem.error });
     }
@@ -1548,11 +1960,28 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/config/restore' && req.method === 'POST') {
       return await restoreConfigRoute(req, res);
     }
+    // A copy of the config to keep, and a config to bring back in.
+    if (url.pathname === '/api/config/download') return downloadConfigRoute(res);
+    if (url.pathname === '/api/config/import' && req.method === 'POST') {
+      return await importConfigRoute(req, res);
+    }
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/mode' && req.method === 'POST') return await setModeRoute(req, res);
     if (url.pathname === '/api/alerts' && req.method === 'POST') return await setAlertsRoute(req, res);
+    if (url.pathname === '/api/webhooks' && req.method === 'POST') return await addWebhookRoute(req, res);
+    if (url.pathname === '/api/maintenance' && req.method === 'POST') {
+      return await addMaintenanceRoute(req, res);
+    }
     if (url.pathname === '/api/hosts' && req.method === 'POST') return await addHost(req, res);
     if (url.pathname === '/api/nodes' && req.method === 'POST') return await addNode(req, res);
+
+    const webhookMatch = url.pathname.match(/^\/api\/webhooks\/([A-Za-z0-9_-]{1,32})$/);
+    if (webhookMatch && req.method === 'DELETE') return removeWebhookRoute(res, webhookMatch[1]);
+
+    const maintenanceMatch = url.pathname.match(/^\/api\/maintenance\/([A-Za-z0-9_-]{1,32})$/);
+    if (maintenanceMatch && req.method === 'DELETE') {
+      return removeMaintenanceRoute(res, maintenanceMatch[1]);
+    }
 
     const nodeMatch = url.pathname.match(/^\/api\/nodes\/([A-Za-z0-9_-]{1,64})$/);
     if (nodeMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
@@ -1592,6 +2021,13 @@ const server = http.createServer(async (req, res) => {
       if (minutes == null) return send(res, 400, { error: 'Minutes must be between 0 and 1440' });
       monitor.muteAll(minutes);
       return send(res, 200, monitor.snapshot());
+    }
+
+    // A liveness probe that reveals nothing but the version: Docker, install.sh and CI wait on
+    // this instead of /api/state, which a token now locks. With no token set it is no more open
+    // than the dashboard already is.
+    if (url.pathname === '/healthz') {
+      return send(res, 200, { ok: true, version: VERSION, requiresToken: Boolean(TOKEN) });
     }
 
     // Prometheus scrapes a plain path, and it only reads what /api/state already serves.
@@ -1731,11 +2167,20 @@ function reloadConfig() {
   if (!ENV_WEBHOOK && JSON.stringify(next.alerts || null) !== JSON.stringify(config.alerts || null)) {
     const problem = monitor.configureAlerts(next.alerts || {});
     if (problem) {
-      console.error(`netwatch: SIGHUP: alerts.webhook not adopted — ${problem}`);
+      console.error(`netwatch: SIGHUP: alerts not adopted — ${problem}`);
     } else {
       config.alerts = next.alerts || {};
       changed.push('alert settings');
     }
+  }
+  // Maintenance windows are adopted even while an env webhook pins another setting: they are
+  // independent of where the pages go.
+  const nextMaintenance = Array.isArray(next.maintenance) ? next.maintenance : [];
+  if (JSON.stringify(nextMaintenance) !== JSON.stringify(Array.isArray(config.maintenance) ? config.maintenance : [])) {
+    monitor.setMaintenance(nextMaintenance);
+    if (nextMaintenance.length) config.maintenance = nextMaintenance;
+    else delete config.maintenance;
+    changed.push('maintenance windows');
   }
 
   // The loop's timings are numbers it can adopt last, once the mode decides the interval.

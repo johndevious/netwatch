@@ -32,8 +32,9 @@ USER node
 
 EXPOSE 3000
 
-# The dashboard is the health check: if state stops answering, the container is not serving.
+# The probe is /healthz rather than /api/state: a token locks the state endpoint, and the
+# container still has to be able to say it is alive without one.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/state').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["node", "server.js"]

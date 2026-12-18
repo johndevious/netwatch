@@ -259,14 +259,14 @@ jobs:
           docker run -d --name netwatch -e MODE=demo -p 127.0.0.1::3000 netwatch
           port=$(docker port netwatch 3000/tcp | cut -d: -f2)
           for i in $(seq 1 30); do
-            if curl -fsS "http://127.0.0.1:${port}/api/state" > /dev/null; then
-              echo "api/state answered after ${i}s on port ${port}"
+            if curl -fsS "http://127.0.0.1:${port}/healthz" > /dev/null; then
+              echo "healthz answered after ${i}s on port ${port}"
               curl -fsS "http://127.0.0.1:${port}/" > /dev/null
               exit 0
             fi
             sleep 1
           done
-          echo "api/state never answered"
+          echo "healthz never answered"
           docker logs netwatch
           exit 1
       # 1.1.8 shipped the first arm64 build and nothing had ever run one: the checks above pull the
@@ -298,14 +298,14 @@ jobs:
           docker run -d --name netwatch-arm64 --platform linux/arm64 -e MODE=demo -p 127.0.0.1::3000 netwatch-arm64
           port=$(docker port netwatch-arm64 3000/tcp | cut -d: -f2)
           for i in $(seq 1 90); do
-            if curl -fsS "http://127.0.0.1:${port}/api/state" > /dev/null; then
-              echo "the arm64 image answered api/state after ${i}s on port ${port}"
+            if curl -fsS "http://127.0.0.1:${port}/healthz" > /dev/null; then
+              echo "the arm64 image answered healthz after ${i}s on port ${port}"
               curl -fsS "http://127.0.0.1:${port}/" > /dev/null
               exit 0
             fi
             sleep 1
           done
-          echo "::error::the arm64 image never answered api/state"
+          echo "::error::the arm64 image never answered healthz"
           docker logs netwatch-arm64
           exit 1
       # A push proves the bytes reached GHCR, not that a host can fetch them: a package that is

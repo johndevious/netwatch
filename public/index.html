@@ -27,6 +27,7 @@
       <div class="chips" id="chips"></div>
       <div class="topbar-right">
         <button type="button" class="mute-btn" id="reload-config" title="Re-read network.json after editing it by hand">Reload config</button>
+        <button type="button" class="mute-btn" id="maintenance" title="Silence alerts for planned work">Maintenance</button>
         <button type="button" class="mute-btn" id="config-history" title="Put back a version of network.json from before an edit">History</button>
         <button type="button" class="mode" id="mode-badge" title="Click to switch between simulated demo checks and live checks">Demo data</button>
         <div class="mute-box">
@@ -175,60 +176,80 @@
 
     <dialog id="alerts-dialog" class="confirm alerts-dialog">
       <form id="alerts-form" autocomplete="off">
-        <h3>Alerts</h3>
-        <p id="alerts-state">—</p>
-        <label>
-          Webhook URL
-          <input name="webhook" id="webhook-input" type="url" placeholder="https://…" />
-        </label>
-        <label>
-          Quiet period (ms)
-          <input name="quietMs" id="quiet-ms" type="number" min="0" max="86400000" step="1000" value="60000" />
-        </label>
-        <p class="hint">Write-only: the URL can carry a token and this page is readable by anything that can reach the port, so it is never sent back. Leave the field blank to keep the one already set.</p>
-        <fieldset class="alert-mail">
-          <legend>Email</legend>
-          <div class="row">
-            <label>
-              SMTP host
-              <input id="email-host" placeholder="smtp.example.lan" maxlength="253" />
-            </label>
-            <label>
-              Port
-              <input id="email-port" type="number" min="1" max="65535" placeholder="587" />
-            </label>
-            <label>
-              TLS
-              <select id="email-tls">
-                <option value="starttls">STARTTLS</option>
-                <option value="implicit">Implicit</option>
-                <option value="none">None</option>
-              </select>
-            </label>
-          </div>
-          <div class="row">
-            <label>
-              From
-              <input id="email-from" placeholder="netwatch@example.lan" />
-            </label>
-            <label>
-              User
-              <input id="email-user" placeholder="optional" maxlength="64" />
-            </label>
-          </div>
+        <div class="dialog-body">
+          <h3>Alerts</h3>
+          <p id="alerts-state">—</p>
+          <fieldset class="alert-webhooks">
+            <legend>Webhooks</legend>
+            <ul class="history-list" id="webhook-list"></ul>
+            <div class="row">
+              <label>
+                Name
+                <input id="webhook-name" maxlength="40" placeholder="Ops chat" />
+              </label>
+              <label>
+                URL
+                <input id="webhook-url" type="url" placeholder="https://…" />
+              </label>
+            </div>
+            <button type="button" class="ghost" id="webhook-add">Add webhook</button>
+            <p class="hint" id="webhook-hint">Write-only: a URL can carry a token, so it is never sent back. Each alert goes to every webhook listed here; up to 5 can be set.</p>
+          </fieldset>
           <label>
-            To
-            <input id="email-to" placeholder="ops@example.lan, oncall@example.lan" />
+            Quiet period (ms)
+            <input name="quietMs" id="quiet-ms" type="number" min="0" max="86400000" step="1000" value="60000" />
           </label>
-          <p class="hint" id="email-hint">The password comes from NETWATCH_SMTP_PASSWORD and is never shown here.</p>
-          <button type="button" class="ghost danger" id="email-off" hidden>Remove email</button>
-        </fieldset>
-        <div class="confirm-actions">
-          <button type="button" class="ghost" id="alerts-cancel">Cancel</button>
-          <button type="button" class="ghost danger" id="alerts-off">Turn off</button>
-          <button type="submit">Save</button>
+          <label>
+            Repeat while down (ms, 0 = off)
+            <input name="repeatMs" id="repeat-ms" type="number" min="0" max="604800000" step="60000" value="0" />
+          </label>
+          <p class="hint">A host that stays down sends one reminder per repeat interval until it recovers. Minimum 60000 ms, or 0 for no reminder.</p>
+          <fieldset class="alert-mail">
+            <legend>Email</legend>
+            <div class="row">
+              <label>
+                SMTP host
+                <input id="email-host" placeholder="smtp.example.lan" maxlength="253" />
+              </label>
+              <label>
+                Port
+                <input id="email-port" type="number" min="1" max="65535" placeholder="587" />
+              </label>
+              <label>
+                TLS
+                <select id="email-tls">
+                  <option value="starttls">STARTTLS</option>
+                  <option value="implicit">Implicit</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <label>
+                From
+                <input id="email-from" placeholder="netwatch@example.lan" />
+              </label>
+              <label>
+                User
+                <input id="email-user" placeholder="optional" maxlength="64" />
+              </label>
+            </div>
+            <label>
+              To
+              <input id="email-to" placeholder="ops@example.lan, oncall@example.lan" />
+            </label>
+            <p class="hint" id="email-hint">The password comes from NETWATCH_SMTP_PASSWORD and is never shown here.</p>
+            <button type="button" class="ghost danger" id="email-off" hidden>Remove email</button>
+          </fieldset>
         </div>
-        <p class="form-msg" id="alerts-msg"></p>
+        <div class="dialog-foot">
+          <div class="confirm-actions">
+            <button type="button" class="ghost" id="alerts-cancel">Cancel</button>
+            <button type="button" class="ghost danger" id="alerts-off">Turn off webhooks</button>
+            <button type="submit">Save</button>
+          </div>
+          <p class="form-msg" id="alerts-msg"></p>
+        </div>
       </form>
     </dialog>
 
@@ -236,11 +257,52 @@
       <form method="dialog">
         <h3>Earlier versions</h3>
         <p class="hint" id="history-hint">Every save from this dashboard keeps the file it replaced. Restoring adopts that version and keeps the current file in this list, so it can be undone the same way.</p>
+        <div class="history-tools">
+          <button type="button" class="mute-btn" id="config-download">Download network.json</button>
+          <button type="button" class="mute-btn" id="config-upload">Upload network.json</button>
+          <input type="file" id="config-file" accept=".json,application/json" hidden />
+        </div>
+        <p class="hint">The download leaves out webhook URLs, because they can carry tokens. Uploading a file replaces the whole config after it passes the same checks as a reload.</p>
         <ul class="history-list" id="history-list"></ul>
         <div class="confirm-actions">
           <button type="submit" value="cancel" class="ghost">Close</button>
         </div>
         <p class="form-msg" id="history-msg"></p>
+      </form>
+    </dialog>
+
+    <dialog id="maint-dialog" class="confirm add-dialog maint-dialog">
+      <form id="maint-form" autocomplete="off">
+        <h3>Maintenance</h3>
+        <p class="hint">Planned windows silence alerts while checks keep running. A window silences a page only when it covers every host the page is about.</p>
+        <ul class="history-list" id="maint-list"></ul>
+        <fieldset class="maint-targets">
+          <legend>Hosts</legend>
+          <label class="maint-target-option">
+            <input type="checkbox" id="maint-all" checked />
+            All hosts
+          </label>
+          <div class="maint-target-list" id="maint-targets"></div>
+        </fieldset>
+        <label>
+          Note
+          <input id="maint-note" maxlength="80" placeholder="Firmware update" />
+        </label>
+        <div class="row">
+          <label>
+            Starts
+            <input id="maint-start" type="datetime-local" required />
+          </label>
+          <label>
+            Ends
+            <input id="maint-end" type="datetime-local" required />
+          </label>
+        </div>
+        <div class="confirm-actions">
+          <button type="button" class="ghost" id="maint-close">Close</button>
+          <button type="submit" id="maint-add">Schedule</button>
+        </div>
+        <p class="form-msg" id="maint-msg"></p>
       </form>
     </dialog>
 

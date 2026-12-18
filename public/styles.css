@@ -1318,13 +1318,34 @@ dialog.confirm::backdrop {
   color: var(--text);
 }
 
-/* Two channels, and the mailbox needs host, port, TLS, from, user and to on one page. */
+/* Two channels, and the mailbox needs host, port, TLS, from, user and to on one page. A capped
+   form scrolls its body under a pinned footer, so a full list of webhooks cannot push Save out
+   of reach or scroll the heading away when the dialog opens. */
 .alerts-dialog form {
+  grid-template-rows: minmax(0, 1fr) auto;
   width: min(520px, 94vw);
+  max-width: 100%;
+  max-height: min(88vh, 760px);
+}
+
+.alerts-dialog .dialog-body {
+  display: grid;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.alerts-dialog .dialog-foot {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
 }
 
 /* Ten versions of a topology, each one line, so the list scrolls rather than the dialog. */
-.history-dialog form {
+.history-dialog form,
+.maint-dialog form {
   width: min(560px, 92vw);
   max-width: 100%;
 }
@@ -1378,7 +1399,27 @@ dialog.confirm::backdrop {
   color: var(--dim);
 }
 
-.alert-mail {
+/* The webhook list reuses the history rows: a name, one line of detail and one action, in the
+   middle column that can shrink. */
+.webhook-name {
+  flex: 0 0 auto;
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.history-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.alert-webhooks,
+.alert-mail,
+.maint-targets {
   display: grid;
   gap: 8px;
   margin: 0;
@@ -1387,7 +1428,9 @@ dialog.confirm::backdrop {
   border-radius: 9px;
 }
 
-.alert-mail legend {
+.alert-webhooks legend,
+.alert-mail legend,
+.maint-targets legend {
   padding: 0 4px;
   font-size: 10px;
   letter-spacing: 0.1em;
@@ -1395,11 +1438,51 @@ dialog.confirm::backdrop {
   color: var(--dim);
 }
 
+/* The host list is a grid of checkboxes so several can be picked at once without a modifier key.
+   A long list scrolls inside the fieldset instead of pushing the Schedule button out of reach. */
+.maint-targets .maint-target-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.maint-targets input[type="checkbox"] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--info);
+}
+
+.maint-target-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 4px 10px;
+  max-height: 128px;
+  overflow-y: auto;
+}
+
+.maint-target-option span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.alert-webhooks .row > label,
 .alert-mail .row > label {
   flex: 1;
   min-width: 0;
 }
 
+.alert-webhooks button,
 .alert-mail button {
   justify-self: start;
 }

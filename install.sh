@@ -558,7 +558,7 @@ say "installed $UNIT_FILE"
 running=$(
   systemctl is-active --quiet netwatch.service 2>/dev/null \
     && PORT="$PORT" "$NODE" -e '
-      fetch(`http://127.0.0.1:${process.env.PORT}/api/state`)
+      fetch(`http://127.0.0.1:${process.env.PORT}/healthz`)
         .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
         .then((state) => process.stdout.write(String(state.version || "")))
         .catch(() => process.exit(1));
@@ -579,7 +579,7 @@ for _ in $(seq 1 15); do
   # what is actually running rather than what was just copied over it.
   if serving=$(systemctl is-active --quiet netwatch.service 2>/dev/null \
     && PORT="$PORT" "$NODE" -e '
-      fetch(`http://127.0.0.1:${process.env.PORT}/api/state`)
+      fetch(`http://127.0.0.1:${process.env.PORT}/healthz`)
         .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`status ${res.status}`))))
         .then((state) => process.stdout.write(String(state.version || "unknown")))
         .catch(() => process.exit(1));

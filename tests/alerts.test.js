@@ -300,6 +300,163 @@ describe('alerts', () => {
     assert.match(hook.requests[1].body.message, /responding normally again/);
   });
 
+  // A certificate has a fixed date, so the warning is one page when it enters the window and one
+  // answer when a renewal takes it out again — not a poll every time the same date is read.
+  test('pages when a certificate enters its warning window, and again when it is renewed', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'web-01',
+            name: 'web-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'http', url: 'https://127.0.0.1/' },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('web-01');
+    const cert = (days) => ({ ok: true, latency: 5, error: null, metrics: { tlsDaysLeft: days } });
+    const fail = { ok: false, latency: null, error: 'connection refused' };
+
+    monitor.apply(runtime, cert(30));
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a certificate outside the window paged someone');
+
+    monitor.apply(runtime, cert(3));
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    const warning = hook.requests[0].body;
+    assert.equal(warning.event, 'cert');
+    assert.equal(warning.id, 'web-01');
+    assert.equal(warning.status, 'degraded');
+    assert.equal(warning.message, 'web-01 TLS certificate expires in 3 days');
+    assert.match(monitor.alerts.messageFor(warning).subject, /web-01 TLS certificate expires soon/);
+    assert.equal(runtime.certAlerted, true);
+
+    monitor.apply(runtime, cert(2));
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'the same warning went out on another check');
+
+    // A failed check has no certificate to read; it is an outage, not a renewal.
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'a failed check was read as a renewal');
+    monitor.apply(runtime, cert(2));
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'the unchanged certificate paged again after the outage');
+
+    monitor.apply(runtime, cert(60));
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    const renewed = hook.requests[1].body;
+    assert.equal(renewed.event, 'renewed');
+    assert.equal(renewed.status, 'online');
+    assert.equal(renewed.message, 'web-01 TLS certificate renewed — expires in 60 days');
+    assert.match(monitor.alerts.messageFor(renewed).subject, /web-01 TLS certificate renewed/);
+    assert.equal(runtime.certAlerted, false);
+  });
+
+  // A host muted when its certificate enters the window has not been told. The warning waits for
+  // the next check instead of being marked as reported and lost for the life of the certificate.
+  test('does not lose a certificate warning to a mute', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'web-01',
+            name: 'web-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'http', url: 'https://127.0.0.1/' },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('web-01');
+    const cert = (days) => ({ ok: true, latency: 5, error: null, metrics: { tlsDaysLeft: days } });
+
+    monitor.muteNode('web-01', 30);
+    monitor.apply(runtime, cert(3));
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a muted host paged');
+    assert.equal(runtime.certAlerted, false);
+
+    monitor.muteNode('web-01', 0);
+    monitor.apply(runtime, cert(3));
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'cert');
+  });
+
+  // A restart must not turn one certificate warning into a page per start, while a renewal after
+  // the restart still has an answer to give.
+  test('remembers a reported certificate warning across a restart', async () => {
+    const hook = await webhook();
+    const config = {
+      mode: 'live',
+      pollMs: 5000,
+      nodes: [
+        {
+          id: 'web-01',
+          name: 'web-01',
+          kind: 'server',
+          tier: 3,
+          check: { type: 'http', url: 'https://127.0.0.1/' },
+        },
+      ],
+      alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+    };
+    const cert = (days) => ({ ok: true, latency: 5, error: null, metrics: { tlsDaysLeft: days } });
+
+    const first = new Monitor(config, null, {});
+    first.apply(first.runtimes.get('web-01'), cert(3));
+    first.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+
+    let saved = null;
+    first.journal = {
+      save: (data) => {
+        saved = data;
+      },
+      flush: () => {},
+    };
+    first.persist();
+    assert.equal(saved.nodes['web-01'].certAlerted, true);
+
+    const second = new Monitor(config, null, {});
+    second.restore(saved);
+    const runtime = second.runtimes.get('web-01');
+    assert.equal(runtime.certAlerted, true);
+    second.apply(runtime, cert(3));
+    second.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1, 'a restart paged again for the same certificate');
+
+    second.apply(runtime, cert(60));
+    second.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    assert.equal(hook.requests[1].body.event, 'renewed');
+  });
+
   // A boot that never gets a check done is the same failure on a different clock, and the
   // baseline has to be the start rather than a completion that never happened.
   test('alerts on itself when no check has completed since it started', async () => {
@@ -377,6 +534,101 @@ describe('alerts', () => {
     await waitFor(() => hook.requests.length === 2);
     assert.equal(hook.requests[1].body.event, 'up');
     assert.equal(hook.requests[1].body.status, 'online');
+  });
+
+  test('reminds once per repeat period while a host stays down', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'nas-01',
+            name: 'nas-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0, repeatMs: 60000 },
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('nas-01');
+    const fail = { ok: false, latency: null, error: 'no reply' };
+    monitor.apply(runtime, fail);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.repeat, undefined);
+
+    // A failed check still inside the repeat period sends nothing.
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 1);
+
+    // Move the last page back one period: the next failed check is worth a reminder.
+    runtime.downAlertedAt = Date.now() - 61000;
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 2);
+    assert.equal(hook.requests[1].body.event, 'down');
+    assert.equal(hook.requests[1].body.repeat, true);
+    assert.match(monitor.alerts.messageFor(hook.requests[1].body).subject, /is still down/);
+    await sleep(50);
+    assert.equal(hook.requests.length, 2, 'a reminder is not sent on every check once it is due');
+  });
+
+  test('drops pages inside a maintenance window and pages once it ends', async () => {
+    const hook = await webhook();
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'nas-01',
+            name: 'nas-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+        maintenance: [
+          {
+            id: 'mw-now',
+            start: new Date(Date.now() - 60000).toISOString(),
+            end: new Date(Date.now() + 3600000).toISOString(),
+            nodes: ['nas-01'],
+            note: 'Firmware',
+          },
+        ],
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('nas-01');
+    const fail = { ok: false, latency: null, error: 'no reply' };
+    monitor.apply(runtime, fail);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a page went out during maintenance');
+    assert.equal(runtime.downAlerted, false);
+    assert.equal(monitor.snapshot().maintenance[0].active, true);
+
+    // A window for another host does not cover this one, so the next failed check pages.
+    monitor.setMaintenance([
+      { id: 'mw-other', start: Date.now() - 60000, end: Date.now() + 3600000, nodes: ['other'] },
+    ]);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'down');
   });
 
   test('takes downAfter from the file, so a jumpy link can be told to wait longer', async () => {
@@ -892,6 +1144,36 @@ describe('alerts', () => {
     assert.equal(hook.requests.length, 1, 'a restart does not turn one outage into two pages');
   });
 
+  test('sends to every webhook and queues only the target that failed', async () => {
+    const good = await webhook();
+    const bad = await webhook(() => 500);
+    const alerts = new Alerts(
+      {
+        quietMs: 0,
+        webhooks: [
+          { id: 'good', name: 'Good', url: good.url },
+          { id: 'bad', name: 'Bad', url: bad.url },
+        ],
+      },
+      true,
+    );
+    assert.equal(alerts.status.webhooks.length, 2);
+
+    alerts.notify(alert('down', 'nas-01'));
+    await waitFor(() => good.requests.length === 1 && bad.requests.length === 3);
+    await waitFor(() => alerts.pumping === false && alerts.status.queued === 1);
+
+    assert.deepEqual(alerts.state.outbox[0].channels, { webhooks: ['bad'], email: false });
+    assert.match(alerts.status.webhooks.find((target) => target.id === 'bad').lastError, /HTTP 500/);
+    assert.equal(alerts.status.webhooks.find((target) => target.id === 'good').lastError, null);
+    assert.match(alerts.status.lastError, /^Bad: HTTP 500$/, 'the notice names the failing target');
+    assert.equal(good.requests[0].body.event, 'down');
+
+    // Stop the queued retry from outliving the test.
+    alerts.outbox = [];
+    if (alerts.pumpTimer) clearTimeout(alerts.pumpTimer);
+  });
+
   test('queues only the channel that failed', async () => {
     const hook = await webhook(() => 500);
     const relay = await mailbox();
@@ -901,7 +1183,7 @@ describe('alerts', () => {
     await waitFor(() => relay.received.length === 1 && alerts.status.queued === 1);
     await waitFor(() => alerts.pumping === false);
 
-    assert.deepEqual(alerts.state.outbox[0].channels, { webhook: true, email: false });
+    assert.deepEqual(alerts.state.outbox[0].channels, { webhooks: ['default'], email: false });
     assert.equal(relay.received.length, 1, 'the mail that got through is not sent again');
   });
 

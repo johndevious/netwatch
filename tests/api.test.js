@@ -60,7 +60,8 @@ async function waitForReady(base, log) {
   while (Date.now() < deadline) {
     try {
       const res = await fetch(`${base}/api/state`);
-      if (res.ok) return;
+      // A token-guarded server answers 401 until a token is given: it is up either way.
+      if (res.ok || res.status === 401) return;
     } catch {
       // not listening yet
     }
@@ -531,26 +532,250 @@ describe('node API', () => {
     refused(await api(server, 'GET', '/api/history?host=ghost'), 404, 'No host matches ghost');
   });
 
-  test('a token makes every change need the header, and reads stay open', async () => {
+  test('a token locks reads and changes, and a bearer sets a read cookie', async () => {
     const guarded = await startServer(baseNodes(), { NETWATCH_TOKEN: 'swordfish' });
     const message = 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>';
     try {
-      const state = await api(guarded, 'GET', '/api/state');
+      // Reads are locked too: state, history, metrics and the event stream all refuse a caller
+      // with no proof, while the dashboard files stay open so the token prompt can load.
+      refused(await api(guarded, 'GET', '/api/state'), 401, message);
+      refused(await api(guarded, 'GET', '/api/history'), 401, message);
+      assert.equal((await fetch(`${guarded.base}/`)).status, 200, 'the page itself still loads');
+      const health = await fetch(`${guarded.base}/healthz`);
+      assert.equal(health.status, 200, 'the liveness probe needs no token');
+      assert.equal((await health.json()).version, require('../package.json').version);
+
+      const raw = await fetch(`${guarded.base}/api/state`, {
+        headers: { authorization: 'Bearer swordfish' },
+      });
+      assert.equal(raw.status, 200);
+      const cookie = raw.headers.get('set-cookie') || '';
+      assert.match(cookie, /^netwatch_auth=[0-9a-f]{64};/);
+      assert.match(cookie, /HttpOnly/);
+      assert.match(cookie, /SameSite=Strict/);
+      assert.doesNotMatch(cookie, /swordfish/, 'the cookie is derived from the token, not the token');
+      const jar = cookie.split(';')[0];
+      const state = await api(guarded, 'GET', '/api/state', undefined, { cookie: jar });
       assert.equal(state.status, 200);
       assert.equal(state.body.requiresToken, true);
 
+      assert.equal((await fetch(`${guarded.base}/metrics`)).status, 401);
+      const metrics = await fetch(`${guarded.base}/metrics`, {
+        headers: { authorization: 'Bearer swordfish' },
+      });
+      assert.equal(metrics.status, 200);
+      assert.match(await metrics.text(), /netwatch_up/);
+
+      const noStream = await fetch(`${guarded.base}/api/stream`);
+      assert.equal(noStream.status, 401);
+      await noStream.text();
+      const stream = await fetch(`${guarded.base}/api/stream`, { headers: { cookie: jar } });
+      assert.equal(stream.status, 200, 'the cookie is what lets EventSource connect');
+      assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+      await stream.body.cancel();
+
+      // Changes need the header even when the cookie is present, so a page elsewhere cannot ride
+      // the session the browser already has.
       refused(await api(guarded, 'POST', '/api/mute', { minutes: 5 }), 401, message);
       refused(
         await api(guarded, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer wrong' }),
         401,
         message,
       );
+      refused(await api(guarded, 'POST', '/api/mute', { minutes: 5 }, { cookie: jar }), 401, message);
 
       const ok = await api(guarded, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer swordfish' });
       assert.ok(ok.status < 300, ok.text);
     } finally {
       await guarded.stop();
     }
+  });
+
+  test('validates and stores the repeat interval', async () => {
+    refused(
+      await api(server, 'POST', '/api/alerts', { repeatMs: 1000 }),
+      400,
+      'Repeat period must be 0, or between 60000 and 604800000 ms',
+    );
+    const saved = await api(server, 'POST', '/api/alerts', { repeatMs: 300000 });
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.body.alerts.repeatMs, 300000);
+    assert.equal(server.readConfig().alerts.repeatMs, 300000);
+    const off = await api(server, 'POST', '/api/alerts', { repeatMs: 0 });
+    assert.equal(off.status, 200, off.text);
+    assert.equal(server.readConfig().alerts.repeatMs, 0);
+  });
+
+  test('adds and removes a second webhook without handing URLs back', async () => {
+    const first = 'http://127.0.0.1:9/one-secret';
+    const second = 'http://127.0.0.1:9/two-secret';
+    const legacy = await api(server, 'POST', '/api/alerts', { webhook: first });
+    assert.equal(legacy.status, 200, legacy.text);
+    const added = await api(server, 'POST', '/api/webhooks', { name: 'Backup chat', url: second });
+    assert.equal(added.status, 201, added.text);
+    assert.equal(added.body.alerts.webhooks.length, 2);
+    assert.deepEqual(added.body.alerts.webhooks.map((entry) => entry.name).sort(), ['Backup chat', 'Webhook']);
+    assert.equal(JSON.stringify(added.body).includes('two-secret'), false, 'URLs never come back');
+    const saved = server.readConfig();
+    assert.equal(saved.alerts.webhook, first);
+    assert.equal(saved.alerts.webhooks.length, 1);
+    assert.equal(saved.alerts.webhooks[0].name, 'Backup chat');
+    assert.equal(saved.alerts.webhooks[0].url, second);
+
+    refused(
+      await api(server, 'POST', '/api/webhooks', { name: 'Bad', url: 'ftp://127.0.0.1/x' }),
+      400,
+      'Webhook URL must be an http or https URL',
+    );
+    refused(
+      await api(server, 'POST', '/api/webhooks', { name: 'Backup chat', url: 'http://127.0.0.1:9/three' }),
+      400,
+      'A webhook named "Backup chat" is already set',
+    );
+
+    const id = added.body.alerts.webhooks.find((entry) => entry.name === 'Backup chat').id;
+    const removed = await api(server, 'DELETE', `/api/webhooks/${id}`);
+    assert.equal(removed.status, 200, removed.text);
+    assert.equal(removed.body.alerts.webhooks.length, 1);
+    assert.equal(server.readConfig().alerts.webhooks, undefined);
+    refused(await api(server, 'DELETE', `/api/webhooks/${id}`), 404, 'No webhook has that id');
+
+    // Turn off clears the legacy field and the list together.
+    await api(server, 'POST', '/api/webhooks', { name: 'Backup chat', url: second });
+    const off = await api(server, 'POST', '/api/alerts', { webhooksOff: true });
+    assert.equal(off.status, 200, off.text);
+    assert.equal(off.body.alerts.configured, false);
+    assert.equal(server.readConfig().alerts.webhooks, undefined);
+    assert.equal(server.readConfig().alerts.webhook || '', '');
+  });
+
+  test('schedules, lists and cancels maintenance windows', async () => {
+    const now = Date.now();
+    const start = new Date(now + 60000).toISOString();
+    const end = new Date(now + 3600000).toISOString();
+    const added = await api(server, 'POST', '/api/maintenance', {
+      start,
+      end,
+      nodes: ['nas-01'],
+      note: 'Firmware',
+    });
+    assert.equal(added.status, 201, added.text);
+    assert.equal(added.body.maintenance.length, 1);
+    const window = added.body.maintenance[0];
+    assert.equal(window.note, 'Firmware');
+    assert.deepEqual(window.nodes, ['nas-01']);
+    assert.equal(window.active, false);
+    assert.equal(server.readConfig().maintenance[0].start, start);
+
+    refused(
+      await api(server, 'POST', '/api/maintenance', { start: end, end: start }),
+      400,
+      'The end must be after the start',
+    );
+    refused(
+      await api(server, 'POST', '/api/maintenance', { start, end, nodes: ['ghost'] }),
+      400,
+      'Unknown node "ghost"',
+    );
+    refused(
+      await api(server, 'POST', '/api/maintenance', { start: 'soon', end }),
+      400,
+      'Start and end must be dates and times',
+    );
+
+    // An already-active window is allowed, and the snapshot marks it.
+    const active = await api(server, 'POST', '/api/maintenance', {
+      start: new Date(now - 60000).toISOString(),
+      end,
+      note: 'Now',
+    });
+    assert.equal(active.status, 201, active.text);
+    const live = active.body.maintenance.find((entry) => entry.note === 'Now');
+    assert.equal(live.active, true);
+    assert.equal(live.nodes, null, 'no nodes means every host');
+
+    const removed = await api(server, 'DELETE', `/api/maintenance/${window.id}`);
+    assert.equal(removed.status, 200, removed.text);
+    assert.equal(removed.body.maintenance.some((entry) => entry.id === window.id), false);
+    refused(
+      await api(server, 'DELETE', `/api/maintenance/${window.id}`),
+      404,
+      'No maintenance window has that id',
+    );
+  });
+
+  test('downloads the config without webhook URLs and imports a checked file', async () => {
+    await api(server, 'POST', '/api/alerts', {
+      webhook: 'http://127.0.0.1:9/hook-secret',
+      quietMs: 5000,
+      repeatMs: 300000,
+    });
+    await api(server, 'POST', '/api/webhooks', {
+      name: 'Chat',
+      url: 'http://127.0.0.1:9/chat-secret',
+    });
+
+    const res = await fetch(`${server.base}/api/config/download`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition') || '', /attachment; filename="network.json"/);
+    const text = await res.text();
+    assert.equal(text.includes('hook-secret'), false, 'webhook URLs stay out of a downloaded copy');
+    assert.equal(text.includes('chat-secret'), false);
+    assert.equal(JSON.parse(text).alerts.quietMs, 5000);
+    assert.equal(JSON.parse(text).alerts.repeatMs, 300000);
+
+    // A file that fails the checks replaces nothing.
+    const before = server.readConfigText();
+    const bad = await api(server, 'POST', '/api/config/import', { config: { nodes: [{ id: 'x' }] } });
+    assert.equal(bad.status, 422, bad.text);
+    assert.ok(Array.isArray(bad.body.problems) && bad.body.problems.length);
+    assert.equal(server.readConfigText(), before);
+
+    // A valid file is adopted live and the file it replaced is kept in the history.
+    const next = {
+      title: 'Imported',
+      mode: 'demo',
+      nodes: [
+        { id: 'wan', name: 'wan', kind: 'cloud' },
+        { id: 'nas-01', name: 'nas-01', kind: 'server', parent: 'wan', check: { type: 'ping', host: '127.0.0.1' } },
+      ],
+    };
+    const imported = await api(server, 'POST', '/api/config/import', { config: next });
+    assert.equal(imported.status, 200, imported.text);
+    assert.equal(imported.body.state.title, 'Imported');
+    assert.deepEqual(imported.body.state.nodes.map((node) => node.id).sort(), ['nas-01', 'wan']);
+    assert.ok(imported.body.versions.length >= 1, 'the replaced file is kept');
+    assert.equal(server.readConfig().title, 'Imported');
+    assert.equal(server.readConfig().alerts, undefined);
+  });
+
+  test('--check refuses malformed webhook lists and maintenance windows', () => {
+    const nodes = [{ id: 'a', name: 'a', kind: 'server', tier: 3 }];
+    const badWebhooks = runCli(nodes, '--check', {
+      alerts: { webhooks: [{ id: 'default', name: 'x', url: 'ftp://x' }] },
+    });
+    assert.equal(badWebhooks.status, 1);
+    assert.match(badWebhooks.stderr, /not "default"/);
+    assert.match(badWebhooks.stderr, /http or https/);
+    const goodWebhooks = runCli(nodes, '--check', {
+      alerts: { webhooks: [{ id: 'ops', name: 'Ops', url: 'https://example.invalid/hook' }] },
+    });
+    assert.equal(goodWebhooks.status, 0, goodWebhooks.stderr);
+    assert.match(goodWebhooks.stdout, /ok, 1 node/);
+
+    const badWindow = runCli(nodes, '--check', {
+      maintenance: [
+        {
+          id: 'mw-1',
+          start: '2026-12-20T22:00:00Z',
+          end: '2026-12-20T21:00:00Z',
+          nodes: ['ghost'],
+        },
+      ],
+    });
+    assert.equal(badWindow.status, 1);
+    assert.match(badWindow.stderr, /end must be after its start/);
+    assert.match(badWindow.stderr, /names "ghost"/);
   });
 
   test('--check warns when a secret sits in a config others can read', () => {

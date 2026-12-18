@@ -93,38 +93,63 @@ if (svg.parentElement) {
   );
 }
 
-// A host can require a token for changes (NETWATCH_TOKEN); it is asked for once and kept for
-// this tab, since the page itself is public and has nowhere safe to store it.
+// A host can require a token (NETWATCH_TOKEN) for reads and changes alike; it is asked for once
+// and kept for this tab, since the page itself is public and has nowhere safe to store it. The
+// server sets an HttpOnly cookie on the first request that carries the header, which is how the
+// event stream and later page reloads prove themselves without a token in the URL.
 let token = '';
 try {
   token = sessionStorage.getItem('netwatch-token') || '';
 } catch {
-  // Storage disabled: the prompt will simply come back on the next change.
+  // Storage disabled: the prompt will simply come back on the next request that needs it.
 }
+let prompting = false;
 
-// Every change is JSON — the server refuses anything else.
-async function mutate(url, options = {}) {
-  const attempt = () =>
-    fetch(url, {
-      ...options,
-      headers: {
-        'content-type': 'application/json',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-    });
-
-  const res = await attempt();
-  if (res.status !== 401) return res;
-
-  const typed = window.prompt('This host requires a token (NETWATCH_TOKEN):');
-  if (!typed) return res;
-  token = typed.trim();
+function rememberToken(value) {
+  token = value;
   try {
     sessionStorage.setItem('netwatch-token', token);
   } catch {
     // Not persisting it is better than not sending it.
   }
-  return attempt();
+}
+
+async function askToken() {
+  if (prompting) return false;
+  prompting = true;
+  const typed = window.prompt('This host requires a token (NETWATCH_TOKEN):');
+  prompting = false;
+  if (!typed || !typed.trim()) return false;
+  rememberToken(typed.trim());
+  return true;
+}
+
+// A request that adds the token header when there is one, and asks for the token once on a 401
+// when the caller says a prompt is useful (the first load and a click, not the quiet background
+// poll that would otherwise keep asking while nobody is looking at the tab).
+async function apiFetch(url, options = {}, promptOn401 = true) {
+  const attempt = () =>
+    fetch(url, {
+      ...options,
+      headers: {
+        ...(options.headers || {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+  let res = await attempt();
+  if (res.status !== 401 || !promptOn401) return res;
+  if (!(await askToken())) return res;
+  res = await attempt();
+  return res;
+}
+
+// Every change is JSON — the server refuses anything else.
+async function mutate(url, options = {}) {
+  return apiFetch(url, {
+    ...options,
+    headers: { ...(options.headers || {}), 'content-type': 'application/json' },
+  });
 }
 
 // Copying a walk's OID is how it reaches network.json, and the dashboard is often plain HTTP on a
@@ -779,6 +804,11 @@ function renderChips(next) {
   add(`avg ${s.avgLatency != null ? `${Math.round(s.avgLatency)} ms` : '—'}`);
   if (next.mutedUntil && next.mutedUntil > next.now) {
     add(`muted · ${fmtLeft(next.mutedUntil - next.now)} left`, 'warn');
+  }
+  const activeMaint = (next.maintenance || []).filter((window) => window.active);
+  if (activeMaint.length) {
+    const soonest = Math.min(...activeMaint.map((window) => window.end));
+    add(`maintenance · ${fmtLeft(soonest - next.now)} left`, 'warn');
   }
   // Served beyond loopback without a token, so the port is readable by the whole LAN.
   if (next.openToLan) add('open to the LAN · no token', 'warn');
@@ -1751,6 +1781,11 @@ function apply(next) {
   renderInfra(next);
   renderEvents(next);
   renderNotice(next);
+  if ($('alerts-dialog').open) {
+    fillWebhooks(next.alerts || {});
+    $('alerts-state').textContent = alertsStateText(next.alerts || {});
+  }
+  if ($('maint-dialog').open) fillMaintenance(next);
 
   // The panel's size is part of the signature: the block spreads to fill its width and the drawing
   // grows into its height, so a window that was resized gets the layout that suits it on the next
@@ -1826,14 +1861,29 @@ function renderNotice(next) {
   el.className = `notice ${tone}`;
 }
 
-async function refresh(timeoutMs = STATE_FETCH_TIMEOUT_MS) {
+// The short message under the top bar, for an action that succeeded and needs no dialog.
+function flash(text, tone = 'notice') {
+  const bar = $('action-msg');
+  bar.textContent = text;
+  bar.className = tone;
+  bar.hidden = false;
+  setTimeout(() => {
+    bar.hidden = true;
+  }, 6000);
+}
+
+async function refresh(timeoutMs = STATE_FETCH_TIMEOUT_MS, promptOn401 = false) {
   try {
-    const res = await fetch('/api/state', {
-      cache: 'no-store',
-      // Every state fetch has a deadline, including the fallback poll: one that hangs must not
-      // sit on a connection the retry needs.
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const res = await apiFetch(
+      '/api/state',
+      {
+        cache: 'no-store',
+        // Every state fetch has a deadline, including the fallback poll: one that hangs must not
+        // sit on a connection the retry needs.
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      promptOn401,
+    );
     if (res.ok) {
       apply(await res.json());
       return true;
@@ -1921,8 +1971,9 @@ function openStream() {
 
 async function boot() {
   // A first fetch that never settles would keep the stream, the stale banner and the interval
-  // from ever starting, so it has the same deadline as the retry.
-  await refresh(STATE_FETCH_TIMEOUT_MS);
+  // from ever starting, so it has the same deadline as the retry. It asks for the token before
+  // the stream opens, because the stream's cookie comes from the request that just succeeded.
+  await refresh(STATE_FETCH_TIMEOUT_MS, true);
   openStream();
   renderStale();
 
@@ -1946,8 +1997,8 @@ $('stale-retry').addEventListener('click', async () => {
   const button = $('stale-retry');
   button.disabled = true;
   button.textContent = 'Retrying…';
+  await refresh(STATE_FETCH_TIMEOUT_MS, true);
   openStream();
-  await refresh(STATE_FETCH_TIMEOUT_MS);
   renderStale();
   button.disabled = false;
   button.textContent = 'Retry';
@@ -2018,14 +2069,29 @@ testButton.addEventListener('click', async () => {
       method: 'POST',
     });
     const payload = await res.json().catch(() => ({}));
-    const channelError = [payload.webhook, payload.email]
-      .filter((result) => result && !result.ok)
-      .map((result) => result.error)
+    const webhookResults = Array.isArray(payload.webhooks)
+      ? payload.webhooks
+      : payload.webhook
+        ? [payload.webhook]
+        : [];
+    const channelError = [
+      ...webhookResults
+        .filter((result) => result && !result.ok)
+        .map((result) => (result.name ? `${result.name}: ${result.error}` : result.error)),
+      payload.email && !payload.email.ok ? payload.email.error : null,
+    ]
+      .filter(Boolean)
       .join('; ');
     if (!res.ok) throw new Error(payload.error || channelError || `HTTP ${res.status}`);
     const sent = [
-      payload.webhook ? `webhook HTTP ${payload.webhook.status}` : null,
-      payload.email ? 'email sent' : null,
+      ...webhookResults
+        .filter((result) => result && result.ok)
+        .map((result) =>
+          result.name
+            ? `${result.name} HTTP ${result.status}`
+            : `webhook HTTP ${result.status}`,
+        ),
+      payload.email && payload.email.ok ? 'email sent' : null,
     ].filter(Boolean);
     testButton.textContent = 'Alert sent ✓';
     testButton.title = sent.length ? `Delivered: ${sent.join(', ')}` : 'Delivered';
@@ -2520,13 +2586,7 @@ $('add-form').addEventListener('submit', async (event) => {
     if (!res.ok) throw new Error(payload.error || (wasAdd ? 'Could not add node' : 'Could not update node'));
     apply(payload);
     closeNodeDialog();
-    const bar = $('action-msg');
-    bar.textContent = wasAdd ? (kind === 'host' ? `Monitoring ${name}` : `Added ${name}`) : `Saved ${name}`;
-    bar.className = 'notice';
-    bar.hidden = false;
-    setTimeout(() => {
-      bar.hidden = true;
-    }, 6000);
+    flash(wasAdd ? (kind === 'host' ? `Monitoring ${name}` : `Added ${name}`) : `Saved ${name}`);
   } catch (err) {
     message.className = 'form-msg err';
     message.textContent = err.message || (wasAdd ? 'Could not add node' : 'Could not update node');
@@ -2538,27 +2598,22 @@ $('add-form').addEventListener('submit', async (event) => {
 // a fresh install starts on is one click from watching real devices — and one from going back.
 async function switchMode(mode) {
   const badge = $('mode-badge');
-  const bar = $('action-msg');
   badge.disabled = true;
   try {
     const res = await mutate('/api/mode', { method: 'POST', body: JSON.stringify({ mode }) });
     const payload = await res.json();
     if (!res.ok) throw new Error(payload.error || 'Could not switch mode');
     apply(payload);
-    bar.textContent =
+    flash(
       mode === 'live'
         ? 'Live checks are on — every configured address is contacted for real.'
-        : 'Back to demo data: the checks are simulated again.';
-    bar.className = mode === 'live' ? 'notice warn' : 'notice';
+        : 'Back to demo data: the checks are simulated again.',
+      mode === 'live' ? 'notice warn' : 'notice',
+    );
   } catch (err) {
-    bar.textContent = err.message || 'Could not switch mode';
-    bar.className = 'notice bad';
+    flash(err.message || 'Could not switch mode', 'notice bad');
   } finally {
     badge.disabled = false;
-    bar.hidden = false;
-    setTimeout(() => {
-      bar.hidden = true;
-    }, 6000);
   }
 }
 
@@ -2570,23 +2625,79 @@ $('mode-badge').addEventListener('click', () => {
   switchMode(mode);
 });
 
-// The webhook can be set from here but is never read back: it can carry a token, and the state
-// this page renders is readable by anything that can reach the port.
+// Webhooks can be added and removed here, but their URLs are never read back: one can carry a
+// token, and the page should not hold it. Each target has an id, a name and the health of its
+// last delivery, so the operator can tell which of several ways out is failing.
+function alertsStateText(alerts) {
+  const email = alerts.email || {};
+  const targets = Array.isArray(alerts.webhooks) ? alerts.webhooks : [];
+  const onOff = alerts.enabled ? 'on' : 'off until the mode is live';
+  const channels = [
+    targets.length ? `${targets.length} webhook${targets.length === 1 ? '' : 's'}` : null,
+    email.configured ? 'email' : null,
+  ].filter(Boolean);
+  return channels.length
+    ? `Alerts go out by ${channels.join(' and ')}, and are ${onOff}.`
+    : 'Nothing is set, so nothing is delivered.';
+}
+
+function webhookStatusText(target) {
+  if (target.lastError) return `failing: ${target.lastError}`;
+  if (target.lastDeliveredAt) return `last delivered ${new Date(target.lastDeliveredAt).toLocaleString()}`;
+  return 'no alert delivered yet';
+}
+
+function fillWebhooks(alerts) {
+  const list = $('webhook-list');
+  const targets = Array.isArray(alerts.webhooks) ? alerts.webhooks : [];
+  const locked = Boolean(alerts.webhooksLocked);
+  list.textContent = '';
+  if (!targets.length) {
+    const empty = document.createElement('li');
+    empty.className = 'history-empty';
+    empty.textContent = locked ? 'No webhook is set.' : 'No webhooks set.';
+    list.append(empty);
+  }
+  for (const target of targets) {
+    const item = document.createElement('li');
+    const name = document.createElement('strong');
+    name.className = 'webhook-name';
+    name.textContent = target.name;
+    const detail = document.createElement('span');
+    detail.className = 'history-detail';
+    detail.textContent = webhookStatusText(target);
+    detail.title = detail.textContent;
+    item.append(name, detail);
+    if (!locked) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'mute-btn';
+      remove.textContent = 'Remove';
+      remove.addEventListener('click', () => removeWebhook(target.id, remove));
+      item.append(remove);
+    }
+    list.append(item);
+  }
+
+  $('webhook-name').disabled = locked;
+  $('webhook-url').disabled = locked;
+  $('webhook-add').disabled = locked;
+  $('webhook-hint').textContent = locked
+    ? 'NETWATCH_WEBHOOK is set for this process: it is the one webhook in use, and it is changed where it is set.'
+    : 'Write-only: a URL can carry a token, so it is never sent back. Each alert goes to every webhook listed here; up to 5 can be set.';
+  $('alerts-off').hidden = !targets.length || locked;
+}
+
 function openAlerts() {
   const alerts = (state && state.alerts) || {};
   const email = alerts.email || {};
-  const onOff = alerts.enabled ? 'on' : 'off until the mode is live';
-  const channels = [alerts.configured ? 'a webhook' : null, email.configured ? 'email' : null].filter(Boolean);
 
-  $('webhook-input').value = '';
-  $('webhook-input').placeholder = alerts.configured
-    ? 'a webhook is set — blank keeps it'
-    : 'https://ntfy.sh/netwatch';
+  $('webhook-name').value = '';
+  $('webhook-url').value = '';
   $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
-  $('alerts-off').hidden = !alerts.configured;
-  $('alerts-state').textContent = channels.length
-    ? `Alerts go out by ${channels.join(' and ')}, and are ${onOff}.`
-    : 'Nothing is set, so nothing is delivered.';
+  $('repeat-ms').value = alerts.repeatMs != null ? alerts.repeatMs : 0;
+  fillWebhooks(alerts);
+  $('alerts-state').textContent = alertsStateText(alerts);
 
   // The block is editable here; the password is not, and never leaves the environment.
   $('email-host').value = email.host || '';
@@ -2605,6 +2716,50 @@ function openAlerts() {
   $('alerts-dialog').showModal();
 }
 
+async function addWebhook() {
+  const message = $('alerts-msg');
+  const name = $('webhook-name').value.trim();
+  const url = $('webhook-url').value.trim();
+  if (!url) {
+    message.className = 'form-msg err';
+    message.textContent = 'A webhook needs a URL.';
+    $('webhook-url').focus();
+    return;
+  }
+  message.className = 'form-msg';
+  message.textContent = 'Adding…';
+  try {
+    const res = await mutate('/api/webhooks', { method: 'POST', body: JSON.stringify({ name, url }) });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+    apply(payload);
+    $('webhook-name').value = '';
+    $('webhook-url').value = '';
+    message.className = 'form-msg';
+    message.textContent = 'Webhook added.';
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not add that webhook';
+  }
+}
+
+async function removeWebhook(id, button) {
+  const message = $('alerts-msg');
+  button.disabled = true;
+  try {
+    const res = await mutate(`/api/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+    apply(payload);
+    message.className = 'form-msg';
+    message.textContent = 'Webhook removed.';
+  } catch (err) {
+    button.disabled = false;
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not remove that webhook';
+  }
+}
+
 async function saveAlerts(body, note) {
   const message = $('alerts-msg');
   message.className = 'form-msg';
@@ -2615,13 +2770,7 @@ async function saveAlerts(body, note) {
     if (!res.ok) throw new Error(payload.error || 'Could not save alerts');
     apply(payload);
     $('alerts-dialog').close();
-    const bar = $('action-msg');
-    bar.textContent = note;
-    bar.className = 'notice';
-    bar.hidden = false;
-    setTimeout(() => {
-      bar.hidden = true;
-    }, 6000);
+    flash(note);
   } catch (err) {
     message.className = 'form-msg err';
     message.textContent = err.message || 'Could not save alerts';
@@ -2630,6 +2779,7 @@ async function saveAlerts(body, note) {
 
 $('alert-settings').addEventListener('click', openAlerts);
 $('alerts-cancel').addEventListener('click', () => $('alerts-dialog').close());
+$('webhook-add').addEventListener('click', addWebhook);
 
 // The email inputs as the server expects them, or null when the section is empty. The fields open
 // filled in from the running config, so an empty one is a deliberate removal, not a stray save.
@@ -2656,21 +2806,24 @@ function emailFields() {
 
 $('alerts-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  const typed = $('webhook-input').value.trim();
-  const raw = $('quiet-ms').value.trim();
-  const quietMs = raw === '' ? undefined : Number(raw);
+  const rawQuiet = $('quiet-ms').value.trim();
+  const rawRepeat = $('repeat-ms').value.trim();
+  const quietMs = rawQuiet === '' ? undefined : Number(rawQuiet);
+  const repeatMs = rawRepeat === '' ? 0 : Number(rawRepeat);
   const email = emailFields();
   saveAlerts(
     {
-      ...(typed ? { webhook: typed } : {}),
       ...(quietMs === undefined ? {} : { quietMs }),
+      repeatMs,
       email,
     },
-    typed ? 'Webhook saved.' : email ? 'Alert settings saved.' : 'Email alerts removed.',
+    'Alert settings saved.',
   );
 });
 
-$('alerts-off').addEventListener('click', () => saveAlerts({ webhook: '' }, 'Alerts turned off.'));
+$('alerts-off').addEventListener('click', () =>
+  saveAlerts({ webhooksOff: true }, 'All webhooks turned off.'),
+);
 $('email-off').addEventListener('click', () => saveAlerts({ email: null }, 'Email alerts removed.'));
 
 // Every save keeps the file it replaced, so the way back is a list rather than a shell. The
@@ -2694,7 +2847,7 @@ async function fillHistory() {
   const message = $('history-msg');
   let versions = [];
   try {
-    const res = await fetch('/api/config/history');
+    const res = await apiFetch('/api/config/history');
     const payload = await res.json();
     if (!res.ok) throw new Error(payload.error || 'Could not read the history');
     versions = payload.versions || [];
@@ -2756,13 +2909,7 @@ async function restoreVersion(version, button) {
     }
     if (payload.state) apply(payload.state);
     $('history-dialog').close();
-    const bar = $('action-msg');
-    bar.textContent = `Restored network.json from ${historyTime(version.savedAt)}.`;
-    bar.className = 'notice';
-    bar.hidden = false;
-    setTimeout(() => {
-      bar.hidden = true;
-    }, 6000);
+    flash(`Restored network.json from ${historyTime(version.savedAt)}.`);
     await refresh();
   } catch (err) {
     message.className = 'form-msg err';
@@ -2771,6 +2918,233 @@ async function restoreVersion(version, button) {
   }
 }
 
+// The config as a file: a download to keep a copy, and an upload that replaces the whole file
+// after the same checks a reload runs. The download leaves webhook URLs out, because they can
+// carry tokens and the file is made to be copied around.
+$('config-download').addEventListener('click', async () => {
+  const message = $('history-msg');
+  message.className = 'form-msg';
+  message.textContent = 'Preparing…';
+  try {
+    const res = await apiFetch('/api/config/download');
+    if (!res.ok) throw new Error(`the server answered ${res.status}`);
+    const text = await res.text();
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'network.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    message.className = 'form-msg';
+    message.textContent = 'Downloaded network.json (webhook URLs left out).';
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not download the config';
+  }
+});
+
+$('config-upload').addEventListener('click', () => $('config-file').click());
+$('config-file').addEventListener('change', async () => {
+  const input = $('config-file');
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file) return;
+  const message = $('history-msg');
+  let parsed;
+  try {
+    parsed = JSON.parse(await file.text());
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = `That file is not JSON — ${err.message}`;
+    return;
+  }
+  if (!window.confirm(`Replace network.json with ${file.name}? The current file is kept in History.`)) {
+    return;
+  }
+  message.className = 'form-msg';
+  message.textContent = 'Importing…';
+  try {
+    const res = await mutate('/api/config/import', {
+      method: 'POST',
+      body: JSON.stringify({ config: parsed }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const reason = payload.error || (payload.problems || []).join('; ') || `the server answered ${res.status}`;
+      throw new Error(reason);
+    }
+    if (payload.state) apply(payload.state);
+    $('history-dialog').close();
+    flash(`Imported ${file.name}.`);
+    await refresh();
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not import that config';
+  }
+});
+
 $('config-history').addEventListener('click', openHistory);
+
+// Planned maintenance windows: listed from the snapshot, added with a start and end time and
+// cancelled by id. While one covers every host a page is about, that page is dropped just as a
+// muted one is, and the checks and event log carry on.
+function maintenanceTime(ms) {
+  return new Date(ms).toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+function localInputValue(ms) {
+  const at = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
+function maintenanceTargetText(entry, nodes) {
+  if (!entry.nodes || !entry.nodes.length) return 'All hosts';
+  return entry.nodes
+    .map((id) => {
+      const node = nodes.find((entry) => entry.id === id);
+      return node ? node.name : id;
+    })
+    .join(', ');
+}
+
+function fillMaintenance(next) {
+  const list = $('maint-list');
+  const windows = (next && next.maintenance) || [];
+  const nodes = (next && next.nodes) || [];
+  list.textContent = '';
+  if (!windows.length) {
+    const empty = document.createElement('li');
+    empty.className = 'history-empty';
+    empty.textContent = 'No maintenance windows scheduled.';
+    list.append(empty);
+    return;
+  }
+  for (const entry of windows) {
+    const item = document.createElement('li');
+    const when = document.createElement('time');
+    when.dateTime = new Date(entry.start).toISOString();
+    when.textContent = `${maintenanceTime(entry.start)} → ${maintenanceTime(entry.end)}`;
+    const detail = document.createElement('span');
+    detail.className = 'history-detail';
+    const bits = [entry.active ? 'Active' : 'Upcoming', maintenanceTargetText(entry, nodes)];
+    if (entry.note) bits.push(entry.note);
+    detail.textContent = bits.join(' · ');
+    detail.title = detail.textContent;
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'mute-btn';
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', () => deleteMaintenance(entry.id, cancel));
+    item.append(when, detail, cancel);
+    list.append(item);
+  }
+}
+
+function openMaintenance() {
+  const next = state || {};
+  const targets = $('maint-targets');
+  targets.textContent = '';
+  for (const node of (next.nodes || []).filter((entry) => entry.monitored)) {
+    const label = document.createElement('label');
+    label.className = 'maint-target-option';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.value = node.id;
+    const name = document.createElement('span');
+    name.textContent = node.name;
+    label.append(box, name);
+    targets.append(label);
+  }
+  $('maint-all').checked = true;
+  const start = Math.ceil(Date.now() / 300000) * 300000;
+  $('maint-start').value = localInputValue(start);
+  $('maint-end').value = localInputValue(start + 3600000);
+  $('maint-note').value = '';
+  const message = $('maint-msg');
+  message.className = 'form-msg';
+  message.textContent = '';
+  fillMaintenance(next);
+  $('maint-dialog').showModal();
+}
+
+async function deleteMaintenance(id, button) {
+  const message = $('maint-msg');
+  button.disabled = true;
+  try {
+    const res = await mutate(`/api/maintenance/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+    apply(payload);
+    message.className = 'form-msg';
+    message.textContent = 'Maintenance window cancelled.';
+  } catch (err) {
+    button.disabled = false;
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not cancel that window';
+  }
+}
+
+$('maint-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const message = $('maint-msg');
+  const startValue = $('maint-start').value;
+  const endValue = $('maint-end').value;
+  const start = new Date(startValue);
+  const end = new Date(endValue);
+  if (!startValue || !endValue || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    message.className = 'form-msg err';
+    message.textContent = 'Pick a start and an end time.';
+    return;
+  }
+  const allHosts = $('maint-all').checked;
+  const targetIds = [...$('maint-targets').querySelectorAll('input:checked')].map((box) => box.value);
+  if (!allHosts && !targetIds.length) {
+    message.className = 'form-msg err';
+    message.textContent = 'Pick one or more hosts, or All hosts.';
+    return;
+  }
+  const note = $('maint-note').value.trim();
+  const body = {
+    start: start.toISOString(),
+    end: end.toISOString(),
+    ...(allHosts ? {} : { nodes: targetIds }),
+    ...(note ? { note } : {}),
+  };
+  message.className = 'form-msg';
+  message.textContent = 'Scheduling…';
+  try {
+    const res = await mutate('/api/maintenance', { method: 'POST', body: JSON.stringify(body) });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+    apply(payload);
+    $('maint-note').value = '';
+    message.className = 'form-msg';
+    message.textContent = 'Maintenance window scheduled.';
+  } catch (err) {
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not schedule that window';
+  }
+});
+
+// All hosts and the host list are two ways to pick the same thing: checking a host drops All hosts,
+// and checking All hosts clears the hosts. One listener on the list covers every box it builds.
+$('maint-targets').addEventListener('change', (event) => {
+  if (event.target.checked) $('maint-all').checked = false;
+});
+$('maint-all').addEventListener('change', () => {
+  if (!$('maint-all').checked) return;
+  for (const box of $('maint-targets').querySelectorAll('input')) box.checked = false;
+});
+$('maintenance').addEventListener('click', openMaintenance);
+$('maint-close').addEventListener('click', () => $('maint-dialog').close());
 
 boot();
