@@ -1477,7 +1477,8 @@ dialog.confirm::backdrop {
 }
 
 .alert-webhooks .row > label,
-.alert-mail .row > label {
+.alert-mail .row > label,
+.maint-dialog .row > label {
   flex: 1;
   min-width: 0;
 }

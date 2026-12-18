@@ -3016,6 +3016,12 @@ function maintenanceTargetText(entry, nodes) {
     .join(', ');
 }
 
+function maintenanceRepeatText(entry) {
+  if (entry.repeat === 'daily') return 'Every day';
+  if (entry.repeat === 'weekly') return 'Every week';
+  return '';
+}
+
 function fillMaintenance(next) {
   const list = $('maint-list');
   const windows = (next && next.maintenance) || [];
@@ -3036,6 +3042,8 @@ function fillMaintenance(next) {
     const detail = document.createElement('span');
     detail.className = 'history-detail';
     const bits = [entry.active ? 'Active' : 'Upcoming', maintenanceTargetText(entry, nodes)];
+    const repeat = maintenanceRepeatText(entry);
+    if (repeat) bits.push(entry.until ? `${repeat} until ${maintenanceTime(entry.until)}` : repeat);
     if (entry.note) bits.push(entry.note);
     detail.textContent = bits.join(' · ');
     detail.title = detail.textContent;
@@ -3068,6 +3076,9 @@ function openMaintenance() {
   const start = Math.ceil(Date.now() / 300000) * 300000;
   $('maint-start').value = localInputValue(start);
   $('maint-end').value = localInputValue(start + 3600000);
+  $('maint-repeat').value = '';
+  $('maint-until').value = '';
+  $('maint-until-field').hidden = true;
   $('maint-note').value = '';
   const message = $('maint-msg');
   message.className = 'form-msg';
@@ -3112,10 +3123,15 @@ $('maint-form').addEventListener('submit', async (event) => {
     message.textContent = 'Pick one or more hosts, or All hosts.';
     return;
   }
+  const repeat = $('maint-repeat').value;
+  const untilValue = repeat ? $('maint-until').value : '';
+  const until = untilValue ? new Date(untilValue) : null;
   const note = $('maint-note').value.trim();
   const body = {
     start: start.toISOString(),
     end: end.toISOString(),
+    ...(repeat ? { repeat } : {}),
+    ...(repeat && until ? { until: until.toISOString() } : {}),
     ...(allHosts ? {} : { nodes: targetIds }),
     ...(note ? { note } : {}),
   };
@@ -3143,6 +3159,11 @@ $('maint-targets').addEventListener('change', (event) => {
 $('maint-all').addEventListener('change', () => {
   if (!$('maint-all').checked) return;
   for (const box of $('maint-targets').querySelectorAll('input')) box.checked = false;
+});
+$('maint-repeat').addEventListener('change', () => {
+  const repeat = $('maint-repeat').value;
+  $('maint-until-field').hidden = !repeat;
+  if (!repeat) $('maint-until').value = '';
 });
 $('maintenance').addEventListener('click', openMaintenance);
 $('maint-close').addEventListener('click', () => $('maint-dialog').close());

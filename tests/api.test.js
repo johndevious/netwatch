@@ -704,6 +704,85 @@ describe('node API', () => {
     );
   });
 
+  test('schedules and lists a repeating maintenance window', async () => {
+    const now = Date.now();
+    const start = new Date(now + 60000).toISOString();
+    const end = new Date(now + 2 * 3600000).toISOString();
+    const until = new Date(now + 20 * 86400000).toISOString();
+    const added = await api(server, 'POST', '/api/maintenance', {
+      start,
+      end,
+      repeat: 'weekly',
+      until,
+      note: 'Patch night',
+    });
+    assert.equal(added.status, 201, added.text);
+    const window = added.body.maintenance.find((entry) => entry.note === 'Patch night');
+    assert.equal(window.repeat, 'weekly');
+    assert.equal(window.until, Date.parse(until));
+    assert.equal(window.active, false);
+    assert.equal(window.start, Date.parse(start));
+    assert.equal(server.readConfig().maintenance[0].repeat, 'weekly');
+    assert.equal(server.readConfig().maintenance[0].until, until);
+
+    refused(
+      await api(server, 'POST', '/api/maintenance', { start, end, repeat: 'monthly' }),
+      400,
+      'Repeat must be daily or weekly',
+    );
+    refused(
+      await api(server, 'POST', '/api/maintenance', {
+        start,
+        end: new Date(Date.parse(start) + 24 * 3600000).toISOString(),
+        repeat: 'daily',
+      }),
+      400,
+      'A daily window must last less than 24 hours',
+    );
+    refused(
+      await api(server, 'POST', '/api/maintenance', { start, end, until }),
+      400,
+      'Repeat until needs a repeat',
+    );
+    refused(
+      await api(server, 'POST', '/api/maintenance', { start, end, repeat: 'daily', until: start }),
+      400,
+      'Repeat until must be after the start',
+    );
+    refused(
+      await api(server, 'POST', '/api/maintenance', {
+        start: new Date(now - 2 * 3600000).toISOString(),
+        end: new Date(now - 3600000).toISOString(),
+        repeat: 'daily',
+        until: new Date(now - 60000).toISOString(),
+      }),
+      400,
+      'Repeat until must be in the future',
+    );
+
+    // A repeating window whose first occurrence already ended still has a next one, so it is
+    // accepted and kept when the next schedule prunes the list.
+    const earlier = await api(server, 'POST', '/api/maintenance', {
+      start: new Date(now - 2 * 3600000).toISOString(),
+      end: new Date(now - 3600000).toISOString(),
+      repeat: 'daily',
+      note: 'Already ran today',
+    });
+    assert.equal(earlier.status, 201, earlier.text);
+    const repeated = earlier.body.maintenance.find((entry) => entry.note === 'Already ran today');
+    assert.equal(repeated.active, false);
+    assert.equal(repeated.start, now - 2 * 3600000 + 86400000);
+    assert.ok(
+      earlier.body.maintenance.some((entry) => entry.id === window.id),
+      'the repeating window survives pruning',
+    );
+
+    // Cancelling removes the whole series.
+    const removed = await api(server, 'DELETE', `/api/maintenance/${window.id}`);
+    assert.equal(removed.status, 200, removed.text);
+    assert.equal(removed.body.maintenance.some((entry) => entry.id === window.id), false);
+  });
+
   test('downloads the config without webhook URLs and imports a checked file', async () => {
     await api(server, 'POST', '/api/alerts', {
       webhook: 'http://127.0.0.1:9/hook-secret',
@@ -776,6 +855,39 @@ describe('node API', () => {
     assert.equal(badWindow.status, 1);
     assert.match(badWindow.stderr, /end must be after its start/);
     assert.match(badWindow.stderr, /names "ghost"/);
+
+    const badRepeat = runCli(nodes, '--check', {
+      maintenance: [
+        { id: 'mw-1', start: '2026-12-20T22:00:00Z', end: '2026-12-20T23:00:00Z', repeat: 'monthly' },
+        { id: 'mw-2', start: '2026-12-20T22:00:00Z', end: '2026-12-21T23:00:00Z', repeat: 'daily' },
+        { id: 'mw-3', start: '2026-12-20T22:00:00Z', end: '2026-12-20T23:00:00Z', until: '2026-12-30T00:00:00Z' },
+        {
+          id: 'mw-4',
+          start: '2026-12-20T22:00:00Z',
+          end: '2026-12-20T23:00:00Z',
+          repeat: 'weekly',
+          until: '2026-12-19T00:00:00Z',
+        },
+      ],
+    });
+    assert.equal(badRepeat.status, 1);
+    assert.match(badRepeat.stderr, /repeat must be "daily" or "weekly"/);
+    assert.match(badRepeat.stderr, /must last less than 24 hours/);
+    assert.match(badRepeat.stderr, /until needs a repeat/);
+    assert.match(badRepeat.stderr, /until must be after its start/);
+
+    const goodRepeat = runCli(nodes, '--check', {
+      maintenance: [
+        {
+          id: 'mw-1',
+          start: '2026-12-20T22:00:00Z',
+          end: '2026-12-20T23:00:00Z',
+          repeat: 'weekly',
+          until: '2027-01-31T00:00:00Z',
+        },
+      ],
+    });
+    assert.equal(goodRepeat.status, 0, goodRepeat.stderr);
   });
 
   test('--check warns when a secret sits in a config others can read', () => {

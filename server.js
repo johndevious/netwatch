@@ -4,7 +4,7 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Monitor } = require('./lib/monitor');
+const { Monitor, maintenanceOf, maintenanceAt, maintenancePeriod } = require('./lib/monitor');
 const { Journal } = require('./lib/journal');
 const { SseHub } = require('./lib/sse');
 const { readEmailSettings } = require('./lib/smtp');
@@ -562,6 +562,30 @@ function configProblems(raw) {
         if (!Number.isFinite(end)) problems.push(`${where}.end must be a date and time`);
         if (Number.isFinite(start) && Number.isFinite(end) && end <= start) {
           problems.push(`${where}.end must be after its start`);
+        }
+        const repeat = window.repeat == null || window.repeat === '' ? null : window.repeat;
+        const limit = repeat ? repeatLimit(repeat) : null;
+        if (repeat && !limit) {
+          problems.push(`${where}.repeat must be "daily" or "weekly"`);
+        } else if (
+          limit &&
+          Number.isFinite(start) &&
+          Number.isFinite(end) &&
+          end > start &&
+          end - start >= limit.ms
+        ) {
+          problems.push(`${where} must last less than ${limit.text}`);
+        }
+        if (window.until != null) {
+          if (repeat == null) {
+            problems.push(`${where}.until needs a repeat`);
+          } else {
+            const until = typeof window.until === 'number' ? window.until : Date.parse(window.until);
+            if (!Number.isFinite(until)) problems.push(`${where}.until must be a date and time`);
+            else if (Number.isFinite(start) && until <= start) {
+              problems.push(`${where}.until must be after its start`);
+            }
+          }
         }
         if (window.note != null && (typeof window.note !== 'string' || window.note.length > 80)) {
           problems.push(`${where}.note must be text up to 80 characters`);
@@ -1620,9 +1644,18 @@ function removeWebhookRoute(res, id) {
   return send(res, 200, monitor.snapshot());
 }
 
+// What a repeating window may not outlast: the gap to its next occurrence, in the words both the
+// checks and the schedule route use. A window as long as the gap would overlap the next one.
+function repeatLimit(repeat) {
+  const ms = maintenancePeriod(repeat);
+  if (!ms) return null;
+  return { ms, text: repeat === 'daily' ? '24 hours' : '7 days' };
+}
+
 // A scheduled window silences pages while it runs. The times are stored as ISO strings so the file
 // reads the same to a person and to the monitor, and a window that already ended is pruned when
-// the next one is written.
+// the next one is written. A repeating window repeats from its first start every day or week, and
+// until stops new occurrences from starting.
 function maintenanceWindowValue(body) {
   const start = typeof body.start === 'number' ? body.start : Date.parse(body.start);
   const end = typeof body.end === 'number' ? body.end : Date.parse(body.end);
@@ -1630,8 +1663,23 @@ function maintenanceWindowValue(body) {
     return { error: 'Start and end must be dates and times' };
   }
   if (end <= start) return { error: 'The end must be after the start' };
-  if (end <= Date.now()) return { error: 'The end must be in the future' };
   if (end - start > 30 * 86400000) return { error: 'A maintenance window can last at most 30 days' };
+
+  const repeat = body.repeat == null || body.repeat === '' ? null : body.repeat;
+  const limit = repeat ? repeatLimit(repeat) : null;
+  if (repeat && !limit) return { error: 'Repeat must be daily or weekly' };
+  if (limit && end - start >= limit.ms) {
+    return { error: `A ${repeat} window must last less than ${limit.text}` };
+  }
+  let until = null;
+  if (body.until != null && body.until !== '') {
+    if (!repeat) return { error: 'Repeat until needs a repeat' };
+    until = typeof body.until === 'number' ? body.until : Date.parse(body.until);
+    if (!Number.isFinite(until)) return { error: 'Repeat until must be a date and time' };
+    if (until <= start) return { error: 'Repeat until must be after the start' };
+    if (until <= Date.now()) return { error: 'Repeat until must be in the future' };
+  }
+  if (!repeat && end <= Date.now()) return { error: 'The end must be in the future' };
 
   let nodes;
   if (body.nodes != null && body.nodes !== '') {
@@ -1653,6 +1701,15 @@ function maintenanceWindowValue(body) {
     start: new Date(start).toISOString(),
     end: new Date(end).toISOString(),
   };
+  if (repeat) {
+    window.repeat = repeat;
+    if (until != null) window.until = new Date(until).toISOString();
+    // A window whose first occurrence already ended is fine only if the repeat has another one.
+    const [parsed] = maintenanceOf([window]);
+    if (!parsed || !maintenanceAt(parsed, Date.now())) {
+      return { error: 'The repeat ends before its next window starts' };
+    }
+  }
   if (nodes) window.nodes = nodes;
   if (note) window.note = note;
   return { window };
@@ -1665,9 +1722,9 @@ async function addMaintenanceRoute(req, res) {
   if (built.error) return send(res, 400, { error: built.error });
 
   const now = Date.now();
-  const kept = (Array.isArray(config.maintenance) ? config.maintenance : []).filter((window) => {
-    const end = typeof window.end === 'number' ? window.end : Date.parse(window.end);
-    return Number.isFinite(end) && end > now;
+  const kept = (Array.isArray(config.maintenance) ? config.maintenance : []).filter((raw) => {
+    const [window] = maintenanceOf([raw]);
+    return window ? maintenanceAt(window, now) !== null : false;
   });
   if (kept.length >= 50) return send(res, 400, { error: 'At most 50 maintenance windows can be kept' });
   const next = [...kept, built.window];
@@ -1683,7 +1740,10 @@ async function addMaintenanceRoute(req, res) {
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
   const covers = built.window.nodes ? built.window.nodes.join(', ') : 'all hosts';
-  monitor.describeChange(`Maintenance scheduled for ${covers}: ${built.window.start} to ${built.window.end}`);
+  const every = built.window.repeat
+    ? `, every ${built.window.repeat === 'daily' ? 'day' : 'week'}${built.window.until ? ` until ${built.window.until}` : ''}`
+    : '';
+  monitor.describeChange(`Maintenance scheduled for ${covers}: ${built.window.start} to ${built.window.end}${every}`);
   return send(res, 201, monitor.snapshot());
 }
 

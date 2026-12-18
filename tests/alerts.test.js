@@ -12,7 +12,7 @@ const { afterEach, describe, test } = require('node:test');
 
 const { Alerts } = require('../lib/alerts');
 const { Journal } = require('../lib/journal');
-const { Monitor } = require('../lib/monitor');
+const { Monitor, maintenanceOf, maintenanceAt, maintenanceActive } = require('../lib/monitor');
 const { smtpServer } = require('./fake-smtp');
 
 // Alerts posts through the global agent, whose keep-alive sockets would otherwise hold the
@@ -629,6 +629,100 @@ describe('alerts', () => {
     monitor.flushAlerts();
     await waitFor(() => hook.requests.length === 1);
     assert.equal(hook.requests[0].body.event, 'down');
+  });
+
+  test('repeats a maintenance window on its schedule and stops at its until', async () => {
+    const hook = await webhook();
+    const now = Date.now();
+    const DAY = 86400000;
+    const monitor = new Monitor(
+      {
+        mode: 'live',
+        pollMs: 5000,
+        nodes: [
+          {
+            id: 'nas-01',
+            name: 'nas-01',
+            kind: 'server',
+            tier: 3,
+            check: { type: 'tcp', host: '127.0.0.1', port: 9 },
+          },
+        ],
+        alerts: { webhook: hook.url, quietMs: 0, windowMs: 0 },
+        maintenance: [
+          {
+            id: 'mw-daily',
+            start: new Date(now - 60000).toISOString(),
+            end: new Date(now + 3540000).toISOString(),
+            repeat: 'daily',
+            nodes: ['nas-01'],
+            note: 'Backups',
+          },
+        ],
+      },
+      null,
+      {},
+    );
+    const runtime = monitor.runtimes.get('nas-01');
+    const fail = { ok: false, latency: null, error: 'no reply' };
+    monitor.apply(runtime, fail);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await sleep(50);
+    assert.equal(hook.requests.length, 0, 'a page went out during a repeated window');
+    const live = monitor.snapshot().maintenance[0];
+    assert.equal(live.active, true);
+    assert.equal(live.repeat, 'daily');
+
+    // An occurrence that ended an hour ago does not cover now; the next starts in 22 hours and
+    // the page owed goes out.
+    monitor.setMaintenance([
+      {
+        id: 'mw-daily',
+        start: now - DAY - 2 * 3600000,
+        end: now - DAY - 3600000,
+        repeat: 'daily',
+        nodes: ['nas-01'],
+      },
+    ]);
+    monitor.apply(runtime, fail);
+    monitor.flushAlerts();
+    await waitFor(() => hook.requests.length === 1);
+    assert.equal(hook.requests[0].body.event, 'down');
+    const next = monitor.snapshot().maintenance[0];
+    assert.equal(next.active, false);
+    assert.equal(next.start, now - 2 * 3600000 + DAY);
+
+    // An occurrence that starts before until runs to its own end; the next start does not count.
+    const rule = maintenanceOf([
+      {
+        id: 'mw-until',
+        start: '2026-12-01T02:00:00Z',
+        end: '2026-12-01T04:00:00Z',
+        repeat: 'daily',
+        until: '2026-12-03T02:30:00Z',
+      },
+    ])[0];
+    const running = Date.parse('2026-12-03T02:15:00Z');
+    assert.equal(maintenanceActive(rule, running), true);
+    assert.equal(maintenanceAt(rule, running).start, Date.parse('2026-12-03T02:00:00Z'));
+    assert.equal(maintenanceAt(rule, Date.parse('2026-12-03T04:00:00Z')), null);
+
+    // A repeat whose until has passed has no next occurrence, and a repeat that would overlap
+    // itself is not a window the monitor reads.
+    const finished = maintenanceOf([
+      {
+        id: 'mw-done',
+        start: now - 2 * DAY,
+        end: now - 2 * DAY + 3600000,
+        repeat: 'daily',
+        until: now - 12 * 3600000,
+      },
+    ])[0];
+    assert.equal(maintenanceAt(finished, now), null);
+    assert.equal(maintenanceActive(finished, now), false);
+    assert.equal(maintenanceOf([{ start: now, end: now + 3600000, repeat: 'monthly' }]).length, 0);
+    assert.equal(maintenanceOf([{ start: now, end: now + DAY, repeat: 'daily' }]).length, 0);
   });
 
   test('takes downAfter from the file, so a jumpy link can be told to wait longer', async () => {

@@ -298,6 +298,20 @@
             <input id="maint-end" type="datetime-local" required />
           </label>
         </div>
+        <div class="row">
+          <label>
+            Repeat
+            <select id="maint-repeat">
+              <option value="">Does not repeat</option>
+              <option value="daily">Every day</option>
+              <option value="weekly">Every week</option>
+            </select>
+          </label>
+          <label id="maint-until-field" hidden>
+            Repeat until (optional)
+            <input id="maint-until" type="datetime-local" />
+          </label>
+        </div>
         <div class="confirm-actions">
           <button type="button" class="ghost" id="maint-close">Close</button>
           <button type="submit" id="maint-add">Schedule</button>
