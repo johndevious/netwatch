@@ -2994,13 +2994,18 @@ function fillHostHistory(entry, now) {
   // Hourly buckets start at a UTC hour; place each on its local day and hour so the grid reads in
   // the operator's clock. A repeated local hour around a daylight-saving change adds into the same
   // cell instead of dropping one of the buckets.
+  const slowMs = Number.isFinite(entry.slowMs) ? entry.slowMs : null;
   const cells = new Map();
-  for (const [at, checks, fails] of entry.hourly || []) {
+  for (const [at, checks, fails, latency] of entry.hourly || []) {
     const date = new Date(at);
     const key = `${localDayKey(date)}|${date.getHours()}`;
-    const cell = cells.get(key) || { checks: 0, fails: 0 };
+    const cell = cells.get(key) || { checks: 0, fails: 0, latencySum: 0, latencyCount: 0 };
     cell.checks += checks;
     cell.fails += fails;
+    if (latency != null) {
+      cell.latencySum += latency;
+      cell.latencyCount += 1;
+    }
     cells.set(key, cell);
   }
 
@@ -3037,17 +3042,22 @@ function fillHostHistory(entry, now) {
     for (let h = 0; h < 24; h += 1) {
       const cell = document.createElement('span');
       const data = cells.get(`${dayKey}|${h}`);
-      let kind = 'hour-none';
+      let className = 'history-hour hour-none';
       let detail = 'no checks';
       if (data && data.checks) {
         dayChecks += data.checks;
         dayFails += data.fails;
         const uptime = (1 - data.fails / data.checks) * 100;
-        kind = data.fails === 0 ? 'hour-ok' : data.fails === data.checks ? 'hour-bad' : 'hour-warn';
+        const kind = data.fails === 0 ? 'hour-ok' : data.fails === data.checks ? 'hour-bad' : 'hour-warn';
+        const avg = data.latencyCount ? data.latencySum / data.latencyCount : null;
+        const slow = slowMs != null && avg != null && avg > slowMs;
+        className = `history-hour ${kind}${slow ? ' hour-slow' : ''}`;
         detail = `${uptime.toFixed(1)}% — ${data.checks} check${data.checks === 1 ? '' : 's'}`;
         if (data.fails) detail += `, ${data.fails} failed`;
+        if (avg != null) detail += ` — avg ${avg.toFixed(1)} ms`;
+        if (slow) detail += ` (slow, over ${slowMs} ms)`;
       }
-      cell.className = `history-hour ${kind}`;
+      cell.className = className;
       cell.title = `${label.textContent} ${String(h).padStart(2, '0')}:00 — ${detail}`;
       cell.setAttribute('aria-label', cell.title);
       strip.append(cell);

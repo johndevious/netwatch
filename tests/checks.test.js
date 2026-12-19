@@ -760,7 +760,7 @@ describe('longer history', () => {
     assert.equal(runtime.hours.has(oldHour), false, 'an hour older than 30 days is dropped');
   });
 
-  test('writes hourly buckets to the journal, reads them back and seeds an older one from its day', () => {
+  test('writes hourly buckets to the journal, reads them back and upgrades older ones', () => {
     const nowHour = Math.floor(Date.now() / HOUR_MS);
     const nodes = [
       { id: 'a', name: 'a', check: { type: 'tcp', host: '127.0.0.1', port: 1 } },
@@ -773,7 +773,7 @@ describe('longer history', () => {
     );
     monitor.record(monitor.runtimes.get('a'), nowHour * HOUR_MS + 1, { ok: true, latency: 4 });
     monitor.persist();
-    assert.deepEqual(saved.nodes.a.hours, [[nowHour, 1, 0]]);
+    assert.deepEqual(saved.nodes.a.hours, [[nowHour, 1, 0, 4, 1]]);
 
     const back = new Monitor(
       { title: 'Checks', mode: 'live', nodes },
@@ -784,8 +784,8 @@ describe('longer history', () => {
     assert.equal(back.snapshot().nodes[0].uptime30, 100, 'the month came back too');
     assert.deepEqual(
       back.hourlyHistory('a'),
-      [[nowHour * HOUR_MS, 1, 0]],
-      'the API gets the stored hourly bucket',
+      [[nowHour * HOUR_MS, 1, 0, 4]],
+      'the API gets the stored hourly bucket and its average latency',
     );
 
     // A journal from before hourly buckets holds the last day in five-minute ones.
@@ -797,6 +797,26 @@ describe('longer history', () => {
       {},
     );
     assert.equal(upgraded.snapshot().nodes[0].uptime7, 75, 'the last day became the start of the week');
+    assert.deepEqual(
+      upgraded.hourlyHistory('a'),
+      [[nowHour * HOUR_MS, 4, 1, 10]],
+      'the day that became the first hours kept its latency too',
+    );
+
+    // A journal written before hourly buckets stored latency keeps its counts and reports no
+    // average.
+    const oldHours = { version: 1, nodes: { a: { hours: [[nowHour, 4, 1]] } } };
+    const withoutLatency = new Monitor(
+      { title: 'Checks', mode: 'live', nodes },
+      { load: () => oldHours, save: () => {}, flush: () => {} },
+      {},
+    );
+    assert.equal(withoutLatency.snapshot().nodes[0].uptime7, 75, 'old hourly rows keep the week');
+    assert.deepEqual(
+      withoutLatency.hourlyHistory('a'),
+      [[nowHour * HOUR_MS, 4, 1, null]],
+      'an old hourly row has no latency to report',
+    );
   });
 });
 

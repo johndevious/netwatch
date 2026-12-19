@@ -6,8 +6,8 @@
 // frame has to arrive over the stream, the zoom pill has to resize the drawing, keep the middle of
 // the map in view at every step and keep its size across a reload, a card's click has to reach its
 // row in the list, a host added through the dialog has to be drawn and saved, a muted host has to
-// say so, a host's 30-day history dialog has to open and show its figures, worst-first sorting has
-// to reorder the list, a version from history has to come back, a page that loses the server has to
+// say so, a host's 30-day history dialog has to show its figures and slow hours, worst-first
+// sorting has to reorder the list, a version from history has to come back, a page that loses the server has to
 // admit it and come back from its own Retry, and nothing may reach the console as an error.
 //
 // It runs only when asked, because a browser is not something netwatch installs:
@@ -293,6 +293,30 @@ test(
       assert.ok(
         hostHistory.filled.every((title) => /% — \d+ checks?/.test(title)),
         `a checked hour says ${JSON.stringify(hostHistory.filled[0])}`,
+      );
+      await page.click('#host-history-dialog button[type="submit"]');
+      await page.waitForFunction(() => !document.querySelector('#host-history-dialog').open, null, {
+        timeout: 10000,
+      });
+
+      // slow-01 is always over its 5 ms slow threshold in demo mode, so its history has to mark a
+      // slow hour and name the average latency and threshold in the cell's tooltip.
+      await page.waitForFunction(
+        () => {
+          const slow = state && state.nodes.find((node) => node.id === 'slow');
+          return slow && slow.uptime30 != null;
+        },
+        null,
+        { timeout: 15000 },
+      );
+      await page.click('#hosts .host-row[data-id="slow"] .host-history');
+      await page.waitForSelector('#host-history-chart .history-hour.hour-slow', {
+        timeout: 10000,
+      });
+      assert.match(
+        await page.getAttribute('#host-history-chart .history-hour.hour-slow', 'title'),
+        /avg \d+\.\d ms \(slow, over 5 ms\)/,
+        'a slow hour does not name its latency and threshold',
       );
       await page.click('#host-history-dialog button[type="submit"]');
       await page.waitForFunction(() => !document.querySelector('#host-history-dialog').open, null, {

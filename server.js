@@ -1883,6 +1883,7 @@ function history(res, url) {
       uptime24: node.uptime24,
       uptime7: node.uptime7,
       uptime30: node.uptime30,
+      slowMs: monitor.slowMsOf(node.id),
       mutedUntil: node.mutedUntil,
       buckets: node.buckets,
       hourly: monitor.hourlyHistory(node.id),

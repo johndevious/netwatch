@@ -592,6 +592,7 @@ describe('node API', () => {
     assert.ok(Array.isArray(one.body.hosts[0].history));
     assert.ok('uptime7' in one.body.hosts[0], 'the weekly figure travels with the day');
     assert.ok('uptime30' in one.body.hosts[0], 'the 30-day figure travels with it');
+    assert.ok('slowMs' in one.body.hosts[0], 'the history carries the slow threshold');
     assert.ok(Array.isArray(one.body.hosts[0].hourly), 'the stored hourly buckets are listed');
 
     const byName = await api(server, 'GET', '/api/history?host=db-01');

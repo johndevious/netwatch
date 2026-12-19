@@ -1455,6 +1455,10 @@ dialog.confirm::backdrop {
   background: var(--bad);
 }
 
+.history-hour.hour-slow {
+  box-shadow: inset 0 0 0 2px var(--info);
+}
+
 .history-hour-label {
   font-family: var(--mono);
   font-size: 8px;
