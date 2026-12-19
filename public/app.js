@@ -2995,7 +2995,8 @@ async function restoreVersion(version, button) {
 
 // The config as a file: a download to keep a copy, and an upload that replaces the whole file
 // after the same checks a reload runs. The download leaves webhook URLs out, because they can
-// carry tokens and the file is made to be copied around.
+// carry tokens and the file is made to be copied around; uploading it again keeps the current
+// webhooks, so a backup round trip does not stop alerting.
 $('config-download').addEventListener('click', async () => {
   const message = $('history-msg');
   message.className = 'form-msg';
@@ -3052,7 +3053,9 @@ $('config-file').addEventListener('change', async () => {
     }
     if (payload.state) apply(payload.state);
     $('history-dialog').close();
-    flash(`Imported ${file.name}.`);
+    flash(
+      payload.keptWebhooks ? `Imported ${file.name}. Current webhooks kept.` : `Imported ${file.name}.`,
+    );
     await refresh();
   } catch (err) {
     message.className = 'form-msg err';

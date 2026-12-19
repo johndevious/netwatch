@@ -375,6 +375,16 @@ async function restoreConfigRoute(req, res) {
   return send(res, 200, { ...report, restored: name, versions: listHistory(), state: monitor.snapshot() });
 }
 
+// The webhook fields from an alerts block, without the rest of it: the import carries these
+// over and the secret warning names them.
+function webhooksIn(alerts) {
+  if (!alerts || typeof alerts !== 'object' || Array.isArray(alerts)) return {};
+  const found = {};
+  if (typeof alerts.webhook === 'string' && alerts.webhook.trim()) found.webhook = alerts.webhook;
+  if (Array.isArray(alerts.webhooks) && alerts.webhooks.length) found.webhooks = alerts.webhooks;
+  return found;
+}
+
 // A webhook URL can carry a token and an SNMP community is a password of its own, so a config
 // others can read is worth saying out loud. install.sh writes it 0640; an older install has it
 // 0644, and this is how that shows up. The template in a checkout is 0644 on purpose and
@@ -382,15 +392,9 @@ async function restoreConfigRoute(req, res) {
 function exposedSecrets() {
   if (CONFIG_IS_TEMPLATE) return [];
   const found = [];
-  const alerts = config.alerts || {};
-  const webhook = alerts.webhook;
-  if (typeof webhook === 'string' && webhook.trim()) found.push('alerts.webhook');
-  if (
-    Array.isArray(alerts.webhooks) &&
-    alerts.webhooks.some((entry) => entry && typeof entry.url === 'string' && entry.url.trim())
-  ) {
-    found.push('alerts.webhooks');
-  }
+  const webhooks = webhooksIn(config.alerts);
+  if ('webhook' in webhooks) found.push('alerts.webhook');
+  if ('webhooks' in webhooks) found.push('alerts.webhooks');
   for (const node of config.nodes || []) {
     const check = node.check || {};
     if (typeof check.community === 'string' && check.community) {
@@ -1816,7 +1820,8 @@ function downloadConfigRoute(res) {
 
 // An uploaded config goes through the same checks --check runs and the same adoption a restore
 // uses. The file it replaces is kept in the history first, so an import is undone the same way a
-// dashboard save is.
+// dashboard save is. A file with neither webhook field keeps the webhooks in use, because the
+// download leaves their URLs out; a file that sets either field, even to empty, replaces them.
 async function importConfigRoute(req, res) {
   const body = await readJson(req, MAX_IMPORT_BODY);
   if (
@@ -1828,20 +1833,34 @@ async function importConfigRoute(req, res) {
   ) {
     return send(res, 400, { error: 'Send the imported file as {"config": {...}}' });
   }
-  const problems = configProblems(body.config);
+
+  const incoming = body.config;
+  const problems = configProblems(incoming);
   if (problems.length) return send(res, 422, { problems });
 
-  const text = `${JSON.stringify(body.config, null, 2)}\n`;
+  const alerts = incoming.alerts || {};
+  const setsWebhooks = 'webhook' in alerts || 'webhooks' in alerts;
+  const kept = setsWebhooks ? {} : webhooksIn(config.alerts);
+  const keptWebhooks = !setsWebhooks && Object.keys(kept).length > 0;
+  if (keptWebhooks) {
+    incoming.alerts = { ...alerts, ...kept };
+    const after = configProblems(incoming);
+    if (after.length) return send(res, 422, { problems: after });
+  }
+
+  const text = `${JSON.stringify(incoming, null, 2)}\n`;
   archiveConfig();
   try {
     writeConfigFile(text);
   } catch (err) {
     return send(res, 500, { error: `Could not write config: ${err.message}` });
   }
-  monitor.describeChange(`Imported ${CONFIG_PATH} from an uploaded file`);
+  monitor.describeChange(
+    `Imported ${CONFIG_PATH} from an uploaded file${keptWebhooks ? ' (current webhooks kept)' : ''}`,
+  );
   const report = reloadConfig();
   if (!report.ok) return send(res, 422, report);
-  return send(res, 200, { ...report, versions: listHistory(), state: monitor.snapshot() });
+  return send(res, 200, { ...report, keptWebhooks, versions: listHistory(), state: monitor.snapshot() });
 }
 
 function history(res, url) {

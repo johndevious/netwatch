@@ -852,7 +852,7 @@ describe('node API', () => {
     assert.equal(removed.body.maintenance.some((entry) => entry.id === window.id), false);
   });
 
-  test('downloads the config without webhook URLs and imports a checked file', async () => {
+  test('downloads the config without webhook URLs and imports a checked file, keeping webhooks it left out', async () => {
     await api(server, 'POST', '/api/alerts', {
       webhook: 'http://127.0.0.1:9/hook-secret',
       quietMs: 5000,
@@ -879,7 +879,8 @@ describe('node API', () => {
     assert.ok(Array.isArray(bad.body.problems) && bad.body.problems.length);
     assert.equal(server.readConfigText(), before);
 
-    // A valid file is adopted live and the file it replaced is kept in the history.
+    // A valid file is adopted live and the file it replaced is kept in the history. Its alerts
+    // block comes from the download, so it has no webhook fields and keeps the webhooks in use.
     const next = {
       title: 'Imported',
       mode: 'demo',
@@ -887,14 +888,37 @@ describe('node API', () => {
         { id: 'wan', name: 'wan', kind: 'cloud' },
         { id: 'nas-01', name: 'nas-01', kind: 'server', parent: 'wan', check: { type: 'ping', host: '127.0.0.1' } },
       ],
+      alerts: JSON.parse(text).alerts,
     };
     const imported = await api(server, 'POST', '/api/config/import', { config: next });
     assert.equal(imported.status, 200, imported.text);
+    assert.equal(imported.body.keptWebhooks, true);
     assert.equal(imported.body.state.title, 'Imported');
     assert.deepEqual(imported.body.state.nodes.map((node) => node.id).sort(), ['nas-01', 'wan']);
     assert.ok(imported.body.versions.length >= 1, 'the replaced file is kept');
     assert.equal(server.readConfig().title, 'Imported');
-    assert.equal(server.readConfig().alerts, undefined);
+    assert.equal(server.readConfig().alerts.webhook, 'http://127.0.0.1:9/hook-secret');
+    assert.deepEqual(
+      server.readConfig().alerts.webhooks.map((entry) => entry.url),
+      ['http://127.0.0.1:9/chat-secret'],
+    );
+    assert.equal(server.readConfig().alerts.quietMs, 5000);
+    assert.equal(imported.body.state.alerts.configured, true);
+    assert.equal(imported.body.state.alerts.webhooks.length, 2);
+    assert.ok(
+      imported.body.state.events.some((event) => event.message.includes('current webhooks kept')),
+      'the event log says the webhooks were kept',
+    );
+
+    // A file that sets a webhook field, even to empty, is explicit and replaces them.
+    const cleared = await api(server, 'POST', '/api/config/import', {
+      config: { ...next, title: 'Cleared', alerts: { webhook: '', webhooks: [] } },
+    });
+    assert.equal(cleared.status, 200, cleared.text);
+    assert.equal(cleared.body.keptWebhooks, false);
+    assert.equal(server.readConfig().alerts.webhook, '');
+    assert.deepEqual(server.readConfig().alerts.webhooks, []);
+    assert.equal(cleared.body.state.alerts.configured, false);
   });
 
   test('--check refuses malformed webhook lists and maintenance windows', () => {
