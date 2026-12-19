@@ -731,6 +731,64 @@ describe('retry and status rules', () => {
   });
 });
 
+describe('longer history', () => {
+  const HOUR_MS = 3600000;
+
+  test('keeps hourly buckets for 30 days and measures the week from the last 168', () => {
+    const monitor = monitorFor([{ id: 'a', name: 'a' }]);
+    const runtime = monitor.runtimes.get('a');
+    const nowHour = Math.floor(Date.now() / HOUR_MS);
+    // Eight days ago: inside the 30 days kept, outside the week that is reported.
+    monitor.record(runtime, (nowHour - 8 * 24) * HOUR_MS + 1, { ok: false, latency: null });
+    for (let h = 7 * 24 - 1; h >= 0; h -= 1) {
+      monitor.record(runtime, (nowHour - h) * HOUR_MS + 1, {
+        ok: h !== 0,
+        latency: h === 0 ? null : 5,
+      });
+    }
+    assert.equal(runtime.hours.has(nowHour - 8 * 24), true, 'an 8-day-old hour is still kept');
+    assert.equal(monitor.snapshot().nodes[0].uptime7, 99.4, 'the week starts 168 hours back');
+    // A new hour drops one older than the 30-day window.
+    const oldHour = nowHour - 30 * 24;
+    runtime.hours.set(oldHour, { checks: 1, fails: 1 });
+    monitor.record(runtime, (nowHour + 1) * HOUR_MS + 1, { ok: true, latency: 5 });
+    assert.equal(runtime.hours.has(oldHour), false, 'an hour older than 30 days is dropped');
+  });
+
+  test('writes hourly buckets to the journal, reads them back and seeds an older one from its day', () => {
+    const nowHour = Math.floor(Date.now() / HOUR_MS);
+    const nodes = [
+      { id: 'a', name: 'a', check: { type: 'tcp', host: '127.0.0.1', port: 1 } },
+    ];
+    let saved = null;
+    const monitor = new Monitor(
+      { title: 'Checks', mode: 'live', nodes },
+      { load: () => null, save: (data) => { saved = data; }, flush: () => {} },
+      {},
+    );
+    monitor.record(monitor.runtimes.get('a'), nowHour * HOUR_MS + 1, { ok: true, latency: 4 });
+    monitor.persist();
+    assert.deepEqual(saved.nodes.a.hours, [[nowHour, 1, 0]]);
+
+    const back = new Monitor(
+      { title: 'Checks', mode: 'live', nodes },
+      { load: () => saved, save: () => {}, flush: () => {} },
+      {},
+    );
+    assert.equal(back.snapshot().nodes[0].uptime7, 100, 'the week came back from the journal');
+
+    // A journal from before hourly buckets holds the last day in five-minute ones.
+    const fiveMinKey = Math.floor((nowHour * HOUR_MS) / 300000);
+    const old = { version: 1, nodes: { a: { buckets: [[fiveMinKey, 4, 1, 40, 4]] } } };
+    const upgraded = new Monitor(
+      { title: 'Checks', mode: 'live', nodes },
+      { load: () => old, save: () => {}, flush: () => {} },
+      {},
+    );
+    assert.equal(upgraded.snapshot().nodes[0].uptime7, 75, 'the last day became the start of the week');
+  });
+});
+
 describe('a running monitor', () => {
   test('says so when the journal was written by another version', () => {
     const journal = { load: () => ({ version: 2, nodes: {} }), save: () => {}, flush: () => {} };

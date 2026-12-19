@@ -1480,6 +1480,7 @@ function rowSig(host, now) {
     host.status,
     host.latency,
     host.uptime24,
+    host.uptime7,
     host.address,
     host.detail,
     host.error,
@@ -1531,6 +1532,13 @@ function hostRow(host, now) {
       ? `${host.uptime24.toFixed(1)}% over the last 24h · ${host.uptime != null ? host.uptime.toFixed(1) : '—'}% since start`
       : 'No history yet';
   stats.append(latency, uptime);
+  if (host.uptime7 != null) {
+    const week = document.createElement('span');
+    week.className = 'host-up';
+    week.textContent = `${host.uptime7.toFixed(1)}% 7d`;
+    week.title = `${host.uptime7.toFixed(1)}% over the last 7 days`;
+    stats.append(week);
+  }
 
   const mute = document.createElement('button');
   mute.type = 'button';

@@ -172,9 +172,9 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
   res.end(payload);
 }
 
-// The numbers the dashboard draws, in the shape a Prometheus scrape already understands: a
-// monitor whose history ends at the last 24 hours is one nobody can trend or alert on. Reads are
-// open like the rest of them, so a scraper needs no token.
+// The numbers the dashboard draws, in the shape a Prometheus scrape already understands: uptime
+// since start, for the last day and for the last week. Reads are open like the rest of them, so a
+// scraper needs no token.
 function metricsText() {
   const state = monitor.snapshot();
   const escapeLabel = (value) =>
@@ -192,6 +192,7 @@ function metricsText() {
     if (node.latency != null) lines.push(`netwatch_latency_ms{${labels}} ${node.latency}`);
     lines.push(`netwatch_uptime_ratio{${labels}} ${ratio(node.uptime)}`);
     lines.push(`netwatch_uptime_24h_ratio{${labels}} ${ratio(node.uptime24)}`);
+    lines.push(`netwatch_uptime_7d_ratio{${labels}} ${ratio(node.uptime7)}`);
     if (node.metrics && Number.isFinite(node.metrics.tlsDaysLeft)) {
       lines.push(`netwatch_tls_expiry_days{${labels}} ${node.metrics.tlsDaysLeft}`);
     }
@@ -1879,6 +1880,7 @@ function history(res, url) {
       status: node.status,
       uptime: node.uptime,
       uptime24: node.uptime24,
+      uptime7: node.uptime7,
       mutedUntil: node.mutedUntil,
       buckets: node.buckets,
       history: node.history,

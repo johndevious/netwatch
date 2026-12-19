@@ -590,6 +590,7 @@ describe('node API', () => {
     assert.equal(one.body.hosts.length, 1);
     assert.equal(one.body.hosts[0].id, 'nas-01');
     assert.ok(Array.isArray(one.body.hosts[0].history));
+    assert.ok('uptime7' in one.body.hosts[0], 'the weekly figure travels with the day');
 
     const byName = await api(server, 'GET', '/api/history?host=db-01');
     assert.equal(byName.status, 200, 'a name is enough to find the host');
@@ -2479,6 +2480,7 @@ describe('node API', () => {
       assert.match(text, /netwatch_up\{id="nas-01",host="nas-01"\} 1/);
       assert.match(text, /netwatch_latency_ms\{id="nas-01",host="nas-01"\}/);
       assert.match(text, /netwatch_uptime_24h_ratio\{id="nas-01"/);
+      assert.match(text, /netwatch_uptime_7d_ratio\{id="nas-01"/);
       assert.match(text, /netwatch_last_check_timestamp_seconds \d+/);
       assert.match(text, /netwatch_build_info\{version="[^"]+"\} 1/);
       // Delivery health travels with the numbers: a queue that is filling and a journal that is
