@@ -179,6 +179,11 @@
         <div class="dialog-body">
           <h3>Alerts</h3>
           <p id="alerts-state">—</p>
+          <fieldset class="alert-queue" id="queue-field" hidden>
+            <legend>Queued alerts</legend>
+            <ul class="history-list" id="queue-list"></ul>
+            <p class="hint">Alerts not delivered yet. Retry sends one now; Drop removes it without sending.</p>
+          </fieldset>
           <fieldset class="alert-webhooks">
             <legend>Webhooks</legend>
             <ul class="history-list" id="webhook-list"></ul>

@@ -1299,6 +1299,43 @@ describe('alerts', () => {
     assert.equal(hook.requests.length, requests, 'a stale alert is not worth waking anyone for');
   });
 
+  test('lists queued alerts with an id, retries one on request and drops one on request', async () => {
+    const hook = await webhook((attempt) => (attempt <= 3 ? 500 : 200));
+    const alerts = new Alerts({ webhook: hook.url, quietMs: 0 }, true);
+
+    alerts.notify(alert('down', 'nas-01'));
+    await waitFor(() => alerts.status.queued === 1 && alerts.pumping === false);
+    const [entry] = alerts.status.queue;
+    assert.ok(entry.id, 'a queued alert carries an id the dashboard can address');
+    assert.equal(entry.host, 'nas-01');
+    assert.equal(entry.event, 'down');
+    assert.ok(entry.firstAt > 0);
+    assert.ok(entry.nextAt > entry.firstAt);
+    assert.deepEqual(entry.channels, { webhooks: ['default'], email: false });
+    assert.equal(alerts.state.outbox[0].id, entry.id);
+
+    // Retry makes the entry due now instead of waiting out its backoff, and delivery clears it.
+    assert.equal(alerts.retry('missing'), false);
+    assert.equal(alerts.drop('missing'), false);
+    assert.equal(alerts.retry(entry.id), true);
+    await waitFor(() => alerts.status.queued === 0 && hook.requests.length === 4);
+    assert.equal(hook.requests[3].body.id, 'nas-01');
+
+    // A dropped entry is gone for good and does not add to the counter for expired alerts.
+    const failing = await webhook(() => 500);
+    const second = new Alerts({ webhook: failing.url, quietMs: 0 }, true);
+    second.notify(alert('up', 'nas-01'));
+    await waitFor(() => second.status.queued === 1 && second.pumping === false);
+    const requests = failing.requests.length;
+    const [queued] = second.status.queue;
+    assert.equal(second.drop(queued.id), true);
+    assert.equal(second.status.queued, 0);
+    assert.equal(second.status.dropped, 0);
+    await second.pump();
+    await sleep(50);
+    assert.equal(failing.requests.length, requests, 'a dropped alert is never sent again');
+  });
+
   // The point of writing it down: the process that raised the alert is not the one that has to
   // deliver it.
   test('an undelivered alert outlives the monitor it was raised in', async () => {
@@ -1320,10 +1357,12 @@ describe('alerts', () => {
 
       const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.equal(saved.alerts.outbox.length, 1);
+      assert.ok(saved.alerts.outbox[0].id);
       assert.equal(saved.alerts.quiet.length, 1);
 
       const second = new Monitor(config, new Journal(file), {});
       assert.equal(second.alerts.status.queued, 1, 'the queue came back with the counters');
+      assert.equal(second.alerts.status.queue[0].id, saved.alerts.outbox[0].id, 'and the same id');
       assert.equal(second.alerts.lastSent.size, 1, 'and so did the quiet window');
 
       second.alerts.outbox = [];

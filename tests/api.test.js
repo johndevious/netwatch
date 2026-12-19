@@ -72,7 +72,7 @@ async function waitForReady(base, log) {
 
 // Every test gets its own config and journal in a temp directory; network.json is never
 // read by the server under test and never written.
-async function startServer(nodes = baseNodes(), env = {}, settings = {}) {
+async function startServer(nodes = baseNodes(), env = {}, settings = {}, seed = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-test-'));
   const configPath = path.join(dir, 'network.json');
   const journalPath = path.join(dir, 'journal.json');
@@ -80,6 +80,7 @@ async function startServer(nodes = baseNodes(), env = {}, settings = {}) {
     configPath,
     `${JSON.stringify({ title: 'Scratch', mode: 'demo', pollMs: 250, timeoutMs: 100, ...settings, nodes }, null, 2)}\n`,
   );
+  if (seed.journal) fs.writeFileSync(journalPath, `${JSON.stringify(seed.journal)}\n`);
 
   const port = await freePort();
   const child = spawn(process.execPath, [SERVER], {
@@ -325,6 +326,74 @@ describe('node API', () => {
 
     const badQuiet = await api(server, 'POST', '/api/alerts', { quietMs: -1 });
     assert.equal(badQuiet.status, 400);
+  });
+
+  test('lists the alert queue and retries or drops one queued alert by id', async () => {
+    await server.stop();
+    const at = Date.now();
+    const queued = {
+      id: 'q-seed0001',
+      payload: {
+        event: 'down',
+        id: 'nas-01',
+        host: 'nas-01',
+        message: 'nas-01 is not responding',
+        at: new Date(at - 60000).toISOString(),
+      },
+      channels: { webhooks: ['default'], email: false },
+      attempts: 2,
+      firstAt: at - 60000,
+      nextAt: at + 120000,
+    };
+    server = await startServer(
+      baseNodes(),
+      {},
+      { alerts: { webhook: 'http://127.0.0.1:9/hook' } },
+      { journal: { version: 1, alerts: { quiet: [], outbox: [queued] }, nodes: {} } },
+    );
+
+    const state = await api(server, 'GET', '/api/state');
+    assert.equal(state.body.alerts.queued, 1);
+    assert.equal(state.body.alerts.queue.length, 1);
+    const [entry] = state.body.alerts.queue;
+    assert.equal(entry.id, 'q-seed0001');
+    assert.equal(entry.host, 'nas-01');
+    assert.equal(entry.event, 'down');
+    assert.equal(entry.firstAt, queued.firstAt);
+    assert.equal(entry.nextAt, queued.nextAt);
+    assert.deepEqual(entry.channels, { webhooks: ['default'], email: false });
+
+    // Retry makes the entry due at once and records the action in the event log.
+    const retried = await api(server, 'POST', '/api/alerts/queue', { id: entry.id, action: 'retry' });
+    assert.equal(retried.status, 200, retried.text);
+    assert.ok(retried.body.alerts.queue[0].nextAt <= Date.now());
+    assert.ok(
+      retried.body.events.some((event) => event.message === 'Retried queued alert for nas-01: down'),
+    );
+    const savedRetry = JSON.parse(fs.readFileSync(server.journalPath, 'utf8'));
+    assert.ok(savedRetry.alerts.outbox[0].nextAt <= Date.now(), 'the retry reached the journal');
+
+    refused(
+      await api(server, 'POST', '/api/alerts/queue', { id: entry.id, action: 'shrug' }),
+      400,
+      'Action must be retry or drop',
+    );
+    refused(
+      await api(server, 'POST', '/api/alerts/queue', { id: 'q-ghost', action: 'retry' }),
+      404,
+      'No queued alert has that id',
+    );
+
+    const dropped = await api(server, 'POST', '/api/alerts/queue', { id: entry.id, action: 'drop' });
+    assert.equal(dropped.status, 200, dropped.text);
+    assert.equal(dropped.body.alerts.queued, 0);
+    assert.deepEqual(dropped.body.alerts.queue, []);
+    assert.equal(dropped.body.alerts.dropped, 0, 'a deliberate drop is not an expired alert');
+    assert.ok(
+      dropped.body.events.some((event) => event.message === 'Dropped queued alert for nas-01: down'),
+    );
+    const savedDrop = JSON.parse(fs.readFileSync(server.journalPath, 'utf8'));
+    assert.equal(savedDrop.alerts.outbox.length, 0, 'the drop reached the journal');
   });
 
   test('gives an infrastructure node a check, and takes it away again', async () => {

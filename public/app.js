@@ -1783,6 +1783,7 @@ function apply(next) {
   renderNotice(next);
   if ($('alerts-dialog').open) {
     fillWebhooks(next.alerts || {});
+    fillQueue(next.alerts || {}, next.now);
     $('alerts-state').textContent = alertsStateText(next.alerts || {});
   }
   if ($('maint-dialog').open) fillMaintenance(next);
@@ -2661,7 +2662,7 @@ function fillWebhooks(alerts) {
   for (const target of targets) {
     const item = document.createElement('li');
     const name = document.createElement('strong');
-    name.className = 'webhook-name';
+    name.className = 'list-name';
     name.textContent = target.name;
     const detail = document.createElement('span');
     detail.className = 'history-detail';
@@ -2688,8 +2689,81 @@ function fillWebhooks(alerts) {
   $('alerts-off').hidden = !targets.length || locked;
 }
 
+// The outbox as the dialog lists it: the host and event that are stuck, where the alert still
+// has to go, when it was queued and when it is next due. Retry sends it at once; Drop forgets
+// it for good.
+function fillQueue(alerts, now) {
+  const queue = Array.isArray(alerts.queue) ? alerts.queue : [];
+  const list = $('queue-list');
+  list.textContent = '';
+  $('queue-field').hidden = !queue.length;
+  if (!queue.length) return;
+  const targets = Array.isArray(alerts.webhooks) ? alerts.webhooks : [];
+  const at = Number.isFinite(now) ? now : Date.now();
+  const clock = (ms) =>
+    new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  for (const entry of queue) {
+    const item = document.createElement('li');
+    const host = document.createElement('strong');
+    host.className = 'list-name';
+    host.textContent = entry.host;
+    host.title = entry.host;
+    const detail = document.createElement('span');
+    detail.className = 'history-detail';
+    const channels = entry.channels || {};
+    const names = (Array.isArray(channels.webhooks) ? channels.webhooks : []).map((id) => {
+      const target = targets.find((item) => item.id === id);
+      return target ? target.name : id;
+    });
+    if (channels.email) names.push('email');
+    const bits = [
+      entry.event,
+      names.length ? `to ${names.join(', ')}` : 'no channel left',
+      `queued ${clock(entry.firstAt)}`,
+      entry.nextAt > at ? `next try ${clock(entry.nextAt)}` : 'due now',
+    ];
+    detail.textContent = bits.join(' · ');
+    detail.title = detail.textContent;
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'mute-btn';
+    retry.textContent = 'Retry';
+    retry.title = 'Send this alert now';
+    retry.addEventListener('click', () => queueAction(entry.id, 'retry', retry));
+    const drop = document.createElement('button');
+    drop.type = 'button';
+    drop.className = 'mute-btn';
+    drop.textContent = 'Drop';
+    drop.title = 'Remove this alert without sending it';
+    drop.addEventListener('click', () => queueAction(entry.id, 'drop', drop));
+    item.append(host, detail, retry, drop);
+    list.append(item);
+  }
+}
+
+async function queueAction(id, action, button) {
+  const message = $('alerts-msg');
+  button.disabled = true;
+  try {
+    const res = await mutate('/api/alerts/queue', {
+      method: 'POST',
+      body: JSON.stringify({ id, action }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+    apply(payload);
+    message.className = 'form-msg';
+    message.textContent = action === 'retry' ? 'Retrying queued alert.' : 'Queued alert dropped.';
+  } catch (err) {
+    button.disabled = false;
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not change that queued alert';
+  }
+}
+
 function openAlerts() {
-  const alerts = (state && state.alerts) || {};
+  const next = state || {};
+  const alerts = next.alerts || {};
   const email = alerts.email || {};
 
   $('webhook-name').value = '';
@@ -2697,6 +2771,7 @@ function openAlerts() {
   $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
   $('repeat-ms').value = alerts.repeatMs != null ? alerts.repeatMs : 0;
   fillWebhooks(alerts);
+  fillQueue(alerts, next.now || Date.now());
   $('alerts-state').textContent = alertsStateText(alerts);
 
   // The block is editable here; the password is not, and never leaves the environment.

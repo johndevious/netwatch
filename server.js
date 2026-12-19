@@ -1557,6 +1557,26 @@ async function setAlertsRoute(req, res) {
   return send(res, 200, monitor.snapshot());
 }
 
+// The Alerts dialog's two controls on the outbox: retry a stuck alert now instead of waiting
+// for its next slot, or drop it so it is never sent. The entry is addressed by the id the
+// snapshot gave it, and both actions are recorded in the event log.
+async function queuedAlertRoute(req, res) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+  const id = String(body.id || '');
+  const retry = body.action === 'retry';
+  if (!retry && body.action !== 'drop') {
+    return send(res, 400, { error: 'Action must be retry or drop' });
+  }
+  const entry = monitor.alerts.status.queue.find((item) => item.id === id);
+  const changed = entry && (retry ? monitor.alerts.retry(id) : monitor.alerts.drop(id));
+  if (!changed) return send(res, 404, { error: 'No queued alert has that id' });
+  monitor.describeChange(
+    `${retry ? 'Retried' : 'Dropped'} queued alert for ${entry.host}: ${entry.event}`,
+  );
+  return send(res, 200, monitor.snapshot());
+}
+
 // The second and later webhook destinations. Each has a small stable id so the outbox can say
 // which targets still owe an alert; the URL never travels back to the page, so it is only ever
 // written on the way in and dropped on the way out.
@@ -2028,6 +2048,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/stream') return stream(req, res);
     if (url.pathname === '/api/mode' && req.method === 'POST') return await setModeRoute(req, res);
     if (url.pathname === '/api/alerts' && req.method === 'POST') return await setAlertsRoute(req, res);
+    if (url.pathname === '/api/alerts/queue' && req.method === 'POST') {
+      return await queuedAlertRoute(req, res);
+    }
     if (url.pathname === '/api/webhooks' && req.method === 'POST') return await addWebhookRoute(req, res);
     if (url.pathname === '/api/maintenance' && req.method === 'POST') {
       return await addMaintenanceRoute(req, res);

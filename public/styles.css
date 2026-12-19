@@ -1399,9 +1399,15 @@ dialog.confirm::backdrop {
   color: var(--dim);
 }
 
-/* The webhook list reuses the history rows: a name, one line of detail and one action, in the
-   middle column that can shrink. */
-.webhook-name {
+/* A busy outbox can hold dozens of entries, so the queue scrolls on its own and leaves the
+   webhook and email fields below in reach. */
+.alert-queue .history-list {
+  max-height: 160px;
+}
+
+/* The webhook and queue lists reuse the history rows: a name, one line of detail and actions,
+   in the middle column that can shrink. */
+.list-name {
   flex: 0 0 auto;
   max-width: 38%;
   overflow: hidden;
@@ -1417,6 +1423,7 @@ dialog.confirm::backdrop {
   margin: 8px 0;
 }
 
+.alert-queue,
 .alert-webhooks,
 .alert-mail,
 .maint-targets {
@@ -1428,6 +1435,7 @@ dialog.confirm::backdrop {
   border-radius: 9px;
 }
 
+.alert-queue legend,
 .alert-webhooks legend,
 .alert-mail legend,
 .maint-targets legend {
