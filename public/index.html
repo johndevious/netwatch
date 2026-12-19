@@ -84,6 +84,10 @@
               <button type="button" class="test-alert" id="add-host" title="Add a host to monitor">+ Host</button>
               <button type="button" class="test-alert" id="alert-settings" title="Set the webhook alerts are posted to">Alerts</button>
               <button type="button" class="test-alert" id="test-alert" title="Send a test alert to the configured webhook">Test alert</button>
+              <select id="host-sort" class="host-sort" title="Order hosts by status or by lowest uptime">
+                <option value="status">By status</option>
+                <option value="worst">Worst first</option>
+              </select>
               <button type="button" class="test-alert" id="first-offline" title="Every monitored host is online" hidden>First offline</button>
               <span class="count" id="host-count">—</span>
             </div>
@@ -255,6 +259,19 @@
           </div>
           <p class="form-msg" id="alerts-msg"></p>
         </div>
+      </form>
+    </dialog>
+
+    <dialog id="host-history-dialog" class="confirm add-dialog host-history-dialog">
+      <form method="dialog">
+        <h3 id="host-history-title">Host history</h3>
+        <p class="hint">Each cell is one hour for the last 30 days: green when every check passed, amber when some failed, red when all failed, and dark with no checks. Hover a cell for its figures.</p>
+        <dl class="host-history-stats" id="host-history-stats"></dl>
+        <div class="host-history-chart" id="host-history-chart"></div>
+        <div class="confirm-actions">
+          <button type="submit" value="cancel" class="ghost">Close</button>
+        </div>
+        <p class="form-msg" id="host-history-msg"></p>
       </form>
     </dialog>
 

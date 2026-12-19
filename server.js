@@ -173,7 +173,7 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 }
 
 // The numbers the dashboard draws, in the shape a Prometheus scrape already understands: uptime
-// since start, for the last day and for the last week. Reads are open like the rest of them, so a
+// since start, for the last day, week and month. Reads are open like the rest of them, so a
 // scraper needs no token.
 function metricsText() {
   const state = monitor.snapshot();
@@ -193,6 +193,7 @@ function metricsText() {
     lines.push(`netwatch_uptime_ratio{${labels}} ${ratio(node.uptime)}`);
     lines.push(`netwatch_uptime_24h_ratio{${labels}} ${ratio(node.uptime24)}`);
     lines.push(`netwatch_uptime_7d_ratio{${labels}} ${ratio(node.uptime7)}`);
+    lines.push(`netwatch_uptime_30d_ratio{${labels}} ${ratio(node.uptime30)}`);
     if (node.metrics && Number.isFinite(node.metrics.tlsDaysLeft)) {
       lines.push(`netwatch_tls_expiry_days{${labels}} ${node.metrics.tlsDaysLeft}`);
     }
@@ -1881,8 +1882,10 @@ function history(res, url) {
       uptime: node.uptime,
       uptime24: node.uptime24,
       uptime7: node.uptime7,
+      uptime30: node.uptime30,
       mutedUntil: node.mutedUntil,
       buckets: node.buckets,
+      hourly: monitor.hourlyHistory(node.id),
       history: node.history,
     })),
   });

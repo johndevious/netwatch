@@ -748,6 +748,11 @@ describe('longer history', () => {
     }
     assert.equal(runtime.hours.has(nowHour - 8 * 24), true, 'an 8-day-old hour is still kept');
     assert.equal(monitor.snapshot().nodes[0].uptime7, 99.4, 'the week starts 168 hours back');
+    assert.equal(
+      monitor.snapshot().nodes[0].uptime30,
+      98.8,
+      'the month also keeps the failure 8 days back',
+    );
     // A new hour drops one older than the 30-day window.
     const oldHour = nowHour - 30 * 24;
     runtime.hours.set(oldHour, { checks: 1, fails: 1 });
@@ -776,6 +781,12 @@ describe('longer history', () => {
       {},
     );
     assert.equal(back.snapshot().nodes[0].uptime7, 100, 'the week came back from the journal');
+    assert.equal(back.snapshot().nodes[0].uptime30, 100, 'the month came back too');
+    assert.deepEqual(
+      back.hourlyHistory('a'),
+      [[nowHour * HOUR_MS, 1, 0]],
+      'the API gets the stored hourly bucket',
+    );
 
     // A journal from before hourly buckets holds the last day in five-minute ones.
     const fiveMinKey = Math.floor((nowHour * HOUR_MS) / 300000);

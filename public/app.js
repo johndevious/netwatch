@@ -1481,6 +1481,7 @@ function rowSig(host, now) {
     host.latency,
     host.uptime24,
     host.uptime7,
+    host.uptime30,
     host.address,
     host.detail,
     host.error,
@@ -1532,13 +1533,24 @@ function hostRow(host, now) {
       ? `${host.uptime24.toFixed(1)}% over the last 24h · ${host.uptime != null ? host.uptime.toFixed(1) : '—'}% since start`
       : 'No history yet';
   stats.append(latency, uptime);
-  if (host.uptime7 != null) {
-    const week = document.createElement('span');
-    week.className = 'host-up';
-    week.textContent = `${host.uptime7.toFixed(1)}% 7d`;
-    week.title = `${host.uptime7.toFixed(1)}% over the last 7 days`;
-    stats.append(week);
+  for (const [label, days, value] of [
+    ['7d', 7, host.uptime7],
+    ['30d', 30, host.uptime30],
+  ]) {
+    if (value == null) continue;
+    const span = document.createElement('span');
+    span.className = 'host-up';
+    span.textContent = `${value.toFixed(1)}% ${label}`;
+    span.title = `${value.toFixed(1)}% over the last ${days} days`;
+    stats.append(span);
   }
+
+  const history = document.createElement('button');
+  history.type = 'button';
+  history.className = 'host-history';
+  history.textContent = 'history';
+  history.title = `Show ${host.name}'s uptime history`;
+  history.setAttribute('aria-label', history.title);
 
   const mute = document.createElement('button');
   mute.type = 'button';
@@ -1563,7 +1575,7 @@ function hostRow(host, now) {
   edit.title = `Change ${host.name}'s check, name, note, parent or alert count`;
   edit.setAttribute('aria-label', edit.title);
 
-  row.append(dot, main, stats, edit, mute, remove);
+  row.append(dot, main, stats, edit, history, mute, remove);
   return row;
 }
 
@@ -1649,9 +1661,18 @@ function selectHost(id) {
   if (control) control.focus({ preventScroll: true });
 }
 
+// Lowest 30-day uptime first; a host with no history yet sorts after every host that has some.
+function worstFirst(a, b) {
+  if (a.uptime30 !== b.uptime30) {
+    return (a.uptime30 ?? Infinity) - (b.uptime30 ?? Infinity);
+  }
+  return statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name);
+}
+
 function renderHosts(next) {
   const hosts = next.nodes.filter((node) => node.monitored);
-  hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
+  if ($('host-sort').value === 'worst') hosts.sort(worstFirst);
+  else hosts.sort((a, b) => statusRank[a.status] - statusRank[b.status] || a.name.localeCompare(b.name));
   renderList($('hosts'), hosts, rows, {
     signature: (host) => rowSig(host, next.now),
     build: (host) => hostRow(host, next.now),
@@ -1660,9 +1681,9 @@ function renderHosts(next) {
 
   $('host-count').textContent = `${next.summary.online}/${next.summary.total} online`;
 
-  // The list is sorted by status, so the first offline host is at the top of it; the jump is how an
-  // operator gets there without reading the list. With every host online there is nowhere to go, so
-  // the button is not offered at all.
+  // The jump goes to the first offline row in the order the list is showing, whether that is status
+  // or worst-first. With every host online there is nowhere to go, so the button is not offered at
+  // all.
   const firstOffline = hosts.find((host) => host.status === 'offline') || null;
   const jump = $('first-offline');
   jump.hidden = !firstOffline;
@@ -2137,8 +2158,20 @@ $('mute-all').addEventListener('click', async () => {
   }
 });
 
-// Row actions: edit opens the node dialog, mute silences for 30 minutes, × removes.
+$('host-sort').addEventListener('change', () => {
+  if (state) renderHosts(state);
+});
+
+// Row actions: history opens the host's 30-day view, edit opens the node dialog, mute silences for
+// 30 minutes, × removes.
 $('hosts').addEventListener('click', async (event) => {
+  const historyButton = event.target.closest('.host-history');
+  if (historyButton) {
+    const historyRow = historyButton.closest('.host-row');
+    if (historyRow) await openHostHistory(historyRow.dataset.id);
+    return;
+  }
+
   const editButton = event.target.closest('.host-edit');
   if (editButton) {
     const editRow = editButton.closest('.host-row');
@@ -2908,6 +2941,131 @@ $('alerts-off').addEventListener('click', () =>
   saveAlerts({ webhooksOff: true }, 'All webhooks turned off.'),
 );
 $('email-off').addEventListener('click', () => saveAlerts({ email: null }, 'Email alerts removed.'));
+
+// One host's stored hourly buckets as a grid of local days, each row 24 hours from midnight.
+function localDayKey(date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+async function openHostHistory(id) {
+  const host = state && state.nodes.find((node) => node.id === id);
+  if (!host) return;
+  $('host-history-title').textContent = `${host.name} · last 30 days`;
+  $('host-history-stats').textContent = '';
+  $('host-history-chart').textContent = 'Loading…';
+  $('host-history-msg').textContent = '';
+  $('host-history-msg').className = 'form-msg';
+  $('host-history-dialog').showModal();
+  try {
+    const res = await apiFetch(`/api/history?host=${encodeURIComponent(id)}`);
+    const payload = await res.json();
+    if (!res.ok) throw new Error(payload.error || 'Could not read the history');
+    const [entry] = payload.hosts || [];
+    if (!entry) throw new Error(`No host matches ${host.name}`);
+    fillHostHistory(entry, payload.now);
+  } catch (err) {
+    $('host-history-stats').textContent = '';
+    $('host-history-chart').textContent = '';
+    $('host-history-msg').className = 'form-msg err';
+    $('host-history-msg').textContent = err.message || 'Could not read the history';
+  }
+}
+
+function fillHostHistory(entry, now) {
+  const stats = $('host-history-stats');
+  stats.textContent = '';
+  for (const [label, value] of [
+    ['24h', entry.uptime24],
+    ['7d', entry.uptime7],
+    ['30d', entry.uptime30],
+    ['Since start', entry.uptime],
+  ]) {
+    const item = document.createElement('div');
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const def = document.createElement('dd');
+    def.textContent = value != null ? `${value.toFixed(1)}%` : 'no data';
+    item.append(term, def);
+    stats.append(item);
+  }
+
+  // Hourly buckets start at a UTC hour; place each on its local day and hour so the grid reads in
+  // the operator's clock. A repeated local hour around a daylight-saving change adds into the same
+  // cell instead of dropping one of the buckets.
+  const cells = new Map();
+  for (const [at, checks, fails] of entry.hourly || []) {
+    const date = new Date(at);
+    const key = `${localDayKey(date)}|${date.getHours()}`;
+    const cell = cells.get(key) || { checks: 0, fails: 0 };
+    cell.checks += checks;
+    cell.fails += fails;
+    cells.set(key, cell);
+  }
+
+  const chart = $('host-history-chart');
+  chart.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'history-day history-day-head';
+  const blank = document.createElement('span');
+  const hours = document.createElement('div');
+  hours.className = 'history-hours';
+  for (let h = 0; h < 24; h += 1) {
+    const tick = document.createElement('span');
+    tick.className = 'history-hour-label';
+    tick.textContent = h % 6 === 0 ? String(h).padStart(2, '0') : '';
+    hours.append(tick);
+  }
+  const totalHead = document.createElement('span');
+  head.append(blank, hours, totalHead);
+  chart.append(head);
+
+  const today = new Date(now || Date.now());
+  today.setHours(12, 0, 0, 0);
+  for (let back = 29; back >= 0; back -= 1) {
+    const day = new Date(today);
+    day.setDate(today.getDate() - back);
+    const dayKey = localDayKey(day);
+    const label = document.createElement('span');
+    label.className = 'history-day-label';
+    label.textContent = day.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    const strip = document.createElement('div');
+    strip.className = 'history-hours';
+    let dayChecks = 0;
+    let dayFails = 0;
+    for (let h = 0; h < 24; h += 1) {
+      const cell = document.createElement('span');
+      const data = cells.get(`${dayKey}|${h}`);
+      let kind = 'hour-none';
+      let detail = 'no checks';
+      if (data && data.checks) {
+        dayChecks += data.checks;
+        dayFails += data.fails;
+        const uptime = (1 - data.fails / data.checks) * 100;
+        kind = data.fails === 0 ? 'hour-ok' : data.fails === data.checks ? 'hour-bad' : 'hour-warn';
+        detail = `${uptime.toFixed(1)}% — ${data.checks} check${data.checks === 1 ? '' : 's'}`;
+        if (data.fails) detail += `, ${data.fails} failed`;
+      }
+      cell.className = `history-hour ${kind}`;
+      cell.title = `${label.textContent} ${String(h).padStart(2, '0')}:00 — ${detail}`;
+      cell.setAttribute('aria-label', cell.title);
+      strip.append(cell);
+    }
+    const row = document.createElement('div');
+    row.className = 'history-day';
+    const dayTotal = document.createElement('span');
+    dayTotal.className = 'history-day-up';
+    dayTotal.textContent = dayChecks
+      ? `${((1 - dayFails / dayChecks) * 100).toFixed(1)}%`
+      : '—';
+    dayTotal.title = dayChecks
+      ? `${dayTotal.textContent} over ${dayChecks} check${dayChecks === 1 ? '' : 's'}`
+      : 'No checks';
+    row.append(label, strip, dayTotal);
+    chart.append(row);
+  }
+}
 
 // Every save keeps the file it replaced, so the way back is a list rather than a shell. The
 // names are the server's; the page only ever echoes one it was given.
