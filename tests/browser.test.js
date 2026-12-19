@@ -5,10 +5,10 @@
 // server on a demo config and loads the page in Chromium — the diagram has to be drawn, a state
 // frame has to arrive over the stream, the zoom pill has to resize the drawing, keep the middle of
 // the map in view at every step and keep its size across a reload, a card's click has to reach its
-// row in the
-// list, a host added through the dialog has to be drawn and saved, a muted host has to say so, a
-// version from history has to come back, a page that loses the server has to admit it and come
-// back from its own Retry, and nothing may reach the console as an error.
+// row in the list, a host added through the dialog has to be drawn and saved, a muted host has to
+// say so, a host's 30-day history dialog has to open and show its figures, worst-first sorting has
+// to reorder the list, a version from history has to come back, a page that loses the server has to
+// admit it and come back from its own Retry, and nothing may reach the console as an error.
 //
 // It runs only when asked, because a browser is not something netwatch installs:
 //
@@ -240,6 +240,94 @@ test(
       await page.waitForSelector('#hosts .host-row', { timeout: 15000 });
       const listed = await page.$$eval('#hosts .host-row', (rows) => rows.length);
       assert.equal(listed, MONITORED, 'the host list does not match the monitored nodes');
+
+      // Both checks below need the first checks to have run: nas-01 has an hourly bucket to show,
+      // and db-01 is already offline so the two sort orders can differ.
+      await page.waitForFunction(
+        () => {
+          if (!state) return false;
+          const db = state.nodes.find((node) => node.id === 'db');
+          const nas = state.nodes.find((node) => node.id === 'nas');
+          return db && db.status === 'offline' && nas && nas.uptime30 != null;
+        },
+        null,
+        { timeout: 15000 },
+      );
+
+      // The history action opens one host's stored hourly buckets: 30 local day rows, 24 cells per
+      // day and the four uptime figures above them. Its own Close button closes it again.
+      await page.click('#hosts .host-row[data-id="nas"] .host-history');
+      await page.waitForSelector('#host-history-dialog[open]', { timeout: 10000 });
+      await page.waitForSelector('#host-history-chart .history-hour', { timeout: 10000 });
+      const hostHistory = await page.evaluate(() => ({
+        title: document.querySelector('#host-history-title').textContent,
+        stats: [...document.querySelectorAll('#host-history-stats div')].map((item) => ({
+          label: item.querySelector('dt').textContent,
+          value: item.querySelector('dd').textContent,
+        })),
+        days: document.querySelectorAll(
+          '#host-history-chart .history-day:not(.history-day-head)',
+        ).length,
+        hours: document.querySelectorAll('#host-history-chart .history-hour').length,
+        filled: [...document.querySelectorAll('#host-history-chart .history-hour:not(.hour-none)')].map(
+          (cell) => cell.title,
+        ),
+      }));
+      assert.equal(
+        hostHistory.title,
+        'nas-01 · last 30 days',
+        'the history dialog names the wrong host',
+      );
+      assert.deepEqual(
+        hostHistory.stats.map((entry) => entry.label),
+        ['24h', '7d', '30d', 'Since start'],
+        'the history figures are missing or out of order',
+      );
+      assert.ok(
+        hostHistory.stats.every((entry) => /^\d+\.\d%$/.test(entry.value)),
+        `a history figure is not a percentage: ${JSON.stringify(hostHistory.stats)}`,
+      );
+      assert.equal(hostHistory.days, 30, 'the history view does not show 30 days');
+      assert.equal(hostHistory.hours, 720, 'the history view does not show 24 hours per day');
+      assert.ok(hostHistory.filled.length > 0, 'the history view shows no checked hours');
+      assert.ok(
+        hostHistory.filled.every((title) => /% — \d+ checks?/.test(title)),
+        `a checked hour says ${JSON.stringify(hostHistory.filled[0])}`,
+      );
+      await page.click('#host-history-dialog button[type="submit"]');
+      await page.waitForFunction(() => !document.querySelector('#host-history-dialog').open, null, {
+        timeout: 10000,
+      });
+
+      // Worst-first order sorts by the lowest 30-day uptime, while status order puts the offline
+      // host first regardless. The fake values make those two orders differ, with the stream closed
+      // so no frame replaces them before the select has rendered both.
+      const statusFirst = await page.evaluate(async () => {
+        stream.close();
+        const frame = await (await fetch('/api/state')).json();
+        frame.nodes.find((node) => node.id === 'db').uptime30 = 100;
+        frame.nodes.find((node) => node.id === 'web').uptime30 = 50;
+        apply(frame);
+        return [...document.querySelectorAll('#hosts .host-row')].map((row) => row.dataset.id);
+      });
+      assert.equal(statusFirst[0], 'db', 'status order does not start with the offline host');
+      await page.selectOption('#host-sort', 'worst');
+      const worstOrder = await page.$$eval('#hosts .host-row', (rows) =>
+        rows.map((row) => row.dataset.id),
+      );
+      assert.deepEqual(
+        worstOrder.slice(0, 2),
+        ['web', 'db'],
+        `worst-first order is ${worstOrder.join(', ')}`,
+      );
+      await page.selectOption('#host-sort', 'status');
+      assert.equal(
+        (await page.$$eval('#hosts .host-row', (rows) => rows.map((row) => row.dataset.id)))[0],
+        'db',
+        'switching back to status order did not put the offline host first again',
+      );
+      await page.evaluate(() => openStream());
+      await nextFrame();
 
       // Each card has to say when its own check last ran, and a failed one has to say why:
       // "offline" alone reads the same whether the host fell over a second ago or the monitor
