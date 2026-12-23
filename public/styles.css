@@ -1542,6 +1542,7 @@ dialog.confirm::backdrop {
 .alert-queue,
 .alert-webhooks,
 .alert-mail,
+.alert-heartbeat,
 .maint-targets {
   display: grid;
   gap: 8px;
@@ -1554,6 +1555,7 @@ dialog.confirm::backdrop {
 .alert-queue legend,
 .alert-webhooks legend,
 .alert-mail legend,
+.alert-heartbeat legend,
 .maint-targets legend {
   padding: 0 4px;
   font-size: 10px;
@@ -1602,13 +1604,15 @@ dialog.confirm::backdrop {
 
 .alert-webhooks .row > label,
 .alert-mail .row > label,
+.alert-heartbeat .row > label,
 .maint-dialog .row > label {
   flex: 1;
   min-width: 0;
 }
 
 .alert-webhooks button,
-.alert-mail button {
+.alert-mail button,
+.alert-heartbeat button {
   justify-self: start;
 }
 

@@ -250,6 +250,22 @@
             <p class="hint" id="email-hint">The password comes from NETWATCH_SMTP_PASSWORD and is never shown here.</p>
             <button type="button" class="ghost danger" id="email-off" hidden>Remove email</button>
           </fieldset>
+          <fieldset class="alert-heartbeat">
+            <legend>External heartbeat</legend>
+            <p class="hint" id="heartbeat-state">No heartbeat URL set.</p>
+            <div class="row">
+              <label>
+                Ping URL
+                <input id="heartbeat-url" type="url" placeholder="https://hc-ping.com/…" />
+              </label>
+              <label>
+                Every (ms)
+                <input id="heartbeat-every" type="number" min="30000" max="86400000" step="1000" value="300000" />
+              </label>
+            </div>
+            <button type="button" class="ghost danger" id="heartbeat-off" hidden>Turn off heartbeat</button>
+            <p class="hint" id="heartbeat-hint">Write-only: a URL can carry a token, so it is never sent back. Leave it blank to keep the current URL; Turn off heartbeat clears it. The outside service alerts you when the requests stop.</p>
+          </fieldset>
         </div>
         <div class="dialog-foot">
           <div class="confirm-actions">

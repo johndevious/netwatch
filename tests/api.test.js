@@ -5,12 +5,14 @@ const { spawn, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { beforeEach, afterEach, describe, test } = require('node:test');
 const { smtpServer } = require('./fake-smtp');
 const { ber, unsignedBytes, fakeAgent, nextInTable, closeAgents } = require('./fake-snmp');
+const { MIN_EVERY_MS, MAX_EVERY_MS } = require('../lib/heartbeat');
 
 const ROOT = path.join(__dirname, '..');
 const SERVER = path.join(ROOT, 'server.js');
@@ -42,6 +44,31 @@ function emailBlock(port) {
     from: 'netwatch@lab.test',
     to: ['ops@lab.test'],
   };
+}
+
+// A local heartbeat receiver for the live server process: it records each GET and answers with
+// the status the test picks.
+function heartbeatReceiver(respond = () => 200) {
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, headers: req.headers });
+    res.writeHead(respond(requests.length));
+    res.end('ok');
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({
+        url: `http://127.0.0.1:${port}/ping`,
+        requests,
+        async close() {
+          server.closeAllConnections?.();
+          await new Promise((done) => server.close(() => done()));
+        },
+      });
+    });
+  });
 }
 
 function freePort() {
@@ -856,11 +883,12 @@ describe('node API', () => {
     assert.equal(removed.body.maintenance.some((entry) => entry.id === window.id), false);
   });
 
-  test('downloads the config without webhook URLs and imports a checked file, keeping webhooks it left out', async () => {
+  test('downloads the config without webhook or heartbeat URLs and imports a checked file, keeping URLs it left out', async () => {
     await api(server, 'POST', '/api/alerts', {
       webhook: 'http://127.0.0.1:9/hook-secret',
       quietMs: 5000,
       repeatMs: 300000,
+      heartbeat: { url: 'http://127.0.0.1:9/beat-secret', everyMs: 120000 },
     });
     await api(server, 'POST', '/api/webhooks', {
       name: 'Chat',
@@ -873,8 +901,11 @@ describe('node API', () => {
     const text = await res.text();
     assert.equal(text.includes('hook-secret'), false, 'webhook URLs stay out of a downloaded copy');
     assert.equal(text.includes('chat-secret'), false);
+    assert.equal(text.includes('beat-secret'), false, 'the heartbeat URL stays out too');
     assert.equal(JSON.parse(text).alerts.quietMs, 5000);
     assert.equal(JSON.parse(text).alerts.repeatMs, 300000);
+    assert.equal(JSON.parse(text).heartbeat.everyMs, 120000);
+    assert.equal('url' in JSON.parse(text).heartbeat, false);
 
     // A file that fails the checks replaces nothing.
     const before = server.readConfigText();
@@ -893,10 +924,12 @@ describe('node API', () => {
         { id: 'nas-01', name: 'nas-01', kind: 'server', parent: 'wan', check: { type: 'ping', host: '127.0.0.1' } },
       ],
       alerts: JSON.parse(text).alerts,
+      heartbeat: JSON.parse(text).heartbeat,
     };
     const imported = await api(server, 'POST', '/api/config/import', { config: next });
     assert.equal(imported.status, 200, imported.text);
     assert.equal(imported.body.keptWebhooks, true);
+    assert.equal(imported.body.keptHeartbeat, true);
     assert.equal(imported.body.state.title, 'Imported');
     assert.deepEqual(imported.body.state.nodes.map((node) => node.id).sort(), ['nas-01', 'wan']);
     assert.ok(imported.body.versions.length >= 1, 'the replaced file is kept');
@@ -907,11 +940,18 @@ describe('node API', () => {
       ['http://127.0.0.1:9/chat-secret'],
     );
     assert.equal(server.readConfig().alerts.quietMs, 5000);
+    assert.equal(server.readConfig().heartbeat.url, 'http://127.0.0.1:9/beat-secret');
+    assert.equal(server.readConfig().heartbeat.everyMs, 120000);
     assert.equal(imported.body.state.alerts.configured, true);
     assert.equal(imported.body.state.alerts.webhooks.length, 2);
+    assert.equal(imported.body.state.heartbeat.configured, true);
     assert.ok(
       imported.body.state.events.some((event) => event.message.includes('current webhooks kept')),
       'the event log says the webhooks were kept',
+    );
+    assert.ok(
+      imported.body.state.events.some((event) => event.message.includes('current heartbeat kept')),
+      'the event log says the heartbeat was kept',
     );
 
     // A file that sets a webhook field, even to empty, is explicit and replaces them.
@@ -923,6 +963,46 @@ describe('node API', () => {
     assert.equal(server.readConfig().alerts.webhook, '');
     assert.deepEqual(server.readConfig().alerts.webhooks, []);
     assert.equal(cleared.body.state.alerts.configured, false);
+
+    // A heartbeat URL in the upload is explicit: an empty one clears it instead of keeping it.
+    const clearedBeat = await api(server, 'POST', '/api/config/import', {
+      config: { ...next, title: 'No heartbeat', heartbeat: { url: '' } },
+    });
+    assert.equal(clearedBeat.status, 200, clearedBeat.text);
+    assert.equal(clearedBeat.body.keptHeartbeat, false);
+    assert.equal(server.readConfig().heartbeat.url, '');
+    assert.equal(clearedBeat.body.state.heartbeat.configured, false);
+  });
+
+  test('--check validates the external heartbeat settings', () => {
+    const nodes = [{ id: 'a', name: 'a', kind: 'server', tier: 3 }];
+    for (const bad of ['http://example.invalid/hook', 1, [], ['https://example.invalid/ping']]) {
+      const result = runCli(nodes, '--check', { heartbeat: bad });
+      assert.equal(result.status, 1, `heartbeat ${JSON.stringify(bad)} was accepted`);
+      assert.match(result.stderr, /"heartbeat" must be an object with url and everyMs/);
+    }
+    for (const url of ['ftp://example.invalid/ping', 'not a url', 12]) {
+      const result = runCli(nodes, '--check', { heartbeat: { url } });
+      assert.equal(result.status, 1, `heartbeat url ${JSON.stringify(url)} was accepted`);
+      assert.match(result.stderr, /heartbeat\.url must be an http or https URL/);
+    }
+    for (const everyMs of [0, MIN_EVERY_MS - 1, MAX_EVERY_MS + 1, 1.5, '60000']) {
+      const result = runCli(nodes, '--check', {
+        heartbeat: { url: 'https://example.invalid/ping', everyMs },
+      });
+      assert.equal(result.status, 1, `heartbeat everyMs ${JSON.stringify(everyMs)} was accepted`);
+      assert.match(result.stderr, /heartbeat\.everyMs must be a whole number of milliseconds/);
+    }
+    for (const heartbeat of [
+      null,
+      {},
+      { url: '' },
+      { url: 'https://example.invalid/ping', everyMs: MIN_EVERY_MS },
+      { everyMs: MAX_EVERY_MS },
+    ]) {
+      const result = runCli(nodes, '--check', { heartbeat });
+      assert.equal(result.status, 0, `heartbeat ${JSON.stringify(heartbeat)} was refused: ${result.stderr}`);
+    }
   });
 
   test('--check refuses malformed webhook lists and maintenance windows', () => {
@@ -2601,6 +2681,156 @@ describe('config history', () => {
       assert.equal(listed.body.versions[0].mode, 'demo');
     } finally {
       await server.stop();
+    }
+  });
+});
+
+describe('external heartbeat', () => {
+  test('sets, keeps and clears the heartbeat without handing its URL back', async () => {
+    const beat = await heartbeatReceiver();
+    const live = await startServer();
+    try {
+      const url = `${beat.url}?token=beat-secret`;
+      const saved = await api(live, 'POST', '/api/alerts', { heartbeat: { url, everyMs: 60000 } });
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(saved.body.heartbeat.configured, true);
+      assert.equal(saved.body.heartbeat.locked, false);
+      assert.equal(saved.body.heartbeat.everyMs, 60000);
+      assert.equal(saved.text.includes('beat-secret'), false, 'the heartbeat URL never comes back');
+      assert.equal(live.readConfig().heartbeat.url, url);
+
+      await waitFor(() => beat.requests.length >= 1, live.log);
+      assert.equal(beat.requests[0].method, 'GET');
+      assert.equal(beat.requests[0].url, '/ping?token=beat-secret');
+      await waitFor(async () => {
+        const state = await api(live, 'GET', '/api/state');
+        return state.body.heartbeat.lastSentAt > 0;
+      }, live.log);
+      const state = await api(live, 'GET', '/api/state');
+      assert.equal(state.body.heartbeat.lastError, null);
+      assert.equal(state.body.heartbeat.failures, 0);
+      assert.equal(JSON.stringify(state.body).includes('beat-secret'), false);
+
+      // Saving only the interval keeps the write-only URL.
+      const kept = await api(live, 'POST', '/api/alerts', { heartbeat: { everyMs: 120000 } });
+      assert.equal(kept.status, 200, kept.text);
+      assert.equal(live.readConfig().heartbeat.url, url);
+      assert.equal(live.readConfig().heartbeat.everyMs, 120000);
+
+      refused(
+        await api(live, 'POST', '/api/alerts', { heartbeat: { url: 'ftp://example.invalid/ping', everyMs: 60000 } }),
+        400,
+        'Heartbeat URL must be an http or https URL',
+      );
+      refused(
+        await api(live, 'POST', '/api/alerts', { heartbeat: { everyMs: 1000 } }),
+        400,
+        `Heartbeat interval must be a whole number of milliseconds from ${MIN_EVERY_MS} to ${MAX_EVERY_MS}`,
+      );
+      refused(
+        await api(live, 'POST', '/api/alerts', { heartbeat: 'bad' }),
+        400,
+        'Heartbeat must be an object with url and everyMs, or null to turn it off',
+      );
+      assert.equal(live.readConfig().heartbeat.url, url, 'a refused save leaves the heartbeat alone');
+
+      const off = await api(live, 'POST', '/api/alerts', { heartbeat: null });
+      assert.equal(off.status, 200, off.text);
+      assert.equal(off.body.heartbeat.configured, false);
+      assert.equal('heartbeat' in live.readConfig(), false);
+    } finally {
+      await live.stop();
+      await beat.close();
+    }
+  });
+
+  test('NETWATCH_HEARTBEAT supplies the URL and locks it while the interval stays editable', async () => {
+    const beat = await heartbeatReceiver();
+    const live = await startServer(baseNodes(), { NETWATCH_HEARTBEAT: `${beat.url}?token=env-secret` }, {});
+    try {
+      await waitFor(() => beat.requests.length >= 1, live.log);
+      assert.equal(beat.requests[0].url, '/ping?token=env-secret');
+
+      const state = await api(live, 'GET', '/api/state');
+      assert.equal(state.body.heartbeat.configured, true);
+      assert.equal(state.body.heartbeat.locked, true);
+      assert.equal(state.body.heartbeat.everyMs, 300000);
+      assert.equal(JSON.stringify(state.body).includes('env-secret'), false);
+
+      const lockMessage =
+        'NETWATCH_HEARTBEAT is set for this process — change it where it is set instead';
+      refused(
+        await api(live, 'POST', '/api/alerts', { heartbeat: { url: 'http://127.0.0.1:9/other', everyMs: 60000 } }),
+        409,
+        lockMessage,
+      );
+      refused(await api(live, 'POST', '/api/alerts', { heartbeat: null }), 409, lockMessage);
+
+      const interval = await api(live, 'POST', '/api/alerts', { heartbeat: { everyMs: 60000 } });
+      assert.equal(interval.status, 200, interval.text);
+      assert.equal(interval.body.heartbeat.configured, true);
+      assert.equal(interval.body.heartbeat.locked, true);
+      assert.equal(interval.body.heartbeat.everyMs, 60000);
+      assert.deepEqual(live.readConfig().heartbeat, { everyMs: 60000 });
+      await waitFor(() => beat.requests.length >= 2, live.log);
+    } finally {
+      await live.stop();
+      await beat.close();
+    }
+  });
+
+  test('reports a failing heartbeat and clears the error after a later success', async () => {
+    const beat = await heartbeatReceiver((attempt) => (attempt === 1 ? 503 : 200));
+    const live = await startServer(baseNodes(), {}, { heartbeat: { url: beat.url, everyMs: 60000 } });
+    try {
+      await waitFor(async () => {
+        const state = await api(live, 'GET', '/api/state');
+        return state.body.heartbeat.lastError;
+      }, live.log);
+      const failed = await api(live, 'GET', '/api/state');
+      assert.equal(failed.body.heartbeat.failures, 1);
+      assert.equal(failed.body.heartbeat.lastError, 'HTTP 503');
+      assert.ok(failed.body.heartbeat.lastErrorAt > 0);
+
+      // Changing the interval restarts the timer, sending the next heartbeat at once.
+      const saved = await api(live, 'POST', '/api/alerts', { heartbeat: { everyMs: 120000 } });
+      assert.equal(saved.status, 200, saved.text);
+      await waitFor(async () => {
+        const state = await api(live, 'GET', '/api/state');
+        return state.body.heartbeat.lastSentAt > 0;
+      }, live.log);
+      const recovered = await api(live, 'GET', '/api/state');
+      assert.equal(recovered.body.heartbeat.lastError, null);
+      assert.equal(recovered.body.heartbeat.lastErrorAt, null);
+      assert.equal(recovered.body.heartbeat.failures, 0);
+    } finally {
+      await live.stop();
+      await beat.close();
+    }
+  });
+
+  test('reload adopts a heartbeat added by hand', async () => {
+    const beat = await heartbeatReceiver();
+    const live = await startServer();
+    try {
+      const edited = live.readConfig();
+      edited.heartbeat = { url: beat.url, everyMs: 90000 };
+      fs.writeFileSync(live.configPath, `${JSON.stringify(edited, null, 2)}\n`);
+      live.child.kill('SIGHUP');
+      await waitFor(async () => {
+        const state = await api(live, 'GET', '/api/state');
+        return state.body.heartbeat.configured;
+      }, live.log);
+      const state = await api(live, 'GET', '/api/state');
+      assert.equal(state.body.heartbeat.everyMs, 90000);
+      assert.ok(
+        state.body.events.some((event) => event.message.includes('heartbeat')),
+        'the reload report names the adopted heartbeat',
+      );
+      await waitFor(() => beat.requests.length >= 1, live.log);
+    } finally {
+      await live.stop();
+      await beat.close();
     }
   });
 });

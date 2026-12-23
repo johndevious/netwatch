@@ -379,6 +379,9 @@ secrets=$("$NODE" -e '
   if (typeof (config.alerts || {}).webhook === "string" && config.alerts.webhook.trim()) {
     secrets.push("alerts.webhook");
   }
+  if (config.heartbeat && typeof config.heartbeat.url === "string" && config.heartbeat.url.trim()) {
+    secrets.push("heartbeat.url");
+  }
   for (const node of config.nodes || []) {
     if (node.check && node.check.community) secrets.push(`${node.name || node.id}\u2019s SNMP community`);
   }
@@ -389,7 +392,7 @@ secrets=$("$NODE" -e '
 ' "$APP_DIR/network.json" 2>/dev/null) || secrets=
 if [ -n "$secrets" ]; then
   printf 'install: warning: %s' "$secrets" >&2
-  printf 'install: chmod 640 %s, or move those values to NETWATCH_WEBHOOK / NETWATCH_SNMP_COMMUNITY\n' "$APP_DIR/network.json" >&2
+  printf 'install: chmod 640 %s, or move those values to NETWATCH_WEBHOOK / NETWATCH_HEARTBEAT / NETWATCH_SNMP_COMMUNITY\n' "$APP_DIR/network.json" >&2
 fi
 
 # ping is the one check that depends on the host rather than on the config: a missing binary, a
@@ -461,6 +464,7 @@ else
 # point into, so install.sh renders those directories into ReadWritePaths= when they are moved
 # out of it — otherwise a saved config or a written journal would fail with nothing saying why.
 # NETWATCH_WEBHOOK=https://example.invalid/netwatch
+# NETWATCH_HEARTBEAT=https://example.invalid/ping
 # NETWATCH_SMTP_PASSWORD=change-me
 # NETWATCH_SNMP_COMMUNITY=public
 #

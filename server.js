@@ -8,6 +8,13 @@ const { Monitor, maintenanceOf, maintenanceAt, maintenancePeriod } = require('./
 const { Journal } = require('./lib/journal');
 const { SseHub } = require('./lib/sse');
 const { readEmailSettings } = require('./lib/smtp');
+const {
+  DEFAULT_EVERY_MS,
+  MIN_EVERY_MS,
+  MAX_EVERY_MS,
+  validEveryMs,
+  parseHeartbeatUrl,
+} = require('./lib/heartbeat');
 const { snmpWalk, WALK_ROOT, MAX_EXTRA_OIDS, valueText } = require('./lib/snmp');
 const { version: VERSION } = require('./package.json');
 
@@ -41,6 +48,9 @@ const MAX_IMPORT_BODY = 262144;
 // An env webhook outranks the file, so the dashboard cannot set one while this is in play: it
 // would report success and deliver to the other URL.
 const ENV_WEBHOOK = (process.env.NETWATCH_WEBHOOK || '').trim();
+// An external heartbeat URL is usually a bearer token, so an env override keeps it out of the
+// file while still outranking anything a dashboard save or a reload would put there.
+const ENV_HEARTBEAT = (process.env.NETWATCH_HEARTBEAT || '').trim();
 // The one secret email alerting needs, and the only place it is read from: a password in
 // network.json would be rewritten into every dashboard save and every backup of the file.
 const ENV_SMTP_PASSWORD = process.env.NETWATCH_SMTP_PASSWORD || '';
@@ -132,6 +142,7 @@ const monitor = new Monitor(config, journal, {
   webhook: ENV_WEBHOOK || null,
   community: process.env.NETWATCH_SNMP_COMMUNITY || '',
   smtpPassword: ENV_SMTP_PASSWORD,
+  heartbeat: ENV_HEARTBEAT || '',
 });
 const hub = new SseHub();
 let broadcastTimer = null;
@@ -397,6 +408,14 @@ function exposedSecrets() {
   const webhooks = webhooksIn(config.alerts);
   if ('webhook' in webhooks) found.push('alerts.webhook');
   if ('webhooks' in webhooks) found.push('alerts.webhooks');
+  if (
+    config.heartbeat &&
+    typeof config.heartbeat === 'object' &&
+    typeof config.heartbeat.url === 'string' &&
+    config.heartbeat.url.trim()
+  ) {
+    found.push('heartbeat.url');
+  }
   for (const node of config.nodes || []) {
     const check = node.check || {};
     if (typeof check.community === 'string' && check.community) {
@@ -414,7 +433,7 @@ function exposedSecrets() {
   // The service group is meant to read it; the world is not.
   if (!(mode & 0o004)) return [];
   return [
-    `${found.join(', ')} can be read by others in ${CONFIG_PATH} (${mode.toString(8)}) — chmod 640 it, or move the value to NETWATCH_WEBHOOK / NETWATCH_SNMP_COMMUNITY`,
+    `${found.join(', ')} can be read by others in ${CONFIG_PATH} (${mode.toString(8)}) — chmod 640 it, or move the value to NETWATCH_WEBHOOK / NETWATCH_HEARTBEAT / NETWATCH_SNMP_COMMUNITY`,
   ];
 }
 
@@ -432,6 +451,27 @@ function configProblems(raw) {
   if (!Array.isArray(raw.nodes)) problems.push('"nodes" must be an array');
   if (raw.mode && raw.mode !== 'demo' && raw.mode !== 'live') {
     problems.push(`mode "${raw.mode}" must be demo or live`);
+  }
+  // The external heartbeat is checked here too, so --check and a reload refuse a URL no
+  // transport can reach or an interval the timer would ignore.
+  if (raw.heartbeat != null) {
+    const heartbeat = raw.heartbeat;
+    if (typeof heartbeat !== 'object' || Array.isArray(heartbeat)) {
+      problems.push('"heartbeat" must be an object with url and everyMs');
+    } else {
+      if (heartbeat.url != null) {
+        if (typeof heartbeat.url !== 'string') {
+          problems.push('heartbeat.url must be an http or https URL');
+        } else if (heartbeat.url.trim() && !parseHeartbeatUrl(heartbeat.url)) {
+          problems.push('heartbeat.url must be an http or https URL');
+        }
+      }
+      if (heartbeat.everyMs != null && !validEveryMs(heartbeat.everyMs)) {
+        problems.push(
+          `heartbeat.everyMs must be a whole number of milliseconds from ${MIN_EVERY_MS} to ${MAX_EVERY_MS}`,
+        );
+      }
+    }
   }
   // The webhook is checked here too, so a hand edit that reload would otherwise adopt cannot
   // leave a monitor that believes it will deliver to a URL no transport can reach.
@@ -1478,7 +1518,9 @@ function webhookLocked(res) {
 async function setAlertsRoute(req, res) {
   const body = await readJson(req);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
-  if (webhookLocked(res)) return;
+  // Only a request that touches the webhooks is refused while the env pins them: quietMs,
+  // email and the heartbeat are independent settings and stay editable.
+  if (('webhook' in body || 'webhooksOff' in body) && webhookLocked(res)) return;
 
   const current = config.alerts || {};
   // Always a string, so a save that only touches email does not look like a webhook being cleared.
@@ -1519,6 +1561,57 @@ async function setAlertsRoute(req, res) {
     }
   }
 
+  // The heartbeat URL follows the same write-only rule as a webhook URL: the page sends a new
+  // one but never receives the old one. A body with no url keeps the current URL, so saving the
+  // interval alone cannot silently turn the heartbeat off.
+  const beforeHeartbeat = config.heartbeat;
+  const currentHeartbeat =
+    beforeHeartbeat && typeof beforeHeartbeat === 'object' && !Array.isArray(beforeHeartbeat) ? beforeHeartbeat : {};
+  let nextHeartbeat = beforeHeartbeat;
+  let heartbeatTouched = false;
+  if ('heartbeat' in body) {
+    heartbeatTouched = true;
+    const incoming = body.heartbeat;
+    if (incoming == null || incoming === '') {
+      if (ENV_HEARTBEAT) {
+        return send(res, 409, { error: 'NETWATCH_HEARTBEAT is set for this process — change it where it is set instead' });
+      }
+      nextHeartbeat = undefined;
+    } else if (typeof incoming !== 'object' || Array.isArray(incoming)) {
+      return send(res, 400, { error: 'Heartbeat must be an object with url and everyMs, or null to turn it off' });
+    } else {
+      const everyMs =
+        incoming.everyMs == null || incoming.everyMs === ''
+          ? currentHeartbeat.everyMs != null
+            ? currentHeartbeat.everyMs
+            : DEFAULT_EVERY_MS
+          : Number(incoming.everyMs);
+      if (!validEveryMs(everyMs)) {
+        return send(res, 400, {
+          error: `Heartbeat interval must be a whole number of milliseconds from ${MIN_EVERY_MS} to ${MAX_EVERY_MS}`,
+        });
+      }
+      let url;
+      if (ENV_HEARTBEAT) {
+        if ('url' in incoming && String(incoming.url == null ? '' : incoming.url).trim()) {
+          return send(res, 409, { error: 'NETWATCH_HEARTBEAT is set for this process — change it where it is set instead' });
+        }
+        url = typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
+      } else if ('url' in incoming) {
+        url = String(incoming.url == null ? '' : incoming.url).trim();
+        if (url && !parseHeartbeatUrl(url)) {
+          return send(res, 400, { error: 'Heartbeat URL must be an http or https URL' });
+        }
+      } else {
+        url = typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
+      }
+      // With no URL the heartbeat is off. Under an env URL, the interval still belongs in the
+      // file so it survives a restart and a downloaded backup.
+      if (url || ENV_HEARTBEAT) nextHeartbeat = { ...(url ? { url } : {}), everyMs };
+      else nextHeartbeat = undefined;
+    }
+  }
+
   const next = { ...current, webhook, quietMs, repeatMs };
   if (webhooksOff) {
     delete next.webhook;
@@ -1535,16 +1628,33 @@ async function setAlertsRoute(req, res) {
     monitor.configureAlerts(current);
     return send(res, 400, { error: emailProblem });
   }
+  if (heartbeatTouched) {
+    const heartbeatProblem = monitor.configureHeartbeat(nextHeartbeat || null);
+    if (heartbeatProblem) {
+      monitor.configureAlerts(current);
+      monitor.configureEmail(current.email);
+      return send(res, 400, { error: heartbeatProblem });
+    }
+  }
 
   const before = config.alerts;
   config.alerts = next;
+  if (heartbeatTouched) {
+    if (nextHeartbeat === undefined) delete config.heartbeat;
+    else config.heartbeat = nextHeartbeat;
+  }
   try {
     saveConfig();
   } catch (err) {
     if (before === undefined) delete config.alerts;
     else config.alerts = before;
+    if (heartbeatTouched) {
+      if (beforeHeartbeat === undefined) delete config.heartbeat;
+      else config.heartbeat = beforeHeartbeat;
+    }
     monitor.configureAlerts(current);
     monitor.configureEmail(before && before.email);
+    if (heartbeatTouched) monitor.configureHeartbeat(beforeHeartbeat || null);
     return send(res, 500, { error: `Could not save config: ${err.message}` });
   }
 
@@ -1558,6 +1668,18 @@ async function setAlertsRoute(req, res) {
   // Only when it actually changed: a save of the webhook alone must not claim to have set email.
   if ('email' in body && JSON.stringify(email || null) !== JSON.stringify(current.email || null)) {
     note.push(email ? 'Email alerts set' : 'Email alerts removed');
+  }
+  if (heartbeatTouched) {
+    if (nextHeartbeat === undefined) note.push('External heartbeat turned off');
+    else if (!beforeHeartbeat) note.push('External heartbeat set');
+    else {
+      const beforeUrl = typeof beforeHeartbeat.url === 'string' ? beforeHeartbeat.url : '';
+      const nextUrl = typeof nextHeartbeat.url === 'string' ? nextHeartbeat.url : '';
+      if (beforeUrl !== nextUrl) note.push('External heartbeat URL changed');
+      if ((beforeHeartbeat.everyMs ?? DEFAULT_EVERY_MS) !== nextHeartbeat.everyMs) {
+        note.push(`External heartbeat every ${Math.round(nextHeartbeat.everyMs / 1000)} s`);
+      }
+    }
   }
   monitor.describeChange(note.join(', ') || 'Alert settings saved');
   return send(res, 200, monitor.snapshot());
@@ -1793,9 +1915,11 @@ function removeMaintenanceRoute(res, id) {
   return send(res, 200, monitor.snapshot());
 }
 
-// The config as a file to keep, with the webhook URLs left out: they can carry tokens, and the
-// download is meant to be copied around as a backup. The file it writes can be uploaded again; the
-// webhooks are set again from the dashboard, just as they were the first time.
+// The config as a file to keep, with the webhook and heartbeat URLs left out: they can carry
+// tokens, and the download is meant to be copied around as a backup. The file it writes can be
+// uploaded again; an upload with no URL keeps the one in use, so a round trip does not turn the
+// heartbeat off. The file itself is written by the browser, not this server, so it stays a
+// manual backup rather than a second copy of the secrets.
 function downloadConfigRoute(res) {
   let raw;
   try {
@@ -1809,6 +1933,19 @@ function downloadConfigRoute(res) {
     delete alerts.webhooks;
     if (Object.keys(alerts).length) raw.alerts = alerts;
     else delete raw.alerts;
+  }
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    raw.heartbeat &&
+    typeof raw.heartbeat === 'object' &&
+    !Array.isArray(raw.heartbeat)
+  ) {
+    const heartbeat = { ...raw.heartbeat };
+    delete heartbeat.url;
+    if (Object.keys(heartbeat).length) raw.heartbeat = heartbeat;
+    else delete raw.heartbeat;
   }
   const body = `${JSON.stringify(raw, null, 2)}\n`;
   res.writeHead(200, {
@@ -1824,6 +1961,8 @@ function downloadConfigRoute(res) {
 // uses. The file it replaces is kept in the history first, so an import is undone the same way a
 // dashboard save is. A file with neither webhook field keeps the webhooks in use, because the
 // download leaves their URLs out; a file that sets either field, even to empty, replaces them.
+// The heartbeat URL follows the same rule: missing from the upload means keep the current one,
+// while `heartbeat: null`, an empty url or another URL replaces it.
 async function importConfigRoute(req, res) {
   const body = await readJson(req, MAX_IMPORT_BODY);
   if (
@@ -1844,8 +1983,37 @@ async function importConfigRoute(req, res) {
   const setsWebhooks = 'webhook' in alerts || 'webhooks' in alerts;
   const kept = setsWebhooks ? {} : webhooksIn(config.alerts);
   const keptWebhooks = !setsWebhooks && Object.keys(kept).length > 0;
-  if (keptWebhooks) {
-    incoming.alerts = { ...alerts, ...kept };
+  if (keptWebhooks) incoming.alerts = { ...alerts, ...kept };
+
+  // A downloaded file has the heartbeat URL stripped but keeps its interval. A file that names
+  // no URL therefore keeps the URL in use; an explicit null or empty url turns it off.
+  const currentHeartbeat =
+    config.heartbeat && typeof config.heartbeat === 'object' && !Array.isArray(config.heartbeat)
+      ? config.heartbeat
+      : {};
+  const currentHeartbeatUrl =
+    typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
+  const incomingHeartbeat = incoming.heartbeat;
+  const heartbeatNamesUrl =
+    incomingHeartbeat === null ||
+    (incomingHeartbeat &&
+      typeof incomingHeartbeat === 'object' &&
+      !Array.isArray(incomingHeartbeat) &&
+      'url' in incomingHeartbeat);
+  const keptHeartbeat = Boolean(currentHeartbeatUrl) && !heartbeatNamesUrl;
+  if (keptHeartbeat) {
+    const block =
+      incomingHeartbeat && typeof incomingHeartbeat === 'object' && !Array.isArray(incomingHeartbeat)
+        ? incomingHeartbeat
+        : {};
+    const everyMs = block.everyMs != null ? block.everyMs : currentHeartbeat.everyMs;
+    incoming.heartbeat = {
+      ...block,
+      url: currentHeartbeatUrl,
+      ...(everyMs != null ? { everyMs } : {}),
+    };
+  }
+  if (keptWebhooks || keptHeartbeat) {
     const after = configProblems(incoming);
     if (after.length) return send(res, 422, { problems: after });
   }
@@ -1857,12 +2025,21 @@ async function importConfigRoute(req, res) {
   } catch (err) {
     return send(res, 500, { error: `Could not write config: ${err.message}` });
   }
+  const keptNotes = [];
+  if (keptWebhooks) keptNotes.push('current webhooks kept');
+  if (keptHeartbeat) keptNotes.push('current heartbeat kept');
   monitor.describeChange(
-    `Imported ${CONFIG_PATH} from an uploaded file${keptWebhooks ? ' (current webhooks kept)' : ''}`,
+    `Imported ${CONFIG_PATH} from an uploaded file${keptNotes.length ? ` (${keptNotes.join(', ')})` : ''}`,
   );
   const report = reloadConfig();
   if (!report.ok) return send(res, 422, report);
-  return send(res, 200, { ...report, keptWebhooks, versions: listHistory(), state: monitor.snapshot() });
+  return send(res, 200, {
+    ...report,
+    keptWebhooks,
+    keptHeartbeat,
+    versions: listHistory(),
+    state: monitor.snapshot(),
+  });
 }
 
 function history(res, url) {
@@ -2279,6 +2456,19 @@ function reloadConfig() {
     } else {
       config.alerts = next.alerts || {};
       changed.push('alert settings');
+    }
+  }
+  // The external heartbeat is adopted on its own too, so a hand edit takes effect without a
+  // restart. An env NETWATCH_HEARTBEAT still supplies the URL; the interval follows the file.
+  const nextHeartbeat = next.heartbeat;
+  if (JSON.stringify(nextHeartbeat ?? null) !== JSON.stringify(config.heartbeat ?? null)) {
+    const problem = monitor.configureHeartbeat(nextHeartbeat ?? null);
+    if (problem) {
+      console.error(`netwatch: SIGHUP: heartbeat not adopted — ${problem}`);
+    } else {
+      if (nextHeartbeat == null) delete config.heartbeat;
+      else config.heartbeat = nextHeartbeat;
+      changed.push('heartbeat');
     }
   }
   // Maintenance windows are adopted even while an env webhook pins another setting: they are

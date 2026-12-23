@@ -1813,6 +1813,7 @@ function apply(next) {
   if ($('alerts-dialog').open) {
     fillWebhooks(next.alerts || {});
     fillQueue(next.alerts || {}, next.now);
+    fillHeartbeat(next.heartbeat || {});
     $('alerts-state').textContent = alertsStateText(next.alerts || {});
   }
   if ($('maint-dialog').open) fillMaintenance(next);
@@ -1875,6 +1876,13 @@ function renderNotice(next) {
       ? ` since ${new Date(alerts.email.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
       : '';
     text = `Email alerts are failing${at} (${alerts.email.lastError}) — the webhook, if one is set, is still delivering.`;
+    tone = 'bad';
+  } else if (next.heartbeat && next.heartbeat.configured && next.heartbeat.lastError) {
+    const heartbeat = next.heartbeat;
+    const at = heartbeat.lastErrorAt
+      ? ` since ${new Date(heartbeat.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
+      : '';
+    text = `External heartbeat is failing${at} (${heartbeat.lastError}) — your heartbeat service may report Netwatch as silent.`;
     tone = 'bad';
   } else if (next.journal && next.journal.lastError) {
     // The checks keep running and the page keeps updating while none of it reaches the disk, so
@@ -2730,6 +2738,37 @@ function fillWebhooks(alerts) {
   $('alerts-off').hidden = !targets.length || locked;
 }
 
+// The external heartbeat is one write-only URL and an interval. It is shown with its last
+// success or error, never the URL itself, so the page can say whether the outside world last
+// heard from this process without holding a token that could silence it.
+function heartbeatStatusText(heartbeat) {
+  const beat = heartbeat || {};
+  if (beat.lastError) {
+    const at = beat.lastErrorAt
+      ? ` at ${new Date(beat.lastErrorAt).toLocaleTimeString([], { hour12: false })}`
+      : '';
+    return `Failing${at}: ${beat.lastError}`;
+  }
+  if (beat.lastSentAt) return `Last sent ${new Date(beat.lastSentAt).toLocaleString()}`;
+  if (beat.configured) return 'No heartbeat sent yet.';
+  return 'No heartbeat URL set.';
+}
+
+function fillHeartbeat(heartbeat) {
+  const beat = heartbeat || {};
+  const locked = Boolean(beat.locked);
+  $('heartbeat-state').textContent = heartbeatStatusText(beat);
+  if (document.activeElement !== $('heartbeat-every')) {
+    $('heartbeat-every').value = beat.everyMs != null ? beat.everyMs : 300000;
+  }
+  $('heartbeat-url').disabled = locked;
+  $('heartbeat-url').placeholder = locked ? 'Set by NETWATCH_HEARTBEAT' : 'https://hc-ping.com/…';
+  $('heartbeat-off').hidden = !beat.configured || locked;
+  $('heartbeat-hint').textContent = locked
+    ? 'NETWATCH_HEARTBEAT is set for this process: its URL is changed where it is set. The interval can be changed here.'
+    : 'Write-only: a URL can carry a token, so it is never sent back. Leave it blank to keep the current URL; Turn off heartbeat clears it. The outside service alerts you when the requests stop.';
+}
+
 // The outbox as the dialog lists it: the host and event that are stuck, where the alert still
 // has to go, when it was queued and when it is next due. Retry sends it at once; Drop forgets
 // it for good.
@@ -2809,10 +2848,12 @@ function openAlerts() {
 
   $('webhook-name').value = '';
   $('webhook-url').value = '';
+  $('heartbeat-url').value = '';
   $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
   $('repeat-ms').value = alerts.repeatMs != null ? alerts.repeatMs : 0;
   fillWebhooks(alerts);
   fillQueue(alerts, next.now || Date.now());
+  fillHeartbeat(next.heartbeat || {});
   $('alerts-state').textContent = alertsStateText(alerts);
 
   // The block is editable here; the password is not, and never leaves the environment.
@@ -2897,6 +2938,20 @@ $('alert-settings').addEventListener('click', openAlerts);
 $('alerts-cancel').addEventListener('click', () => $('alerts-dialog').close());
 $('webhook-add').addEventListener('click', addWebhook);
 
+// The heartbeat inputs as the server expects them: a blank URL keeps the current one, which is
+// why an existing heartbeat is saved without a url field at all. Under NETWATCH_HEARTBEAT the
+// URL is disabled and only the interval is sent.
+function heartbeatFields() {
+  const beat = (state && state.heartbeat) || {};
+  const url = $('heartbeat-url').value.trim();
+  const rawEvery = $('heartbeat-every').value.trim();
+  const everyMs = rawEvery === '' ? 300000 : Number(rawEvery);
+  if (beat.locked) return { everyMs };
+  if (url) return { url, everyMs };
+  if (beat.configured) return { everyMs };
+  return null;
+}
+
 // The email inputs as the server expects them, or null when the section is empty. The fields open
 // filled in from the running config, so an empty one is a deliberate removal, not a stray save.
 function emailFields() {
@@ -2927,11 +2982,13 @@ $('alerts-form').addEventListener('submit', (event) => {
   const quietMs = rawQuiet === '' ? undefined : Number(rawQuiet);
   const repeatMs = rawRepeat === '' ? 0 : Number(rawRepeat);
   const email = emailFields();
+  const heartbeat = heartbeatFields();
   saveAlerts(
     {
       ...(quietMs === undefined ? {} : { quietMs }),
       repeatMs,
       email,
+      ...(heartbeat ? { heartbeat } : {}),
     },
     'Alert settings saved.',
   );
@@ -2941,6 +2998,9 @@ $('alerts-off').addEventListener('click', () =>
   saveAlerts({ webhooksOff: true }, 'All webhooks turned off.'),
 );
 $('email-off').addEventListener('click', () => saveAlerts({ email: null }, 'Email alerts removed.'));
+$('heartbeat-off').addEventListener('click', () =>
+  saveAlerts({ heartbeat: null }, 'External heartbeat turned off.'),
+);
 
 // One host's stored hourly buckets as a grid of local days, each row 24 hours from midnight.
 function localDayKey(date) {
