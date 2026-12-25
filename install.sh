@@ -363,7 +363,7 @@ differs() { [ -n "$1" ] && [ "$1" != "$2" ]; }
 if [ -f "$APP_DIR/network.json" ]; then
   say "keeping the existing $APP_DIR/network.json"
 else
-  # The config can carry a webhook URL with a token and SNMP communities, so it is not
+  # The config can carry a webhook or heartbeat URL with a token and SNMP communities, so it is not
   # world-readable: only the account the service runs as reads it, and it has to write the file
   # itself when the dashboard changes something.
   install -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0640 "$SRC/network.json" "$APP_DIR/"
@@ -429,12 +429,13 @@ if [ -n "$ping_hosts" ]; then
 fi
 
 # Service settings get a file of their own, which the unit reads before its Environment= lines:
-# mode, config and journal paths, the webhook, the SNMP community. It is created once and never
-# replaced, so an upgrade that rewrites the unit leaves the operator's settings alone.
+# mode, config and journal paths, the webhook and heartbeat URLs, the SNMP community. It is
+# created once and never replaced, so an upgrade that rewrites the unit leaves the operator's
+# settings alone.
 if [ -f "$ENV_FILE" ]; then
   say "keeping the existing $ENV_FILE"
   # An install from before this file was 0640 left it world-readable, which is the one property
-  # that matters when a webhook URL in there carries a token. Everything outside 0640 is dropped
+  # that matters when a webhook or heartbeat URL in there carries a token. Everything outside 0640 is dropped
   # and nothing is ever added, so a file an operator made stricter stays stricter.
   env_mode=$(stat -c %a "$ENV_FILE" 2>/dev/null) || env_mode=
   if [ -n "$env_mode" ]; then
@@ -451,8 +452,8 @@ else
 # install.sh creates this file once and never rewrites it, so anything set here survives an
 # upgrade. Uncomment a line to set it.
 #
-# It is created 0640 and owned by root and the service group, so a webhook URL carrying a token
-# stays out of world read.
+# It is created 0640 and owned by root and the service group, so a webhook or heartbeat URL
+# carrying a token stays out of world read.
 #
 # HOST and PORT are not set here: the unit pins HOST, and install.sh renders the port into that
 # line and then waits for the service on it, so moving it is `sudo PORT=8081 ./install.sh`.

@@ -14,6 +14,7 @@ const {
   MAX_EVERY_MS,
   validEveryMs,
   parseHeartbeatUrl,
+  heartbeatProblem,
 } = require('./lib/heartbeat');
 const { snmpWalk, WALK_ROOT, MAX_EXTRA_OIDS, valueText } = require('./lib/snmp');
 const { version: VERSION } = require('./package.json');
@@ -455,23 +456,8 @@ function configProblems(raw) {
   // The external heartbeat is checked here too, so --check and a reload refuse a URL no
   // transport can reach or an interval the timer would ignore.
   if (raw.heartbeat != null) {
-    const heartbeat = raw.heartbeat;
-    if (typeof heartbeat !== 'object' || Array.isArray(heartbeat)) {
-      problems.push('"heartbeat" must be an object with url and everyMs');
-    } else {
-      if (heartbeat.url != null) {
-        if (typeof heartbeat.url !== 'string') {
-          problems.push('heartbeat.url must be an http or https URL');
-        } else if (heartbeat.url.trim() && !parseHeartbeatUrl(heartbeat.url)) {
-          problems.push('heartbeat.url must be an http or https URL');
-        }
-      }
-      if (heartbeat.everyMs != null && !validEveryMs(heartbeat.everyMs)) {
-        problems.push(
-          `heartbeat.everyMs must be a whole number of milliseconds from ${MIN_EVERY_MS} to ${MAX_EVERY_MS}`,
-        );
-      }
-    }
+    const problem = heartbeatProblem(raw.heartbeat);
+    if (problem) problems.push(problem);
   }
   // The webhook is checked here too, so a hand edit that reload would otherwise adopt cannot
   // leave a monitor that believes it will deliver to a URL no transport can reach.
@@ -1515,6 +1501,12 @@ function webhookLocked(res) {
   return true;
 }
 
+function heartbeatLocked(res) {
+  if (!ENV_HEARTBEAT) return false;
+  send(res, 409, { error: 'NETWATCH_HEARTBEAT is set for this process — change it where it is set instead' });
+  return true;
+}
+
 async function setAlertsRoute(req, res) {
   const body = await readJson(req);
   if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
@@ -1567,48 +1559,37 @@ async function setAlertsRoute(req, res) {
   const beforeHeartbeat = config.heartbeat;
   const currentHeartbeat =
     beforeHeartbeat && typeof beforeHeartbeat === 'object' && !Array.isArray(beforeHeartbeat) ? beforeHeartbeat : {};
+  const fileHeartbeatUrl = typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
   let nextHeartbeat = beforeHeartbeat;
   let heartbeatTouched = false;
   if ('heartbeat' in body) {
     heartbeatTouched = true;
     const incoming = body.heartbeat;
     if (incoming == null || incoming === '') {
-      if (ENV_HEARTBEAT) {
-        return send(res, 409, { error: 'NETWATCH_HEARTBEAT is set for this process — change it where it is set instead' });
-      }
+      if (heartbeatLocked(res)) return;
       nextHeartbeat = undefined;
     } else if (typeof incoming !== 'object' || Array.isArray(incoming)) {
       return send(res, 400, { error: 'Heartbeat must be an object with url and everyMs, or null to turn it off' });
     } else {
-      const everyMs =
-        incoming.everyMs == null || incoming.everyMs === ''
-          ? currentHeartbeat.everyMs != null
-            ? currentHeartbeat.everyMs
-            : DEFAULT_EVERY_MS
-          : Number(incoming.everyMs);
+      const saved = currentHeartbeat.everyMs != null ? currentHeartbeat.everyMs : DEFAULT_EVERY_MS;
+      const everyMs = incoming.everyMs == null || incoming.everyMs === '' ? saved : Number(incoming.everyMs);
       if (!validEveryMs(everyMs)) {
         return send(res, 400, {
           error: `Heartbeat interval must be a whole number of milliseconds from ${MIN_EVERY_MS} to ${MAX_EVERY_MS}`,
         });
       }
-      let url;
-      if (ENV_HEARTBEAT) {
-        if ('url' in incoming && String(incoming.url == null ? '' : incoming.url).trim()) {
-          return send(res, 409, { error: 'NETWATCH_HEARTBEAT is set for this process — change it where it is set instead' });
-        }
-        url = typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
-      } else if ('url' in incoming) {
+      let url = fileHeartbeatUrl;
+      if ('url' in incoming) {
         url = String(incoming.url == null ? '' : incoming.url).trim();
-        if (url && !parseHeartbeatUrl(url)) {
+        if (url && heartbeatLocked(res)) return;
+        if (url && !ENV_HEARTBEAT && !parseHeartbeatUrl(url)) {
           return send(res, 400, { error: 'Heartbeat URL must be an http or https URL' });
         }
-      } else {
-        url = typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
       }
       // With no URL the heartbeat is off. Under an env URL, the interval still belongs in the
       // file so it survives a restart and a downloaded backup.
-      if (url || ENV_HEARTBEAT) nextHeartbeat = { ...(url ? { url } : {}), everyMs };
-      else nextHeartbeat = undefined;
+      if (ENV_HEARTBEAT) url = fileHeartbeatUrl;
+      nextHeartbeat = url || ENV_HEARTBEAT ? { ...(url ? { url } : {}), everyMs } : undefined;
     }
   }
 
@@ -1994,21 +1975,17 @@ async function importConfigRoute(req, res) {
   const currentHeartbeatUrl =
     typeof currentHeartbeat.url === 'string' ? currentHeartbeat.url.trim() : '';
   const incomingHeartbeat = incoming.heartbeat;
+  // configProblems already let this through as null, undefined or a plain object.
   const heartbeatNamesUrl =
-    incomingHeartbeat === null ||
-    (incomingHeartbeat &&
-      typeof incomingHeartbeat === 'object' &&
-      !Array.isArray(incomingHeartbeat) &&
-      'url' in incomingHeartbeat);
+    incomingHeartbeat === null || (incomingHeartbeat && 'url' in incomingHeartbeat);
   const keptHeartbeat = Boolean(currentHeartbeatUrl) && !heartbeatNamesUrl;
   if (keptHeartbeat) {
-    const block =
-      incomingHeartbeat && typeof incomingHeartbeat === 'object' && !Array.isArray(incomingHeartbeat)
-        ? incomingHeartbeat
-        : {};
-    const everyMs = block.everyMs != null ? block.everyMs : currentHeartbeat.everyMs;
+    const everyMs =
+      incomingHeartbeat && incomingHeartbeat.everyMs != null
+        ? incomingHeartbeat.everyMs
+        : currentHeartbeat.everyMs;
     incoming.heartbeat = {
-      ...block,
+      ...(incomingHeartbeat || {}),
       url: currentHeartbeatUrl,
       ...(everyMs != null ? { everyMs } : {}),
     };

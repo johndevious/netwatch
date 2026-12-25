@@ -255,7 +255,7 @@
             <p class="hint" id="heartbeat-state">No heartbeat URL set.</p>
             <div class="row">
               <label>
-                Ping URL
+                URL
                 <input id="heartbeat-url" type="url" placeholder="https://hc-ping.com/…" />
               </label>
               <label>
@@ -300,7 +300,7 @@
           <button type="button" class="mute-btn" id="config-upload">Upload network.json</button>
           <input type="file" id="config-file" accept=".json,application/json" hidden />
         </div>
-        <p class="hint">The download leaves out webhook URLs, because they can carry tokens. Uploading a file replaces the whole config after it passes the same checks as a reload; when the file has no webhook fields, the current webhooks are kept.</p>
+        <p class="hint">The download leaves out webhook URLs and the heartbeat URL, because they can carry tokens. Uploading a file replaces the whole config after it passes the same checks as a reload; a file with no webhook fields keeps the current webhooks, and one with no heartbeat URL keeps the current heartbeat URL.</p>
         <ul class="history-list" id="history-list"></ul>
         <div class="confirm-actions">
           <button type="submit" value="cancel" class="ghost">Close</button>

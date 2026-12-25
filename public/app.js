@@ -3230,9 +3230,9 @@ async function restoreVersion(version, button) {
 }
 
 // The config as a file: a download to keep a copy, and an upload that replaces the whole file
-// after the same checks a reload runs. The download leaves webhook URLs out, because they can
-// carry tokens and the file is made to be copied around; uploading it again keeps the current
-// webhooks, so a backup round trip does not stop alerting.
+// after the same checks a reload runs. The download leaves webhook and heartbeat URLs out,
+// because they can carry tokens and the file is made to be copied around; uploading it again
+// keeps the current URLs, so a backup round trip does not stop alerting or the heartbeat.
 $('config-download').addEventListener('click', async () => {
   const message = $('history-msg');
   message.className = 'form-msg';
@@ -3250,7 +3250,7 @@ $('config-download').addEventListener('click', async () => {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     message.className = 'form-msg';
-    message.textContent = 'Downloaded network.json (webhook URLs left out).';
+    message.textContent = 'Downloaded network.json (webhook and heartbeat URLs left out).';
   } catch (err) {
     message.className = 'form-msg err';
     message.textContent = err.message || 'Could not download the config';
