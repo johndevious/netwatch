@@ -2691,10 +2691,25 @@ function alertsStateText(alerts) {
     : 'Nothing is set, so nothing is delivered.';
 }
 
+// The bodies a webhook can ask for: JSON is the alert object, the rest are the small shapes chat
+// and push services read without a relay. The server keeps the same list.
+const WEBHOOK_FORMATS = [
+  ['json', 'JSON'],
+  ['slack', 'Slack'],
+  ['discord', 'Discord'],
+  ['ntfy', 'ntfy'],
+  ['gotify', 'Gotify'],
+];
+
 function webhookStatusText(target) {
   if (target.lastError) return `failing: ${target.lastError}`;
   if (target.lastDeliveredAt) return `last delivered ${new Date(target.lastDeliveredAt).toLocaleString()}`;
   return 'no alert delivered yet';
+}
+
+function webhookFormatLabel(format) {
+  const match = WEBHOOK_FORMATS.find(([id]) => id === format);
+  return match ? match[1] : format || 'JSON';
 }
 
 function fillWebhooks(alerts) {
@@ -2718,6 +2733,25 @@ function fillWebhooks(alerts) {
     detail.textContent = webhookStatusText(target);
     detail.title = detail.textContent;
     item.append(name, detail);
+    const format = target.format || 'json';
+    if (!locked && target.id !== 'default') {
+      const pick = document.createElement('select');
+      pick.className = 'webhook-format';
+      pick.title = `Body format for ${target.name}`;
+      pick.setAttribute('aria-label', `Body format for ${target.name}`);
+      setSelectOptions(pick, WEBHOOK_FORMATS, format);
+      pick.addEventListener('change', () => changeWebhookFormat(target.id, pick, format));
+      item.append(pick);
+    } else {
+      const fixed = document.createElement('span');
+      fixed.className = 'webhook-format-fixed';
+      fixed.textContent = webhookFormatLabel(format);
+      fixed.title =
+        target.id === 'default'
+          ? 'The single Webhook entry always uses JSON. Add a webhook with a format to choose the body.'
+          : 'NETWATCH_WEBHOOK is set for this process; its format comes from NETWATCH_WEBHOOK_FORMAT.';
+      item.append(fixed);
+    }
     if (!locked) {
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -2731,10 +2765,11 @@ function fillWebhooks(alerts) {
 
   $('webhook-name').disabled = locked;
   $('webhook-url').disabled = locked;
+  $('webhook-format').disabled = locked;
   $('webhook-add').disabled = locked;
   $('webhook-hint').textContent = locked
-    ? 'NETWATCH_WEBHOOK is set for this process: it is the one webhook in use, and it is changed where it is set.'
-    : 'Write-only: a URL can carry a token, so it is never sent back. Each alert goes to every webhook listed here; up to 5 can be set.';
+    ? 'NETWATCH_WEBHOOK is set for this process: it is the one webhook in use, and its URL and format are changed where they are set.'
+    : 'Write-only: a URL can carry a token, so it is never sent back. Format picks the body: JSON, Slack, Discord, ntfy or Gotify. Each alert goes to every webhook listed here; up to 5 can be set.';
   $('alerts-off').hidden = !targets.length || locked;
 }
 
@@ -2848,6 +2883,7 @@ function openAlerts() {
 
   $('webhook-name').value = '';
   $('webhook-url').value = '';
+  setSelectOptions($('webhook-format'), WEBHOOK_FORMATS, 'json');
   $('heartbeat-url').value = '';
   $('quiet-ms').value = alerts.quietMs != null ? alerts.quietMs : 60000;
   $('repeat-ms').value = alerts.repeatMs != null ? alerts.repeatMs : 0;
@@ -2877,6 +2913,7 @@ async function addWebhook() {
   const message = $('alerts-msg');
   const name = $('webhook-name').value.trim();
   const url = $('webhook-url').value.trim();
+  const format = $('webhook-format').value;
   if (!url) {
     message.className = 'form-msg err';
     message.textContent = 'A webhook needs a URL.';
@@ -2886,17 +2923,45 @@ async function addWebhook() {
   message.className = 'form-msg';
   message.textContent = 'Adding…';
   try {
-    const res = await mutate('/api/webhooks', { method: 'POST', body: JSON.stringify({ name, url }) });
+    const res = await mutate('/api/webhooks', {
+      method: 'POST',
+      body: JSON.stringify({ name, url, format }),
+    });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
     apply(payload);
     $('webhook-name').value = '';
     $('webhook-url').value = '';
+    $('webhook-format').value = 'json';
     message.className = 'form-msg';
     message.textContent = 'Webhook added.';
   } catch (err) {
     message.className = 'form-msg err';
     message.textContent = err.message || 'Could not add that webhook';
+  }
+}
+
+// The URL stays write-only, so changing the body a target reads must not ask for it again.
+async function changeWebhookFormat(id, select, previous) {
+  const message = $('alerts-msg');
+  select.disabled = true;
+  message.className = 'form-msg';
+  message.textContent = 'Saving…';
+  try {
+    const res = await mutate(`/api/webhooks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ format: select.value }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(payload.error || `the server answered ${res.status}`);
+    apply(payload);
+    message.className = 'form-msg';
+    message.textContent = 'Webhook format saved.';
+  } catch (err) {
+    select.disabled = false;
+    select.value = previous;
+    message.className = 'form-msg err';
+    message.textContent = err.message || 'Could not change that webhook format';
   }
 }
 

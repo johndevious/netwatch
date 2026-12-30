@@ -16,6 +16,7 @@ const {
   parseHeartbeatUrl,
   heartbeatProblem,
 } = require('./lib/heartbeat');
+const { WEBHOOK_FORMATS, DEFAULT_WEBHOOK_FORMAT, webhookFormat } = require('./lib/alerts');
 const { snmpWalk, WALK_ROOT, MAX_EXTRA_OIDS, valueText } = require('./lib/snmp');
 const { version: VERSION } = require('./package.json');
 
@@ -49,6 +50,9 @@ const MAX_IMPORT_BODY = 262144;
 // An env webhook outranks the file, so the dashboard cannot set one while this is in play: it
 // would report success and deliver to the other URL.
 const ENV_WEBHOOK = (process.env.NETWATCH_WEBHOOK || '').trim();
+// The env webhook's body format. The URL can stay out of the file, so its format can too; json is
+// what every target received before formats existed.
+const ENV_WEBHOOK_FORMAT = (process.env.NETWATCH_WEBHOOK_FORMAT || '').trim();
 // An external heartbeat URL is usually a bearer token, so an env override keeps it out of the
 // file while still outranking anything a dashboard save or a reload would put there.
 const ENV_HEARTBEAT = (process.env.NETWATCH_HEARTBEAT || '').trim();
@@ -141,6 +145,7 @@ if (walkIndex !== -1) {
 const journal = new Journal(JOURNAL_PATH);
 const monitor = new Monitor(config, journal, {
   webhook: ENV_WEBHOOK || null,
+  webhookFormat: ENV_WEBHOOK_FORMAT || '',
   community: process.env.NETWATCH_SNMP_COMMUNITY || '',
   smtpPassword: ENV_SMTP_PASSWORD,
   heartbeat: ENV_HEARTBEAT || '',
@@ -504,6 +509,9 @@ function configProblems(raw) {
             }
             if (typeof entry.url !== 'string' || !/^https?:\/\//i.test(entry.url.trim())) {
               problems.push(`${where} needs an http or https url`);
+            }
+            if (!webhookFormat(entry.format)) {
+              problems.push(`${where}.format must be one of ${WEBHOOK_FORMATS.join(', ')}`);
             }
           }
           if (webhookCount > MAX_WEBHOOKS) {
@@ -1686,6 +1694,23 @@ async function queuedAlertRoute(req, res) {
   return send(res, 200, monitor.snapshot());
 }
 
+// Writes changed webhook settings and puts the working targets back when the file cannot be
+// saved, so a failed write does not leave the process delivering through settings that are not
+// on disk.
+function saveWebhookSettings(next) {
+  const before = config.alerts;
+  config.alerts = next;
+  try {
+    saveConfig();
+    return null;
+  } catch (err) {
+    if (before === undefined) delete config.alerts;
+    else config.alerts = before;
+    monitor.configureAlerts(before || {});
+    return err;
+  }
+}
+
 // The second and later webhook destinations. Each has a small stable id so the outbox can say
 // which targets still owe an alert; the URL never travels back to the page, so it is only ever
 // written on the way in and dropped on the way out.
@@ -1711,6 +1736,10 @@ async function addWebhookRoute(req, res) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return send(res, 400, { error: 'Webhook URL must be an http or https URL' });
   }
+  const format = webhookFormat(body.format);
+  if (!format) {
+    return send(res, 400, { error: `Webhook format must be one of ${WEBHOOK_FORMATS.join(', ')}` });
+  }
   if ((legacy && name === 'Webhook') || list.some((entry) => entry && entry.name === name)) {
     return send(res, 400, { error: `A webhook named "${name}" is already set` });
   }
@@ -1718,20 +1747,16 @@ async function addWebhookRoute(req, res) {
   const taken = new Set([legacy ? 'default' : null, ...list.map((entry) => entry && entry.id)].filter(Boolean));
   let id = `w-${crypto.randomBytes(2).toString('hex')}`;
   while (taken.has(id)) id = `w-${crypto.randomBytes(2).toString('hex')}`;
-  const next = { ...current, webhooks: [...list, { id, name, url }] };
+  // JSON is the default, so it leaves the field out and a target written before formats existed
+  // stays the same shape.
+  const added = { id, name, url };
+  if (format !== DEFAULT_WEBHOOK_FORMAT) added.format = format;
+  const next = { ...current, webhooks: [...list, added] };
   const problem = monitor.configureAlerts(next);
   if (problem) return send(res, 400, { error: problem });
 
-  const before = config.alerts;
-  config.alerts = next;
-  try {
-    saveConfig();
-  } catch (err) {
-    if (before === undefined) delete config.alerts;
-    else config.alerts = before;
-    monitor.configureAlerts(before || {});
-    return send(res, 500, { error: `Could not save config: ${err.message}` });
-  }
+  const saveError = saveWebhookSettings(next);
+  if (saveError) return send(res, 500, { error: `Could not save config: ${saveError.message}` });
   monitor.describeChange(`Webhook ${name} added`);
   return send(res, 201, monitor.snapshot());
 }
@@ -1739,7 +1764,6 @@ async function addWebhookRoute(req, res) {
 function removeWebhookRoute(res, id) {
   if (webhookLocked(res)) return;
   const current = config.alerts || {};
-  const before = config.alerts;
   let next;
   let name;
   if (id === 'default') {
@@ -1760,16 +1784,50 @@ function removeWebhookRoute(res, id) {
   }
   const problem = monitor.configureAlerts(next);
   if (problem) return send(res, 400, { error: problem });
-  config.alerts = next;
-  try {
-    saveConfig();
-  } catch (err) {
-    if (before === undefined) delete config.alerts;
-    else config.alerts = before;
-    monitor.configureAlerts(before || {});
-    return send(res, 500, { error: `Could not save config: ${err.message}` });
-  }
+  const saveError = saveWebhookSettings(next);
+  if (saveError) return send(res, 500, { error: `Could not save config: ${saveError.message}` });
   monitor.describeChange(`Webhook ${name} removed`);
+  return send(res, 200, monitor.snapshot());
+}
+
+// The body format of one webhook, changed without asking for the URL again: the URL is
+// write-only, so removing and re-adding a target to change its format would mean pasting the
+// secret back. The legacy single webhook has no entry to carry a format, so it stays JSON.
+async function editWebhookRoute(req, res, id) {
+  const body = await readJson(req);
+  if (!body || typeof body !== 'object') return send(res, 400, { error: 'Invalid JSON body' });
+  if (webhookLocked(res)) return;
+  // A format change has to name a format: an empty body must not quietly reset the target to
+  // JSON.
+  const format = body.format == null || body.format === '' ? null : webhookFormat(body.format);
+  if (!format) {
+    return send(res, 400, { error: `Webhook format must be one of ${WEBHOOK_FORMATS.join(', ')}` });
+  }
+  const current = config.alerts || {};
+  const list = Array.isArray(current.webhooks) ? current.webhooks.slice() : [];
+  const index = list.findIndex((entry) => entry && entry.id === id);
+  if (index < 0) {
+    if (id === 'default' && typeof current.webhook === 'string' && current.webhook.trim()) {
+      return send(res, 400, {
+        error: 'The single webhook always uses the json format — add it as a new webhook to choose a format',
+      });
+    }
+    return send(res, 404, { error: 'No webhook has that id' });
+  }
+  const entry = list[index];
+  if (webhookFormat(entry.format) === format) return send(res, 200, monitor.snapshot());
+
+  const updated = { ...entry };
+  if (format === DEFAULT_WEBHOOK_FORMAT) delete updated.format;
+  else updated.format = format;
+  list[index] = updated;
+  const next = { ...current, webhooks: list };
+  const problem = monitor.configureAlerts(next);
+  if (problem) return send(res, 400, { error: problem });
+
+  const saveError = saveWebhookSettings(next);
+  if (saveError) return send(res, 500, { error: `Could not save config: ${saveError.message}` });
+  monitor.describeChange(`Webhook ${entry.name || 'Webhook'} format set to ${format}`);
   return send(res, 200, monitor.snapshot());
 }
 
@@ -2238,6 +2296,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/nodes' && req.method === 'POST') return await addNode(req, res);
 
     const webhookMatch = url.pathname.match(/^\/api\/webhooks\/([A-Za-z0-9_-]{1,32})$/);
+    if (webhookMatch && (req.method === 'PATCH' || req.method === 'PUT')) {
+      return await editWebhookRoute(req, res, webhookMatch[1]);
+    }
     if (webhookMatch && req.method === 'DELETE') return removeWebhookRoute(res, webhookMatch[1]);
 
     const maintenanceMatch = url.pathname.match(/^\/api\/maintenance\/([A-Za-z0-9_-]{1,32})$/);

@@ -200,9 +200,13 @@
                 URL
                 <input id="webhook-url" type="url" placeholder="https://…" />
               </label>
+              <label>
+                Format
+                <select id="webhook-format"></select>
+              </label>
             </div>
             <button type="button" class="ghost" id="webhook-add">Add webhook</button>
-            <p class="hint" id="webhook-hint">Write-only: a URL can carry a token, so it is never sent back. Each alert goes to every webhook listed here; up to 5 can be set.</p>
+            <p class="hint" id="webhook-hint">Write-only: a URL can carry a token, so it is never sent back. Format picks the body: JSON, Slack, Discord, ntfy or Gotify. Each alert goes to every webhook listed here; up to 5 can be set.</p>
           </fieldset>
           <label>
             Quiet period (ms)

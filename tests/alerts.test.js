@@ -40,7 +40,14 @@ function webhook(respond = () => 200) {
       raw += chunk;
     });
     req.on('end', () => {
-      requests.push({ method: req.method, headers: req.headers, body: raw ? JSON.parse(raw) : null });
+      // ntfy gets a plain-text body; the JSON formats keep the parsed object the other tests read.
+      let body = raw || null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        // A plain-text format is still readable as the raw string.
+      }
+      requests.push({ method: req.method, headers: req.headers, body });
       res.writeHead(respond(requests.length));
       res.end();
     });
@@ -1266,6 +1273,108 @@ describe('alerts', () => {
     // Stop the queued retry from outliving the test.
     alerts.outbox = [];
     if (alerts.pumpTimer) clearTimeout(alerts.pumpTimer);
+  });
+
+  test('sends each webhook the body its format names, with json as the default', async () => {
+    const plain = await webhook();
+    const slack = await webhook();
+    const discord = await webhook();
+    const ntfy = await webhook();
+    const gotify = await webhook();
+    const alerts = new Alerts(
+      {
+        quietMs: 0,
+        webhooks: [
+          { id: 'plain', name: 'Plain', url: plain.url },
+          { id: 'slack', name: 'Slack', url: slack.url, format: 'slack' },
+          { id: 'discord', name: 'Discord', url: discord.url, format: 'discord' },
+          { id: 'ntfy', name: 'ntfy', url: ntfy.url, format: 'ntfy' },
+          { id: 'gotify', name: 'Gotify', url: gotify.url, format: 'gotify' },
+        ],
+      },
+      true,
+    );
+    assert.deepEqual(
+      alerts.status.webhooks.map((target) => target.format),
+      ['json', 'slack', 'discord', 'ntfy', 'gotify'],
+    );
+
+    alerts.notify(alert('down', 'nas-01'));
+    const hooks = [plain, slack, discord, ntfy, gotify];
+    await waitFor(() => hooks.every((hook) => hook.requests.length === 1));
+
+    // JSON stays the alert object every webhook always got.
+    assert.equal(plain.requests[0].headers['content-type'], 'application/json');
+    assert.equal(plain.requests[0].body.event, 'down');
+    assert.equal(plain.requests[0].body.host, 'nas-01');
+
+    // Slack and Discord are chat messages with the human text.
+    assert.equal(slack.requests[0].headers['content-type'], 'application/json');
+    assert.match(slack.requests[0].body.text, /^\[Netwatch\] nas-01 is down/);
+    assert.match(slack.requests[0].body.text, /nas-01 is not responding/);
+    assert.equal(discord.requests[0].headers['content-type'], 'application/json');
+    assert.match(discord.requests[0].body.content, /^\[Netwatch\] nas-01 is down/);
+    assert.match(discord.requests[0].body.content, /nas-01 is not responding/);
+
+    // ntfy takes a plain body and a Title header; Gotify takes its message form.
+    assert.match(ntfy.requests[0].headers['content-type'], /^text\/plain/);
+    assert.equal(ntfy.requests[0].headers.title, '[Netwatch] nas-01 is down');
+    assert.match(ntfy.requests[0].body, /nas-01 is not responding/);
+    assert.equal(gotify.requests[0].body.title, '[Netwatch] nas-01 is down');
+    assert.match(gotify.requests[0].body.message, /nas-01 is not responding/);
+    assert.equal(gotify.requests[0].body.priority, 5);
+  });
+
+  test('refuses an unknown webhook format and keeps the target that was working', async () => {
+    const hook = await webhook();
+    const alerts = new Alerts(
+      { webhooks: [{ id: 'chat', name: 'Chat', url: hook.url, format: 'slack' }] },
+      true,
+    );
+
+    const problem = alerts.configure({
+      webhooks: [{ id: 'chat', name: 'Chat', url: hook.url, format: 'teams' }],
+    });
+
+    assert.match(problem, /Webhook format must be one of json, slack, discord, ntfy, gotify/);
+    assert.equal(alerts.status.webhooks[0].format, 'slack', 'a refused format changes nothing');
+    assert.equal(
+      alerts.configure({ webhooks: [{ id: 'chat', name: 'Chat', url: hook.url, format: 'discord' }] }),
+      null,
+    );
+    assert.equal(alerts.status.webhooks[0].format, 'discord');
+    assert.equal(
+      new Alerts({ webhooks: [{ id: 'x', url: hook.url, format: 'teams' }] }, true).enabled,
+      false,
+    );
+  });
+
+  test('cuts a grouped alert to what Discord and ntfy accept', async () => {
+    const discord = await webhook();
+    const ntfy = await webhook();
+    const alerts = new Alerts(
+      {
+        quietMs: 0,
+        webhooks: [
+          { id: 'discord', name: 'Discord', url: discord.url, format: 'discord' },
+          { id: 'ntfy', name: 'ntfy', url: ntfy.url, format: 'ntfy' },
+        ],
+      },
+      true,
+    );
+    const names = Array.from(
+      { length: 250 },
+      (_, index) => `host-${String(index).padStart(3, '0')}-with-a-long-name`,
+    );
+    const grouped = { ...alert('down', 'sw'), affects: names };
+
+    alerts.notify(grouped);
+    await waitFor(() => discord.requests.length === 1 && ntfy.requests.length === 1);
+
+    assert.ok(discord.requests[0].body.content.length <= 2000);
+    assert.ok(discord.requests[0].body.content.endsWith('…'));
+    assert.ok(Buffer.byteLength(ntfy.requests[0].body) <= 4096);
+    assert.ok(ntfy.requests[0].body.endsWith('…'));
   });
 
   test('queues only the channel that failed', async () => {

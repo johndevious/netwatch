@@ -1642,6 +1642,24 @@ dialog.confirm::backdrop {
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
 }
 
+/* The format a webhook row carries: a small picker that changes the body without asking again
+   for the write-only URL, or the fixed format name of a target this page cannot edit. */
+.history-list .webhook-format,
+.history-list .webhook-format-fixed {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.history-list .webhook-format {
+  width: auto;
+  padding: 3px 5px;
+}
+
+.history-list .webhook-format-fixed {
+  color: var(--dim);
+}
+
 .confirm .hint {
   font-size: 11px;
   line-height: 1.5;

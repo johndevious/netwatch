@@ -39,6 +39,14 @@ async function runCheck(check, settings, env) {
   return { monitor, runtime };
 }
 
+async function waitFor(predicate, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for the condition');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -642,6 +650,12 @@ describe('environment overrides', () => {
     // The file's value is what a save writes back, so the override must not land there.
     assert.equal(monitor.config.alerts.webhook, 'http://127.0.0.1:1/file');
     assert.equal(monitorFor([], {}, { webhook: 'http://127.0.0.1:2/env' }).alerts.enabled, true);
+    const formatted = monitorFor([], {}, { webhook: 'http://127.0.0.1:2/env', webhookFormat: 'slack' });
+    assert.equal(formatted.alerts.status.webhooks[0].format, 'slack');
+    assert.equal(
+      monitorFor([], {}, { webhook: 'http://127.0.0.1:2/env' }).alerts.status.webhooks[0].format,
+      'json',
+    );
   });
 });
 
@@ -872,6 +886,46 @@ describe('a running monitor', () => {
     assert.equal(most, 32, 'a burst waits for a slot instead of opening every socket');
     assert.equal(monitor.runtimes.size, 50);
     for (const runtime of monitor.runtimes.values()) assert.equal(runtime.status, 'online');
+  });
+
+  test('sends the first heartbeat only after a check has finished', async () => {
+    const requests = [];
+    const beat = track(
+      http.createServer((req, res) => {
+        requests.push(req.method);
+        res.writeHead(200);
+        res.end('ok');
+      }),
+    );
+    const port = await listen(beat);
+    const monitor = monitorFor(
+      [{ id: 'a', name: 'a', check: { type: 'tcp', host: '127.0.0.1', port: 1 } }],
+      { heartbeat: { url: `http://127.0.0.1:${port}/ping`, everyMs: 60000 } },
+    );
+    let checking = false;
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    monitor.check = async () => {
+      checking = true;
+      await gate;
+      return { ok: true, latency: 1, error: null };
+    };
+    monitor.start();
+    try {
+      await waitFor(() => checking);
+      // The old behaviour pinged at once, so it would have arrived while the check still waits.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(requests.length, 0, 'no heartbeat goes out before a check has finished');
+      release();
+      await waitFor(() => monitor.heartbeat.status.lastSentAt > 0);
+      assert.deepEqual(requests, ['GET']);
+    } finally {
+      release();
+      monitor.heartbeat.stop();
+      clearTimeout(monitor.runtimes.get('a').timer);
+    }
   });
 });
 

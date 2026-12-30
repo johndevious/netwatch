@@ -749,6 +749,138 @@ describe('node API', () => {
     assert.equal(server.readConfig().alerts.webhook || '', '');
   });
 
+  test('sets a webhook format, edits it without the URL, and validates it', async () => {
+    const added = await api(server, 'POST', '/api/webhooks', {
+      name: 'Ops chat',
+      url: 'http://127.0.0.1:9/chat-secret',
+      format: 'slack',
+    });
+    assert.equal(added.status, 201, added.text);
+    assert.equal(added.body.alerts.webhooks[0].format, 'slack');
+    assert.equal(JSON.stringify(added.body).includes('chat-secret'), false, 'URLs never come back');
+    assert.equal(server.readConfig().alerts.webhooks[0].format, 'slack');
+
+    refused(
+      await api(server, 'POST', '/api/webhooks', {
+        name: 'Bad',
+        url: 'http://127.0.0.1:9/bad',
+        format: 'teams',
+      }),
+      400,
+      'Webhook format must be one of json, slack, discord, ntfy, gotify',
+    );
+
+    const id = added.body.alerts.webhooks[0].id;
+    const changed = await api(server, 'PATCH', `/api/webhooks/${id}`, { format: 'ntfy' });
+    assert.equal(changed.status, 200, changed.text);
+    assert.equal(changed.body.alerts.webhooks[0].format, 'ntfy');
+    assert.equal(server.readConfig().alerts.webhooks[0].format, 'ntfy');
+    assert.equal(server.readConfig().alerts.webhooks[0].url, 'http://127.0.0.1:9/chat-secret');
+    assert.ok(changed.body.events.some((event) => event.message.includes('format set to ntfy')));
+
+    refused(
+      await api(server, 'PATCH', `/api/webhooks/${id}`, { format: 'teams' }),
+      400,
+      'Webhook format must be one of json, slack, discord, ntfy, gotify',
+    );
+    refused(
+      await api(server, 'PATCH', `/api/webhooks/${id}`, {}),
+      400,
+      'Webhook format must be one of json, slack, discord, ntfy, gotify',
+    );
+    refused(
+      await api(server, 'PATCH', '/api/webhooks/ghost', { format: 'slack' }),
+      404,
+      'No webhook has that id',
+    );
+
+    // JSON is the default, so choosing it takes the field back out of the file.
+    const back = await api(server, 'PATCH', `/api/webhooks/${id}`, { format: 'json' });
+    assert.equal(back.status, 200, back.text);
+    assert.equal(back.body.alerts.webhooks[0].format, 'json');
+    assert.equal('format' in server.readConfig().alerts.webhooks[0], false);
+
+    // The legacy single webhook has no entry to carry a format, so it always sends JSON.
+    await api(server, 'POST', '/api/alerts', { webhook: 'http://127.0.0.1:9/hook' });
+    refused(
+      await api(server, 'PATCH', '/api/webhooks/default', { format: 'slack' }),
+      400,
+      'The single webhook always uses the json format — add it as a new webhook to choose a format',
+    );
+    const state = await api(server, 'GET', '/api/state');
+    assert.deepEqual(
+      state.body.alerts.webhooks.map((entry) => [entry.name, entry.format]),
+      [
+        ['Webhook', 'json'],
+        ['Ops chat', 'json'],
+      ],
+    );
+  });
+
+  test('NETWATCH_WEBHOOK_FORMAT sets the env webhook format and stays locked', async () => {
+    const live = await startServer(baseNodes(), {
+      NETWATCH_WEBHOOK: 'http://127.0.0.1:9/env-secret',
+      NETWATCH_WEBHOOK_FORMAT: 'slack',
+    });
+    try {
+      const state = await api(live, 'GET', '/api/state');
+      assert.equal(state.body.alerts.webhooksLocked, true);
+      assert.equal(state.body.alerts.webhooks.length, 1);
+      assert.equal(state.body.alerts.webhooks[0].id, 'env');
+      assert.equal(state.body.alerts.webhooks[0].format, 'slack');
+      assert.equal(JSON.stringify(state.body).includes('env-secret'), false);
+      refused(
+        await api(live, 'POST', '/api/webhooks', {
+          name: 'x',
+          url: 'http://127.0.0.1:9/other',
+          format: 'discord',
+        }),
+        409,
+        'NETWATCH_WEBHOOK is set for this process — change it where it is set instead',
+      );
+    } finally {
+      await live.stop();
+    }
+
+    // An unknown env format is named instead of quietly sending a body the target cannot read.
+    const bad = await startServer(baseNodes(), {
+      NETWATCH_WEBHOOK: 'http://127.0.0.1:9/env-secret',
+      NETWATCH_WEBHOOK_FORMAT: 'teams',
+    });
+    try {
+      const state = await api(bad, 'GET', '/api/state');
+      assert.equal(state.body.alerts.configured, false);
+      assert.match(bad.log(), /alerts disabled — Webhook format must be one of/);
+    } finally {
+      await bad.stop();
+    }
+  });
+
+  test('--check validates webhook formats', () => {
+    const nodes = [{ id: 'a', name: 'a', kind: 'server', tier: 3 }];
+    const bad = runCli(nodes, '--check', {
+      alerts: {
+        webhooks: [{ id: 'ops', name: 'Ops', url: 'https://example.invalid/hook', format: 'teams' }],
+      },
+    });
+    assert.equal(bad.status, 1);
+    assert.match(
+      bad.stderr,
+      /alerts\.webhooks\[0\]\.format must be one of json, slack, discord, ntfy, gotify/,
+    );
+    const good = runCli(nodes, '--check', {
+      alerts: {
+        webhooks: ['json', 'slack', 'discord', 'ntfy', 'gotify'].map((format, index) => ({
+          id: `w${index}`,
+          name: format,
+          url: 'https://example.invalid/hook',
+          format,
+        })),
+      },
+    });
+    assert.equal(good.status, 0, good.stderr);
+  });
+
   test('schedules, lists and cancels maintenance windows', async () => {
     const now = Date.now();
     const start = new Date(now + 60000).toISOString();
@@ -893,6 +1025,7 @@ describe('node API', () => {
     await api(server, 'POST', '/api/webhooks', {
       name: 'Chat',
       url: 'http://127.0.0.1:9/chat-secret',
+      format: 'ntfy',
     });
 
     const res = await fetch(`${server.base}/api/config/download`);
@@ -939,6 +1072,7 @@ describe('node API', () => {
       server.readConfig().alerts.webhooks.map((entry) => entry.url),
       ['http://127.0.0.1:9/chat-secret'],
     );
+    assert.equal(server.readConfig().alerts.webhooks[0].format, 'ntfy', 'the format is kept with the webhook');
     assert.equal(server.readConfig().alerts.quietMs, 5000);
     assert.equal(server.readConfig().heartbeat.url, 'http://127.0.0.1:9/beat-secret');
     assert.equal(server.readConfig().heartbeat.everyMs, 120000);

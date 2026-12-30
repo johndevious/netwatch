@@ -465,6 +465,8 @@ else
 # point into, so install.sh renders those directories into ReadWritePaths= when they are moved
 # out of it — otherwise a saved config or a written journal would fail with nothing saying why.
 # NETWATCH_WEBHOOK=https://example.invalid/netwatch
+# Format for the env webhook above: json (the default), slack, discord, ntfy or gotify.
+# NETWATCH_WEBHOOK_FORMAT=json
 # NETWATCH_HEARTBEAT=https://example.invalid/ping
 # NETWATCH_SMTP_PASSWORD=change-me
 # NETWATCH_SNMP_COMMUNITY=public
