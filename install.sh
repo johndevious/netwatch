@@ -471,9 +471,12 @@ else
 # NETWATCH_SMTP_PASSWORD=change-me
 # NETWATCH_SNMP_COMMUNITY=public
 #
-# A token makes every change need `Authorization: Bearer <token>`; the dashboard asks for it once
-# and keeps it for the tab. Reads stay open, so put real authentication in front of the port.
+# NETWATCH_TOKEN makes every read and change need `Authorization: Bearer <token>`; the dashboard
+# asks for it once and keeps it for the tab. NETWATCH_READ_TOKEN only reads: Prometheus, wall
+# displays and scripts can use it without the right to change anything, and when it is the only
+# token set every change is refused. Use a different value for each.
 # NETWATCH_TOKEN=change-me
+# NETWATCH_READ_TOKEN=another-secret
 EOF
   install -D -m 0640 -o root -g "$SERVICE_GROUP" "$env_tmp" "$ENV_FILE"
   rm -f "$env_tmp"

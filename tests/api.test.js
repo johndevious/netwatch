@@ -691,6 +691,62 @@ describe('node API', () => {
     }
   });
 
+  test('a read-only token reads and cannot change, and alone it locks changes', async () => {
+    const only = await startServer(baseNodes(), { NETWATCH_READ_TOKEN: 'peek' });
+    try {
+      const message = 'This host needs a token: send Authorization: Bearer <NETWATCH_READ_TOKEN>';
+      refused(await api(only, 'GET', '/api/state'), 401, message);
+      const noMetrics = await fetch(`${only.base}/metrics`);
+      assert.equal(noMetrics.status, 401);
+      assert.equal((await noMetrics.json()).error, message);
+
+      const raw = await fetch(`${only.base}/api/state`, { headers: { authorization: 'Bearer peek' } });
+      assert.equal(raw.status, 200);
+      const cookie = raw.headers.get('set-cookie') || '';
+      assert.match(cookie, /^netwatch_auth=[0-9a-f]{64};/);
+      assert.doesNotMatch(cookie, /peek/, 'the cookie is derived from the token, not the token');
+      const jar = cookie.split(';')[0];
+      const state = await api(only, 'GET', '/api/state', undefined, { cookie: jar });
+      assert.equal(state.body.requiresToken, true);
+      const metrics = await fetch(`${only.base}/metrics`, { headers: { authorization: 'Bearer peek' } });
+      assert.equal(metrics.status, 200);
+      assert.match(await metrics.text(), /netwatch_up/);
+      const stream = await fetch(`${only.base}/api/stream`, { headers: { cookie: jar } });
+      assert.equal(stream.status, 200, 'the read cookie is what lets EventSource connect');
+      await stream.body.cancel();
+
+      // With only the read token set, no one can change anything: that is what read-only means.
+      // Every change says so, whether it carries the read token, the cookie or nothing.
+      const closed = 'This host is read-only: set NETWATCH_TOKEN to allow changes';
+      refused(await api(only, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer peek' }), 401, closed);
+      refused(await api(only, 'POST', '/api/mute', { minutes: 5 }, { cookie: jar }), 401, closed);
+      refused(await api(only, 'POST', '/api/mute', { minutes: 5 }), 401, closed);
+    } finally {
+      await only.stop();
+    }
+
+    const both = await startServer(baseNodes(), { NETWATCH_TOKEN: 'full', NETWATCH_READ_TOKEN: 'peek' });
+    try {
+      const message = 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>';
+      refused(
+        await api(both, 'GET', '/api/state'),
+        401,
+        'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN> or <NETWATCH_READ_TOKEN>',
+      );
+      const read = await api(both, 'GET', '/api/state', undefined, { authorization: 'Bearer peek' });
+      assert.equal(read.status, 200, 'the read token opens reads');
+      refused(await api(both, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer peek' }), 401, message);
+      const raw = await fetch(`${both.base}/api/state`, { headers: { authorization: 'Bearer peek' } });
+      const jar = (raw.headers.get('set-cookie') || '').split(';')[0];
+      assert.equal((await api(both, 'GET', '/api/state', undefined, { cookie: jar })).status, 200);
+      refused(await api(both, 'POST', '/api/mute', { minutes: 5 }, { cookie: jar }), 401, message);
+      const ok = await api(both, 'POST', '/api/mute', { minutes: 5 }, { authorization: 'Bearer full' });
+      assert.ok(ok.status < 300, ok.text);
+    } finally {
+      await both.stop();
+    }
+  });
+
   test('validates and stores the repeat interval', async () => {
     refused(
       await api(server, 'POST', '/api/alerts', { repeatMs: 1000 }),

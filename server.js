@@ -34,14 +34,31 @@ const HISTORY_KEEP = 10;
 const HISTORY_NAME = /^\d{4}-\d{2}-\d{2}T[\d-]+Z-\d{3}\.json$/;
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-// Optional: when set, every read of the monitor's data needs the same value as an Authorization
-// header, and every change needs it there too. The dashboard asks for it once, keeps it for the
-// tab, and receives an HttpOnly cookie with the same proof so the event stream (which cannot send
-// a header) and page reloads work. The cookie holds a value derived from the token, not the token.
+// Optional: the token that unlocks the host. When set, every change needs it in the Authorization
+// header, and every read needs it or NETWATCH_READ_TOKEN. The dashboard asks for a token once,
+// keeps it for the tab, and receives an HttpOnly cookie with the same proof so the event stream
+// (which cannot send a header) and page reloads work. The cookie holds a value derived from the
+// token, not the token.
 const TOKEN = (process.env.NETWATCH_TOKEN || '').trim();
+// Optional: a token that only reads. Prometheus, a wall display or a script gets this one so it
+// can see the data without the right to change anything. A change still needs NETWATCH_TOKEN;
+// when only this token is set, every change is refused rather than left open.
+const READ_TOKEN = (process.env.NETWATCH_READ_TOKEN || '').trim();
+// Reads need a token when either one is set; changes need TOKEN.
+const AUTH_REQUIRED = Boolean(TOKEN || READ_TOKEN);
 const READ_COOKIE = 'netwatch_auth';
 const AUTH_VALUE = TOKEN ? crypto.createHmac('sha256', TOKEN).update('netwatch-dashboard').digest('hex') : '';
+const READ_AUTH_VALUE = READ_TOKEN
+  ? crypto.createHmac('sha256', READ_TOKEN).update('netwatch-dashboard').digest('hex')
+  : '';
 const TOKEN_MESSAGE = 'This host needs a token: send Authorization: Bearer <NETWATCH_TOKEN>';
+// Name only the tokens that are set: telling a reader to send an unset variable helps no one.
+const READ_MESSAGE = READ_TOKEN
+  ? `This host needs a token: send Authorization: Bearer ${
+      TOKEN ? '<NETWATCH_TOKEN> or <NETWATCH_READ_TOKEN>' : '<NETWATCH_READ_TOKEN>'
+    }`
+  : TOKEN_MESSAGE;
+const READ_ONLY_MESSAGE = 'This host is read-only: set NETWATCH_TOKEN to allow changes';
 // A handful of destinations is plenty, and each one costs a retry chain in the outbox.
 const MAX_WEBHOOKS = 5;
 // An exported config is small, but a topology with many nodes and OIDs can pass the 16 KB body
@@ -63,7 +80,7 @@ const ENV_MODE = (process.env.MODE || '').trim();
 // Loopback is the only bind address the rest of the network cannot reach. Anything else serves
 // host names, addresses and statuses to whoever can route to the port.
 const LOOPBACK_HOST = /^(?:127(?:\.\d+){1,3}|::1|localhost|\[::1\])$/i;
-const OPEN_TO_LAN = !TOKEN && !LOOPBACK_HOST.test(HOST);
+const OPEN_TO_LAN = !AUTH_REQUIRED && !LOOPBACK_HOST.test(HOST);
 // install.sh sets this for the `--check` it runs against the checkout: that file is the template
 // it copies 0640 and checks again once installed, so it is not a config in use. A path that looks
 // like a checkout says nothing about whether the file is serving anything, so the caller says it.
@@ -190,8 +207,8 @@ function send(res, status, body, type = 'application/json; charset=utf-8') {
 }
 
 // The numbers the dashboard draws, in the shape a Prometheus scrape already understands: uptime
-// since start, for the last day, week and month. Reads are open like the rest of them, so a
-// scraper needs no token.
+// since start, for the last day, week and month. /metrics is a read like /api/state, so the same
+// token gate guards it; with no token set, a scraper needs none.
 function metricsText() {
   const state = monitor.snapshot();
   const escapeLabel = (value) =>
@@ -2130,7 +2147,11 @@ function secureEqual(given, expected) {
 }
 
 function tokenMatches(given) {
-  return Boolean(TOKEN) && secureEqual(given, TOKEN);
+  return secureEqual(given, TOKEN);
+}
+
+function readTokenMatches(given) {
+  return secureEqual(given, READ_TOKEN);
 }
 
 function cookieValue(req) {
@@ -2143,15 +2164,23 @@ function cookieValue(req) {
 
 // The cookie carries an HMAC of the token, not the token itself, so it cannot be read out of the
 // browser or replayed as a bearer header. With no token set every read is open, as it was before.
+// Either token's cookie proves a read; no cookie can prove a change, which still needs the full
+// token in the Authorization header itself.
 function cookieMatches(req) {
-  return !TOKEN || secureEqual(cookieValue(req), AUTH_VALUE);
+  if (!AUTH_REQUIRED) return true;
+  const given = cookieValue(req);
+  return secureEqual(given, AUTH_VALUE) || secureEqual(given, READ_AUTH_VALUE);
 }
 
-// A change has to look like the dashboard talking to itself: a JSON content-type (a form on
-// another site cannot send one without a preflight) and an Origin that matches this host.
+// A change needs the full token in the Authorization header itself — a cookie or the read token is
+// not enough — and has to look like the dashboard talking to itself: a JSON content-type (a form
+// on another site cannot send one without a preflight) and an Origin that matches this host.
 function mutationProblem(req) {
   if (TOKEN && !tokenMatches(bearerToken(req))) {
     return { status: 401, error: TOKEN_MESSAGE };
+  }
+  if (!TOKEN && READ_TOKEN) {
+    return { status: 401, error: READ_ONLY_MESSAGE };
   }
 
   const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
@@ -2211,35 +2240,40 @@ const server = http.createServer(async (req, res) => {
       return send(res, 400, { error: 'Bad request' });
     }
 
-    // With a token set, everything that serves monitor data needs it: the API, the event stream
-    // and /metrics. The dashboard files stay open because the page that asks for the token has to
-    // load first. A read can prove it with the Authorization header or the HttpOnly cookie the
-    // server sets once a header has been accepted, which is what lets EventSource and reloads in
-    // the same tab work without putting the token in a URL.
+    // GET and HEAD only read; anything under /api/ that changes state has to clear the guard.
+    // A cookie is enough to read but not to change: a change must still carry the full token in
+    // the Authorization header, so a page on another site cannot use the session this browser
+    // already has, and a host with only a read token refuses every change.
     const readMethod = req.method === 'GET' || req.method === 'HEAD';
-    const guarded = url.pathname.startsWith('/api/') || url.pathname === '/metrics';
-    const bearerOk = Boolean(TOKEN) && tokenMatches(bearerToken(req));
-    const cookieOk = cookieMatches(req);
-    if (guarded && TOKEN && !bearerOk && !cookieOk) {
-      return send(res, 401, { error: TOKEN_MESSAGE, requiresToken: true });
+    if (url.pathname.startsWith('/api/') && !readMethod) {
+      const problem = mutationProblem(req);
+      if (problem) return send(res, problem.status, { error: problem.error });
     }
-    if (TOKEN && bearerOk && !cookieOk) {
+
+    // With either token set, everything that serves monitor data needs a token: the API, the
+    // event stream and /metrics. The dashboard files stay open because the page that asks for the
+    // token has to load first. A read can prove it with the Authorization header or the HttpOnly
+    // cookie the server sets once a header has been accepted, which is what lets EventSource and
+    // reloads in the same tab work without putting the token in a URL.
+    const guarded = url.pathname.startsWith('/api/') || url.pathname === '/metrics';
+    const bearerGiven = bearerToken(req);
+    const bearerFull = tokenMatches(bearerGiven);
+    const bearerOk = bearerFull || readTokenMatches(bearerGiven);
+    const cookieOk = cookieMatches(req);
+    if (guarded && AUTH_REQUIRED && !bearerOk && !cookieOk) {
+      return send(res, 401, { error: READ_MESSAGE, requiresToken: true });
+    }
+    if (bearerOk && !cookieOk) {
       // Secure only when the request actually arrived over TLS (directly or through a proxy that
       // said so): setting it on plain HTTP would make the browser drop the cookie.
       const forwarded = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
       const secure = Boolean(req.socket.encrypted) || forwarded === 'https';
       res.setHeader(
         'set-cookie',
-        `${READ_COOKIE}=${AUTH_VALUE}; Path=/; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`,
+        `${READ_COOKIE}=${bearerFull ? AUTH_VALUE : READ_AUTH_VALUE}; Path=/; HttpOnly; SameSite=Strict${
+          secure ? '; Secure' : ''
+        }`,
       );
-    }
-
-    // GET and HEAD only read; anything under /api/ that changes state has to clear the guard.
-    // A cookie is enough to read but not to change: a change must still carry the header, so a
-    // page on another site cannot use the session this browser already has.
-    if (url.pathname.startsWith('/api/') && !readMethod) {
-      const problem = mutationProblem(req);
-      if (problem) return send(res, problem.status, { error: problem.error });
     }
 
     // The version rides along with the state so a host can say which build it is on: re-running
@@ -2247,7 +2281,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/state') {
       return send(res, 200, {
         version: VERSION,
-        requiresToken: Boolean(TOKEN),
+        requiresToken: AUTH_REQUIRED,
         openToLan: OPEN_TO_LAN,
         ...monitor.snapshot(),
       });
@@ -2350,7 +2384,7 @@ const server = http.createServer(async (req, res) => {
     // this instead of /api/state, which a token now locks. With no token set it is no more open
     // than the dashboard already is.
     if (url.pathname === '/healthz') {
-      return send(res, 200, { ok: true, version: VERSION, requiresToken: Boolean(TOKEN) });
+      return send(res, 200, { ok: true, version: VERSION, requiresToken: AUTH_REQUIRED });
     }
 
     // Prometheus scrapes a plain path, and it only reads what /api/state already serves.
@@ -2383,7 +2417,7 @@ server.listen(PORT, HOST, () => {
   // in the place the operator is already looking.
   if (OPEN_TO_LAN) {
     console.warn(
-      `netwatch: ${HOST}:${PORT} needs no token, so every host name, address and status is readable by anything that can reach it — set NETWATCH_TOKEN before this port is exposed beyond the LAN`,
+      `netwatch: ${HOST}:${PORT} needs no token, so every host name, address and status is readable by anything that can reach it — set NETWATCH_TOKEN or NETWATCH_READ_TOKEN before this port is exposed beyond the LAN`,
     );
   }
 });

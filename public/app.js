@@ -93,10 +93,11 @@ if (svg.parentElement) {
   );
 }
 
-// A host can require a token (NETWATCH_TOKEN) for reads and changes alike; it is asked for once
-// and kept for this tab, since the page itself is public and has nowhere safe to store it. The
-// server sets an HttpOnly cookie on the first request that carries the header, which is how the
-// event stream and later page reloads prove themselves without a token in the URL.
+// A host can require a token (NETWATCH_TOKEN) for reads and changes alike, or NETWATCH_READ_TOKEN
+// for reads only; it is asked for once and kept for this tab, since the page itself is public and
+// has nowhere safe to store it. The server sets an HttpOnly cookie on the first request that
+// carries the header, which is how the event stream and later page reloads prove themselves
+// without a token in the URL.
 let token = '';
 try {
   token = sessionStorage.getItem('netwatch-token') || '';
@@ -117,7 +118,7 @@ function rememberToken(value) {
 async function askToken() {
   if (prompting) return false;
   prompting = true;
-  const typed = window.prompt('This host requires a token (NETWATCH_TOKEN):');
+  const typed = window.prompt('This host requires a token (NETWATCH_TOKEN or NETWATCH_READ_TOKEN):');
   prompting = false;
   if (!typed || !typed.trim()) return false;
   rememberToken(typed.trim());
